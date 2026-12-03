@@ -5,13 +5,13 @@ use std::{f32::consts::FRAC_PI_4, time::Duration};
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
-use bones_cubed::actor::anim::ActorAnimation;
+use bones_cubed::actor::{anim::ActorAnimation, scene::ActorInstance};
 use bones_cubed::block::asset::Block;
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
 use bones_cubed::world::param::BChunkWriter;
-use bones_cubed::world::picking::{B3Camera, PickableChunk, PickableWorld};
+use bones_cubed::world::picking::{B3Camera, HoveredFixedActor, PickableChunk, PickableWorld};
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
@@ -41,6 +41,7 @@ fn main() {
             (
                 expire_message,
                 edit_chunk.after(WorldSystemSets::UpdateHover),
+                interact,
             )
                 .chain(),
         )
@@ -153,11 +154,8 @@ fn edit_chunk(
     keys: Res<ButtonInput<KeyCode>>,
     mut palette: ResMut<Palette>,
     selected: Single<&mut Text, With<SelectedItem>>,
-    message: Single<(&mut SignMessage, &mut Visibility)>,
     world: Single<(&BWorld, &PickableWorld)>,
     mut chunks: BChunkWriter,
-    mut door_animation: Query<(&mut ActorAnimation, Has<OpenDoor>)>,
-    mut commands: Commands,
 ) {
     for (index, (key, label)) in [
         (KeyCode::Digit1, "Block"),
@@ -193,38 +191,49 @@ fn edit_chunk(
         return;
     }
 
-    let Some(entity) = world.get_chunk(hit.pos.chunk_pos()) else {
-        return;
-    };
-    let Ok(mut chunk) = chunks.chunk_mut(entity) else {
-        return;
-    };
-    let pos = hit.pos.local_pos();
-
-    if keys.just_pressed(KeyCode::KeyQ) {
-        chunk.set_block(pos, &palette.air);
-    } else if keys.just_pressed(KeyCode::KeyE)
-        && let Some(actor) = chunk.get_fixed_actor(pos)
+    if keys.just_pressed(KeyCode::KeyQ)
+        && let Some(entity) = world.get_chunk(hit.pos.chunk_pos())
+        && let Ok(mut chunk) = chunks.chunk_mut(entity)
     {
-        if chunk.get_block(pos) == &palette.choices[1]
-            && let Ok((mut animation, open)) = door_animation.get_mut(actor)
-        {
-            let clip = if open {
-                commands.entity(actor).remove::<OpenDoor>();
-                "close"
-            } else {
-                commands.entity(actor).insert(OpenDoor);
-                "open"
-            };
-            animation
-                .play(clip)
-                .use_model_loop()
-                .transition_time(Duration::from_millis(120));
-        } else if chunk.get_block(pos) == &palette.choices[2] {
-            let (mut timer, mut visibility) = message.into_inner();
-            timer.0.reset();
-            *visibility = Visibility::Inherited;
-        }
+        chunk.set_block(hit.pos.local_pos(), &palette.air);
+    }
+}
+
+fn interact(
+    keys: Res<ButtonInput<KeyCode>>,
+    palette: Res<Palette>,
+    types: Res<FixedActorTypes>,
+    hover: Single<&HoveredFixedActor>,
+    message: Single<(&mut SignMessage, &mut Visibility)>,
+    mut actors: Query<(&ActorInstance, &mut ActorAnimation, Has<OpenDoor>)>,
+    mut commands: Commands,
+) {
+    if !keys.just_pressed(KeyCode::KeyE) || keys.any_just_pressed([KeyCode::KeyF, KeyCode::KeyQ]) {
+        return;
+    }
+    let Some(entity) = hover.0 else {
+        return;
+    };
+    let Ok((actor, mut animation, open)) = actors.get_mut(entity) else {
+        return;
+    };
+
+    if types.actor(&palette.choices[1]) == Some(&actor.0) {
+        let clip = if open {
+            commands.entity(entity).remove::<OpenDoor>();
+            "close"
+        } else {
+            commands.entity(entity).insert(OpenDoor);
+            "open"
+        };
+        animation
+            .play(clip)
+            .use_model_loop()
+            .transition_time(Duration::from_millis(120));
+    } else if types.actor(&palette.choices[2]) == Some(&actor.0) {
+        let (mut timer, mut visibility) = message.into_inner();
+        timer.0.reset();
+        *visibility = Visibility::Inherited;
     }
 }
 

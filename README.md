@@ -66,9 +66,10 @@ slot, so changing a fixed actor's backing block despawns its actor.
 Use `BChunk::get_fixed_actor` or the equivalent reader/writer method to find
 the spawned entity and attach gameplay state as ECS components. Each actor
 spawns at the bottom center of its anchor cell and is unloaded with its chunk.
-In a pickable chunk, the actor's animated bounds can be hovered and hits
-resolve to the anchor cell, including on models that extend past the cell.
+In a pickable chunk, `PickableWorld::hovered` uses the full anchor cell for
+placement and removal. `HoveredFixedActor` also picks animated model bounds
+outside the cell for interaction, such as the upper half of a door.
 
 Run `cargo run --example fixed_actors`. Select a block, door, or sign with
-`1`, `2`, or `3`. Press `F` to place it, `Q` to remove what you're hovering
-over, or `E` to operate a door or read a sign.
+`1`, `2`, or `3`. Press `F` to place it next to the targeted cell, `Q` to
+remove that cell's block or fixed actor, or `E` to operate a door or read a sign.

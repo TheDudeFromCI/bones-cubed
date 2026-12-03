@@ -20,11 +20,19 @@ pub struct PickableChunk;
 ///
 /// Picking requires a [`PickableChunk`] and a parent world with this component.
 #[derive(Debug, Default, Component, Reflect)]
+#[require(HoveredFixedActor)]
 #[type_path = "bones_cubed::world::picking"]
 pub struct PickableWorld {
-    /// The block the user is currently hovering over in this world, if any.
+    /// The block cell targeted for placement or removal, if any.
     pub hovered: Option<HoveredBlock>,
 }
+
+/// The fixed actor under the pointer, including parts of the model beyond its
+/// anchor cell. Use this for interaction and [`PickableWorld::hovered`] for
+/// editing the block grid.
+#[derive(Debug, Default, Component, Reflect)]
+#[type_path = "bones_cubed::world::picking"]
+pub struct HoveredFixedActor(pub Option<Entity>);
 
 /// A marker component for cameras that should be used by the Boned Cubed
 /// picking system to perform raycasts.
@@ -32,9 +40,8 @@ pub struct PickableWorld {
 #[type_path = "bones_cubed::world::picking"]
 pub struct B3Camera;
 
-/// A struct that represents a block that has been hovered over by the picking
-/// system, containing the position of the block or fixed actor anchor and the face hit by the
-/// raycast.
+/// The position and face of a block cell hit by the picker. For a fixed
+/// actor, this is the cell that owns the actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect)]
 #[type_path = "bones_cubed::world::picking"]
 pub struct HoveredBlock {
@@ -45,13 +52,21 @@ pub struct HoveredBlock {
     pub face: BlockFace,
 }
 
+struct CellHit {
+    distance: f32,
+    world: Entity,
+    block: HoveredBlock,
+    actor: Option<Entity>,
+}
+
 pub(super) fn update_hover(
     raymap: Res<RayMap>,
     mut raycast: MeshRayCast,
-    mut worlds: Query<(&mut PickableWorld, &GlobalTransform)>,
+    worlds: Query<&GlobalTransform, With<PickableWorld>>,
+    mut hover: Query<(&mut PickableWorld, &mut HoveredFixedActor)>,
     chunks: Query<(&ChildOf, &BChunk)>,
     pickable_chunks: Query<(), With<PickableChunk>>,
-    fixed_actors: Query<(&ChildOf, &FixedActor)>,
+    fixed_actors: Query<(Entity, &ChildOf, &FixedActor, &InheritedVisibility)>,
     actor_models: Query<
         (&ChildOf, &Aabb, &GlobalTransform, &ViewVisibility),
         With<DynamicSkinnedMeshBounds>,
@@ -59,8 +74,9 @@ pub(super) fn update_hover(
     subchunks: Query<&ChildOf, (With<PickableChunk>, With<ChunkSubMesh>)>,
     camera: Query<(), (With<Camera>, With<B3Camera>)>,
 ) {
-    for (mut world, _) in worlds.iter_mut() {
+    for (mut world, mut actor) in &mut hover {
         world.hovered = None;
+        actor.0 = None;
     }
 
     let Some(ray) = raymap
@@ -81,90 +97,244 @@ pub(super) fn update_hover(
         .with_filter(&filter)
         .with_visibility(RayCastVisibility::VisibleInView);
 
-    let mut nearest = raycast
+    let mut cell = raycast
         .cast_ray(ray, &settings)
         .first()
         .and_then(|(entity, hit)| {
             let world = world_of_submesh(*entity)?;
-            let (_, transform) = worlds.get(world).ok()?;
+            let transform = worlds.get(world).ok()?.affine();
             let point = hit.point - hit.normal * 0.0001;
             let pos = transform
-                .affine()
                 .inverse()
                 .transform_point3(point)
                 .floor()
                 .as_ivec3();
-            let face = BlockFace::from_normal(hit.normal);
-            Some((
-                hit.distance,
+            let normal = transform.matrix3.transpose() * Vec3A::from(hit.normal);
+            Some(CellHit {
+                distance: hit.distance,
                 world,
-                HoveredBlock {
+                block: HoveredBlock {
                     pos: pos.into(),
-                    face,
+                    face: BlockFace::from_normal(normal.into()),
                 },
-            ))
+                actor: None,
+            })
         });
 
-    // Actor meshes are skinned on the GPU. Their animated bounds give a
-    // pick volume that follows the model as it moves around its anchor.
-    for (parent, aabb, model_transform, visibility) in &actor_models {
+    let anchor =
+        |entity, parent: &ChildOf, actor: &FixedActor, visibility: &InheritedVisibility| {
+            let chunk_entity = parent.parent();
+            if !visibility.get() || !pickable_chunks.contains(chunk_entity) {
+                return None;
+            }
+            let (parent, chunk) = chunks.get(chunk_entity).ok()?;
+            if chunk.get_fixed_actor(actor.pos()) != Some(entity) {
+                return None;
+            }
+            let world = parent.parent();
+            let transform = worlds.get(world).ok()?;
+            let pos = chunk.pos().0 * 16 + IVec3::from(actor.pos());
+            Some((world, pos, transform))
+        };
+
+    for (entity, parent, actor, visibility) in &fixed_actors {
+        let Some((world, pos, transform)) = anchor(entity, parent, actor, visibility) else {
+            continue;
+        };
+        let transform = transform.affine();
+        let center = pos.as_vec3() + Vec3::splat(0.5);
+        let bounds = Aabb3d::new(center, Vec3::splat(0.5));
+        let Some(distance) = ray_aabb_intersection_3d(ray, &bounds, &transform) else {
+            continue;
+        };
+        if cell.as_ref().is_some_and(|hit| distance >= hit.distance) {
+            continue;
+        }
+
+        let offset = transform
+            .inverse()
+            .transform_point3(ray.get_point(distance))
+            - center;
+        let magnitude = offset.abs();
+        let axis = if magnitude.x >= magnitude.y && magnitude.x >= magnitude.z {
+            Vec3::X
+        } else if magnitude.y >= magnitude.z {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        cell = Some(CellHit {
+            distance,
+            world,
+            block: HoveredBlock {
+                pos: pos.into(),
+                face: BlockFace::from_normal(axis * offset.signum()),
+            },
+            actor: Some(entity),
+        });
+    }
+
+    // The animated bounds also let users interact with parts of the model
+    // outside the occupied cell, such as the top of a door.
+    let mut interaction = cell
+        .as_ref()
+        .and_then(|hit| hit.actor.map(|actor| (hit.world, actor)));
+    let mut interaction_distance = cell.as_ref().map_or(f32::INFINITY, |hit| hit.distance);
+    for (parent, aabb, transform, visibility) in &actor_models {
         if !visibility.get() {
             continue;
         }
-        let entity = parent.parent();
-        let Ok((parent, actor)) = fixed_actors.get(entity) else {
+        let Ok((entity, parent, actor, visibility)) = fixed_actors.get(parent.parent()) else {
             continue;
         };
-        let chunk_entity = parent.parent();
-        if !pickable_chunks.contains(chunk_entity) {
-            continue;
-        }
-        let Ok((parent, chunk)) = chunks.get(chunk_entity) else {
+        let Some((world, _, _)) = anchor(entity, parent, actor, visibility) else {
             continue;
         };
-        if chunk.get_fixed_actor(actor.pos()) != Some(entity) {
-            continue;
-        }
-        let world_entity = parent.parent();
-        let Ok((_, world_transform)) = worlds.get(world_entity) else {
-            continue;
-        };
-
         let bounds = Aabb3d::new(aabb.center, aabb.half_extents);
-        let model_to_world = model_transform.affine();
-        let Some(distance) = ray_aabb_intersection_3d(ray, &bounds, &model_to_world) else {
-            continue;
-        };
-        if nearest
-            .as_ref()
-            .is_some_and(|(closest, ..)| distance >= *closest)
+        if let Some(distance) = ray_aabb_intersection_3d(ray, &bounds, &transform.affine())
+            && distance < interaction_distance
         {
-            continue;
+            interaction_distance = distance;
+            interaction = Some((world, entity));
         }
-
-        let world_to_model = model_to_world.inverse();
-        let hit = world_to_model.transform_point3(ray.origin + *ray.direction * distance);
-        let center = Vec3::from(aabb.center);
-        let face_offset = hit - center;
-        let face_gap = (Vec3::from(aabb.half_extents) - face_offset.abs()).abs();
-        let normal = if face_gap.x <= face_gap.y && face_gap.x <= face_gap.z {
-            Vec3::X * face_offset.x.signum()
-        } else if face_gap.y <= face_gap.z {
-            Vec3::Y * face_offset.y.signum()
-        } else {
-            Vec3::Z * face_offset.z.signum()
-        };
-        let world_grid_to_model = world_to_model * world_transform.affine();
-        let face = BlockFace::from_normal(
-            (world_grid_to_model.matrix3.transpose() * Vec3A::from(normal)).into(),
-        );
-        let pos = (chunk.pos().0 * 16 + IVec3::from(actor.pos())).into();
-        nearest = Some((distance, world_entity, HoveredBlock { pos, face }));
     }
 
-    if let Some((_, world, hovered)) = nearest
-        && let Ok((mut world, _)) = worlds.get_mut(world)
+    if let Some(hit) = cell
+        && let Ok((mut world, _)) = hover.get_mut(hit.world)
     {
-        world.hovered = Some(hovered);
+        world.hovered = Some(hit.block);
+    }
+    if let Some((world, actor)) = interaction
+        && let Ok((_, mut hovered_actor)) = hover.get_mut(world)
+    {
+        hovered_actor.0 = Some(actor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::picking::{backend::ray::RayId, pointer::PointerId};
+    use bones_cubed_block::{asset::Block, models::BlockModel};
+
+    use super::*;
+    use crate::fixed_actor::{FixedActorTypes, sync_fixed_actors};
+    use crate::param::BChunkWriter;
+    use crate::world::BWorld;
+
+    #[test]
+    fn fixed_actor_cell_supports_placement_and_model_extensions_remain_interactive() {
+        let mut app = App::new();
+        let mut types = FixedActorTypes::default();
+        let mut blocks = Assets::<Block>::default();
+        let air = blocks.add(Block::new("Air", BlockModel::Empty));
+        let block = blocks.add(Block::new("Building block", BlockModel::Empty));
+        let marker = types.register(&mut blocks, Handle::default(), "Door");
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(types)
+            .insert_resource(blocks)
+            .init_resource::<RayMap>()
+            .init_resource::<Assets<Mesh>>()
+            .add_systems(Update, (sync_fixed_actors, update_hover).chain());
+
+        let camera = app.world_mut().spawn((Camera::default(), B3Camera)).id();
+        let world_entity = app
+            .world_mut()
+            .spawn((BWorld::default(), PickableWorld::default()))
+            .id();
+        let pos = BlockPos::new(4, 3, 5);
+        let mut chunk = BChunk::new(pos.chunk_pos(), air.clone());
+        chunk.set_block_unchecked(pos.local_pos(), &marker);
+        let chunk_entity = app
+            .world_mut()
+            .spawn((ChildOf(world_entity), chunk, PickableChunk))
+            .id();
+        app.update();
+
+        let world = app.world_mut();
+        let actor = world
+            .get::<BChunk>(chunk_entity)
+            .unwrap()
+            .get_fixed_actor(pos.local_pos())
+            .unwrap();
+        world.entity_mut(actor).insert(InheritedVisibility::VISIBLE);
+        world.spawn((
+            ChildOf(actor),
+            DynamicSkinnedMeshBounds,
+            Aabb::from_min_max(Vec3::new(4.4, 3.0, 5.4), Vec3::new(4.6, 5.0, 5.6)),
+            GlobalTransform::IDENTITY,
+            ViewVisibility::VISIBLE,
+        ));
+        let aim = |app: &mut App, origin| {
+            app.world_mut().resource_mut::<RayMap>().map.insert(
+                RayId::new(camera, PointerId::Mouse),
+                Ray3d::new(origin, Dir3::NEG_Z),
+            );
+            app.update();
+            let world = app.world();
+            (
+                world.get::<PickableWorld>(world_entity).unwrap().hovered,
+                world.get::<HoveredFixedActor>(world_entity).unwrap().0,
+            )
+        };
+
+        // The ray misses the narrow model but strikes the north face of its cell.
+        let (cell, interaction) = aim(&mut app, Vec3::new(4.1, 3.8, 9.0));
+        let hit = cell.unwrap();
+        assert_eq!(
+            hit,
+            HoveredBlock {
+                pos,
+                face: BlockFace::North
+            }
+        );
+        assert_eq!(interaction, Some(actor));
+
+        let target = hit.pos.shift(hit.face);
+        app.world_mut()
+            .run_system_once(move |mut writer: BChunkWriter| {
+                let mut chunk = writer.chunk_mut(chunk_entity).unwrap();
+                assert!(chunk.try_place_block(target.local_pos(), &block, &air));
+                assert_eq!(chunk.get_block(target.local_pos()), &block);
+                assert_eq!(chunk.get_block(pos.local_pos()), &marker);
+            })
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<BChunk>(chunk_entity)
+                .unwrap()
+                .get_fixed_actor(pos.local_pos()),
+            Some(actor),
+        );
+
+        // A model can extend a cell higher without creating a second placement surface.
+        assert_eq!(aim(&mut app, Vec3::new(4.5, 4.5, 9.0)), (None, Some(actor)));
+
+        let mesh = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::default());
+        let occluder = BlockPos::new(4, 4, 7);
+        app.world_mut().spawn((
+            ChildOf(chunk_entity),
+            ChunkSubMesh,
+            PickableChunk,
+            Mesh3d(mesh),
+            Aabb::from_min_max(Vec3::splat(-0.5), Vec3::splat(0.5)),
+            GlobalTransform::from_translation(occluder.as_vec3() + Vec3::splat(0.5)),
+            InheritedVisibility::VISIBLE,
+            ViewVisibility::VISIBLE,
+        ));
+        assert_eq!(
+            aim(&mut app, Vec3::new(4.5, 4.5, 9.0)),
+            (
+                Some(HoveredBlock {
+                    pos: occluder,
+                    face: BlockFace::North
+                }),
+                None
+            ),
+        );
     }
 }
