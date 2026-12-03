@@ -2,6 +2,7 @@
 members = [
     "crates/actor",
     "crates/block",
+    "crates/blockbench",
     "crates/common",
     "crates/tileset",
     "crates/world",
@@ -18,6 +19,7 @@ bevy = { version = "0.20.1", default-features = false, features = ["std"] }
 bitflags = "2"
 bones-cubed-actor = { path = "crates/actor", version = "0.1.0" }
 bones-cubed-block = { path = "crates/block", version = "0.1.0" }
+bones-cubed-blockbench = { path = "crates/blockbench", version = "0.1.0" }
 bones-cubed-common = { path = "crates/common", version = "0.1.0" }
 bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0" }
 bones-cubed-world = { path = "crates/world", version = "0.1.0" }

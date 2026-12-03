@@ -19,3 +19,38 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 | Bevy   | Bones³ |
 | ------ | ------ |
 | 0.20.x | 0.1    |
+
+## Blockbench actors
+
+Keep actor metadata in a `.actor` file and point `model` to a `.bbmodel`
+relative to that file. For example:
+
+```text
+name: Proto
+model: proto.bbmodel
+default_animation: idle
+```
+
+Spawn an `ActorInstance` with a handle to the actor definition. Inspect the
+loaded `BlockbenchModel` through `Actor::model()` to list clips and group UUIDs.
+Use `ActorAnimation::play(name).repeat().transition_time(duration)` to crossfade
+to a named clip, including during another crossfade.
+
+Give each instance an `ActorAppearance` to customize it. Overlays composite in
+order over a base texture slot and use the same pixel dimensions and UV layout
+as that texture. Group edits select the base and source groups by unique name
+or UUID, align their pivots, and accept an optional offset in world units.
+`Extend` adds geometry to the target. `Replace` removes the original geometry
+under that target and retains its motion. Matching descendant names carry
+the corresponding animation to the replacement rig.
+
+The Blockbench subcrate loads cubes and polygon meshes (triangles and quads),
+PNG/JPEG textures, and named bone transform clips. It supports stepped, linear,
+Catmull–Rom and Bézier keys and time-based Molang math such as Proto's
+`math.sin` expressions. Editor effect tracks and game-specific Molang state
+are outside the supported animation format. Actors render as one skinned
+mesh with one alpha-cutout texture atlas per appearance.
+
+Run `cargo run --example actors` to see two instances sharing Proto. The first
+has a hat and a tattoo overlay. The second has a replacement robot arm.
+Press Space to crossfade between `idle` and `walk`.
