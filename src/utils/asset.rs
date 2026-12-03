@@ -77,7 +77,7 @@ impl ContextRelativePathEtx for LoadContext<'_> {
 
         let path = self
             .path()
-            .resolve(&rel_path)
+            .resolve_str(&rel_path)
             .map_err(|e| RelativePathError::PathError(e.to_string()))?;
 
         Ok(path)

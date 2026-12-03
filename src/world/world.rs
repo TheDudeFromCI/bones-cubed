@@ -43,7 +43,7 @@ impl BWorld {
 /// Observer that listens for chunks being spawned, and adds them to their
 /// parent world's chunk map.
 pub(super) fn chunk_spawned(
-    trigger: On<Add, BChunk>,
+    trigger: On<Add<BChunk>>,
     chunks: Query<(Entity, &BChunk, &ChildOf)>,
     mut worlds: Query<&mut BWorld>,
     mut commands: Commands,
@@ -78,7 +78,7 @@ pub(super) fn chunk_spawned(
 /// Observer that listens for chunks being despawned, and removes them from
 /// their parent world's chunk map.
 pub(super) fn chunk_despawned(
-    trigger: On<Remove, BChunk>,
+    trigger: On<Remove<BChunk>>,
     chunks: Query<(&BChunk, &ChildOf)>,
     mut worlds: Query<&mut BWorld>,
 ) {

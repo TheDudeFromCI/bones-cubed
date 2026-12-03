@@ -66,11 +66,11 @@ impl Material for RainbowMaterial {
     // Our custom shader asset:
 
     fn vertex_shader() -> ShaderRef {
-        "shaders/rainbow.wgsl".into()
+        "shaders/rainbow.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "shaders/rainbow.wgsl".into()
+        "shaders/rainbow.wesl".into()
     }
 
     // Because tilesets use additional vertex attributes, the prepass shaders

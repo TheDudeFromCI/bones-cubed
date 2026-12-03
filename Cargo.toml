@@ -4,15 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bevy = { version = "0.18", features = ["mesh_picking"] }
+bevy = { version = "0.20.1", features = ["mesh_picking"] }
 bitflags = "2"
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]
-bevy_panorbit_camera = "0.34"
-bevy = { version = "0.18", features = ["bevy_dev_tools"] }
+bevy_panorbit_camera = "0.36"
+bevy = { version = "0.20.1", features = ["bevy_dev_tools", "render_dev_tools"] }
 
 [features]
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.

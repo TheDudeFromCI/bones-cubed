@@ -218,7 +218,7 @@ fn in_bounds(pos: IVec3) -> bool {
 /// An observer that listens for chunks being spawned, and updates their
 /// transforms based on their chunk positions.
 pub(super) fn update_chunk_transform(
-    trigger: On<Add, BChunk>,
+    trigger: On<Add<BChunk>>,
     worlds: Query<&BWorld>,
     mut chunks: Query<(&BChunk, &mut Transform, &ChildOf)>,
 ) {

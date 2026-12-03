@@ -6,6 +6,7 @@ use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
+use bones_cubed::world::remesh::RenderedChunk;
 
 fn main() {
     App::new()
@@ -26,7 +27,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     commands.spawn((
         DirectionalLight {
             illuminance: 15_000.,
-            shadows_enabled: true,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, FRAC_PI_4, -FRAC_PI_4)),
@@ -55,6 +56,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 
     commands.spawn((
         chunk,
+        RenderedChunk::default(),
         Transform::from_translation(Vec3::new(-8.0, -8.0, -8.0)),
     ));
 }

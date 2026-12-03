@@ -92,10 +92,9 @@ impl AssetLoader for TilesetLoader {
         for tile in layout.tiles {
             let path = ctx.get_relative_path(&tile.texture)?;
             let loaded_tile = ctx
-                .loader()
+                .load_builder()
                 .with_settings(image_settings)
-                .immediate()
-                .load(path)
+                .load_value(path)
                 .await?;
             let tile_image: Image = loaded_tile.take();
 

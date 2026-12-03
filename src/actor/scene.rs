@@ -36,7 +36,10 @@ pub(super) fn build_scene_on_asset_load(
 
                 commands
                     .entity(entity)
-                    .insert((SceneRoot(actor_asset.scene().clone()), Visibility::Hidden))
+                    .insert((
+                        WorldAssetRoot(actor_asset.scene().clone()),
+                        Visibility::Hidden,
+                    ))
                     .insert_if_new(name);
             }
         }
@@ -58,7 +61,10 @@ pub(super) fn build_scene_from_existing_asset(
 
         commands
             .entity(entity)
-            .insert((SceneRoot(actor_asset.scene().clone()), Visibility::Hidden))
+            .insert((
+                WorldAssetRoot(actor_asset.scene().clone()),
+                Visibility::Hidden,
+            ))
             .insert_if_new(name);
     }
 }
