@@ -2,253 +2,316 @@ use std::time::Duration;
 
 use bevy::animation::RepeatAnimation;
 use bevy::prelude::*;
+use bones_cubed_blockbench::{AnimationLoop, BlockbenchModel, BonePose};
 
-use crate::asset::Actor;
-use crate::scene::ActorInstance;
+use crate::scene::ActorModelState;
 
-/// Component for controlling an actor's animation.
-#[derive(Debug, Component, Reflect)]
+/// Controls the named animations on an actor instance.
+#[derive(Debug, Component, Default, Reflect)]
+#[reflect(Component)]
 #[type_path = "bones_cubed::actor::anim"]
 pub struct ActorAnimation {
-    /// The animation to play on the next update.
-    to_play: Option<AnimationInstruction>,
-
-    /// The currently playing animation.
+    default_animation: Option<String>,
     playing: String,
-
-    /// The entities of the AnimationPlayers that are playing the current
-    /// animation.
-    players: Vec<Entity>,
+    to_play: Option<AnimationInstruction>,
+    #[reflect(ignore)]
+    playback: Playback,
 }
 
 impl ActorAnimation {
-    /// Creates a new ActorAnimation with the given default animation. The
-    /// default animation will be played on startup, repeating indefinitely,
-    /// until another animation is queued with `play()`.
-    ///
-    /// ```
-    /// use bevy::prelude::*;
-    /// use bones_cubed_actor::scene::ActorInstance;
-    /// use bones_cubed_actor::anim::ActorAnimation;
-    ///
-    /// fn spawn_balloon(
-    ///   asset_server: Res<AssetServer>,
-    ///   mut commands: Commands,
-    /// ) {
-    ///   commands.spawn((
-    ///     ActorInstance(asset_server.load("balloon.actor")),
-    ///     ActorAnimation::new("float"), // Repeats the "float" animation until another is queued with `play()`.
-    ///   ));
-    /// }
-    /// ```
-    ///
-    /// `.play()` can be called on this Component immediately to define an
-    /// animation to only play once.
-    ///
-    /// ```
-    /// use bevy::prelude::*;
-    /// use bones_cubed_actor::scene::ActorInstance;
-    /// use bones_cubed_actor::anim::ActorAnimation;
-    ///
-    /// fn spawn_zombie(
-    ///   asset_server: Res<AssetServer>,
-    ///   mut commands: Commands,
-    /// ) {
-    ///   // A default animation is still required, but because it is immediately
-    ///   // overridden, it will never actually be played.
-    ///   let mut anim = ActorAnimation::new("idle");
-    ///
-    ///   // The animation we *actually* want to spawn with.
-    ///   anim.play("emerge");
-    ///
-    ///   commands.spawn((
-    ///     ActorInstance(asset_server.load("zombie.actor")),
-    ///     anim,
-    ///   ));
-    /// }
-    /// ```
+    /// Starts the actor with a specific animation looping indefinitely.
+    /// Without this override the actor uses its `.actor` default animation.
     pub fn new(default_animation: impl Into<String>) -> Self {
+        let name = default_animation.into();
         Self {
-            to_play: None,
-            playing: default_animation.into(),
-            players: Vec::new(),
+            playing: name.clone(),
+            default_animation: Some(name),
+            ..default()
         }
     }
 
-    /// Gets the name of the currently playing animation.
+    /// The current destination clip, including during a crossfade.
     pub fn playing(&self) -> &str {
         &self.playing
     }
 
-    /// Queues an animation to be played on the next update.
+    /// Queues an animation from its start. It plays once by default.
+    /// Requests made before the model loads are applied once it is ready.
     pub fn play(&mut self, anim: impl Into<String>) -> &mut AnimationInstruction {
-        self.to_play = Some(AnimationInstruction {
+        self.to_play.insert(AnimationInstruction {
             animation_name: anim.into(),
             ..default()
-        });
-        self.to_play.as_mut().unwrap()
+        })
     }
 }
 
-/// An instruction to play an animation, used in the `to_play` field of
-/// `ActorAnimation`.
+/// Playback settings for a queued animation.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Reflect)]
 #[type_path = "bones_cubed::actor::anim"]
 pub struct AnimationInstruction {
-    /// The name of the animation to play.
     animation_name: String,
-
-    /// Whether the animation should repeat.
-    repeat: RepeatAnimation,
-
-    /// The duration of the transition to the new animation.
+    mode: PlaybackMode,
     transition: Duration,
 }
 
 impl AnimationInstruction {
-    /// Sets whether the animation should repeat.
+    /// Loops the clip until another animation is played.
     pub fn repeat(&mut self) -> &mut Self {
-        self.repeat = RepeatAnimation::Forever;
+        self.mode = PlaybackMode::Repeat(RepeatAnimation::Forever);
         self
     }
 
-    /// Sets the animation to repeat a specific number of times.
+    /// Plays the clip a total of `times` times.
     pub fn repeat_times(&mut self, times: u32) -> &mut Self {
-        self.repeat = RepeatAnimation::Count(times);
+        self.mode = PlaybackMode::Repeat(RepeatAnimation::Count(times));
         self
     }
 
-    /// Sets the duration of the transition to the new animation.
+    /// Uses the clip's authored Blockbench once, hold, or loop mode.
+    pub fn use_model_loop(&mut self) -> &mut Self {
+        self.mode = PlaybackMode::Authored;
+        self
+    }
+
+    /// Crossfades from the current pose to the queued clip over `duration`.
+    /// Interrupting a fade starts the next fade from the displayed pose.
     pub fn transition_time(&mut self, duration: Duration) -> &mut Self {
         self.transition = duration;
         self
     }
 }
 
-/// A system that prepares AnimationPlayers that are descendants of an Actor to
-/// play the default animation of that Actor.
-pub(super) fn prepare_anim_players(
-    actors: Res<Assets<Actor>>,
-    mut actors_query: Query<(&ActorInstance, Option<&mut ActorAnimation>)>,
-    hierarchy: Query<&ChildOf>,
-    mut players: Query<(Entity, &mut AnimationPlayer, &ChildOf), Added<AnimationPlayer>>,
-    mut commands: Commands,
-) {
-    'ev_loop: for (entity, mut player, child_of) in &mut players {
-        let mut actor_id = child_of.parent();
-        while !actors_query.contains(actor_id) {
-            if let Ok(parent_child_of) = hierarchy.get(actor_id) {
-                actor_id = parent_child_of.parent();
-            } else {
-                continue 'ev_loop;
-            }
-        }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Reflect)]
+enum PlaybackMode {
+    Repeat(RepeatAnimation),
+    Authored,
+}
 
-        let Ok((actor, mut maybe_aanim)) = actors_query.get_mut(actor_id) else {
-            error!("Failed to get Actor component for parent {:?}", actor_id);
-            continue 'ev_loop;
-        };
-
-        let Some(actor_asset) = actors.get(&actor.0) else {
-            error!("Failed to get ActorAsset for actor {:?}", actor);
-            continue 'ev_loop;
-        };
-
-        let Some(anim_graph) = actor_asset.anim_graph() else {
-            warn!(
-                "Entity {} ({}) spawned without an animation graph, but has an AnimationPlayer",
-                actor_id,
-                actor_asset.name()
-            );
-            continue 'ev_loop;
-        };
-
-        let anim_index;
-
-        if let Some(aanim) = maybe_aanim.as_mut() {
-            aanim.players.push(entity);
-
-            anim_index = match actor_asset.get_animation(&aanim.playing) {
-                Some(index) => index,
-                None => {
-                    error!(
-                        "Entity {} is currently playing animation '{}', but it does not exist",
-                        actor_id, aanim.playing
-                    );
-
-                    let Some((_, def_anim_index)) = actor_asset.get_default_animation() else {
-                        error!("Actor {actor_asset} is missing default animation property");
-                        continue 'ev_loop;
-                    };
-
-                    def_anim_index
-                }
-            };
-        } else {
-            let Some((def_anim, def_anim_index)) = actor_asset.get_default_animation() else {
-                error!("Actor {actor_asset} is missing default animation property");
-                continue 'ev_loop;
-            };
-
-            commands.entity(actor_id).insert(ActorAnimation {
-                to_play: None,
-                playing: def_anim.to_string(),
-                players: vec![entity],
-            });
-
-            anim_index = def_anim_index;
-        }
-
-        commands.entity(actor_id).insert(Visibility::Inherited);
-
-        let mut transitions = AnimationTransitions::new();
-        transitions
-            .play(&mut player, anim_index, Duration::ZERO)
-            .repeat();
-
-        commands
-            .entity(entity)
-            .insert(AnimationGraphHandle(anim_graph.clone()))
-            .insert(transitions);
+impl Default for PlaybackMode {
+    fn default() -> Self {
+        Self::Repeat(RepeatAnimation::Never)
     }
 }
 
-/// A system that plays queued Actor animations.
-pub(super) fn play_animation(
-    actors: Res<Assets<Actor>>,
-    mut players_query: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
-    mut actors_query: Query<(Entity, &mut ActorAnimation, &ActorInstance), Changed<ActorAnimation>>,
-) {
-    for (entity, mut aanim, actor) in &mut actors_query {
-        let Some(to_play) = aanim.to_play.take() else {
-            continue;
-        };
+#[derive(Debug, Default)]
+struct Playback {
+    model: Option<AssetId<BlockbenchModel>>,
+    render_root: Option<Entity>,
+    current: Option<ClipPlayer>,
+    fade: Option<Fade>,
+    pose: Vec<BonePose>,
+    scratch: Vec<BonePose>,
+}
 
-        let Some(actor_asset) = actors.get(&actor.0) else {
-            error!("Failed to get ActorAsset for actor {entity}");
-            continue;
-        };
+#[derive(Debug)]
+struct ClipPlayer {
+    name: String,
+    elapsed: f64,
+    mode: PlaybackMode,
+}
 
-        let Some(anim_index) = actor_asset.get_animation(&to_play.animation_name) else {
-            error!(
-                "Actor {} does not have an animation named '{}'",
-                actor_asset, to_play.animation_name
-            );
-            continue;
-        };
+impl ClipPlayer {
+    fn new(name: String, mode: PlaybackMode) -> Self {
+        Self {
+            name,
+            elapsed: 0.0,
+            mode,
+        }
+    }
 
-        aanim.playing = to_play.animation_name;
+    fn advance(&mut self, seconds: f64) {
+        self.elapsed += seconds;
+    }
 
-        for anim_player_entity in &aanim.players {
-            let Ok((mut player, mut transitions)) = players_query.get_mut(*anim_player_entity)
-            else {
-                error!("Failed to get AnimationPlayer for {entity}");
-                continue;
+    fn sample(&self, model: &BlockbenchModel, output: &mut Vec<BonePose>) {
+        if let Some(clip) = model.clip(&self.name) {
+            let duration = f64::from(clip.duration());
+            let repeat = match self.mode {
+                PlaybackMode::Repeat(repeat) => repeat,
+                PlaybackMode::Authored if clip.loop_mode() == AnimationLoop::Loop => {
+                    RepeatAnimation::Forever
+                }
+                PlaybackMode::Authored
+                    if clip.loop_mode() == AnimationLoop::Once && self.elapsed > duration =>
+                {
+                    bind_pose(model, output);
+                    return;
+                }
+                PlaybackMode::Authored => RepeatAnimation::Never,
             };
+            let time = if duration == 0.0 {
+                0.0
+            } else {
+                match repeat {
+                    RepeatAnimation::Never => self.elapsed.min(duration),
+                    RepeatAnimation::Forever => self.elapsed % duration,
+                    RepeatAnimation::Count(times) => {
+                        if self.elapsed < duration * f64::from(times.max(1)) {
+                            self.elapsed % duration
+                        } else {
+                            duration
+                        }
+                    }
+                }
+            };
+            model.sample_animation(&self.name, time as f32, output);
+        } else {
+            bind_pose(model, output);
+        }
+    }
+}
 
-            transitions
-                .play(&mut player, anim_index, to_play.transition)
-                .set_repeat(to_play.repeat);
+#[derive(Debug)]
+struct Fade {
+    source: FadeSource,
+    duration: f64,
+    elapsed: f64,
+}
+
+#[derive(Debug)]
+enum FadeSource {
+    BindPose,
+    Clip(ClipPlayer),
+    Pose(Vec<BonePose>),
+}
+
+impl Playback {
+    fn start(&mut self, instruction: AnimationInstruction) {
+        self.fade = if instruction.transition.is_zero() {
+            None
+        } else {
+            let source = if self.fade.is_some() {
+                FadeSource::Pose(self.pose.clone())
+            } else {
+                self.current
+                    .take()
+                    .map_or(FadeSource::BindPose, FadeSource::Clip)
+            };
+            Some(Fade {
+                source,
+                duration: instruction.transition.as_secs_f64(),
+                elapsed: 0.0,
+            })
+        };
+        self.current = Some(ClipPlayer::new(
+            instruction.animation_name,
+            instruction.mode,
+        ));
+    }
+
+    fn sample(&mut self, model: &BlockbenchModel, delta: f64) {
+        if let Some(current) = &mut self.current {
+            current.advance(delta);
+            current.sample(model, &mut self.pose);
+        } else {
+            bind_pose(model, &mut self.pose);
+        }
+        let Some(fade) = &mut self.fade else { return };
+        fade.elapsed += delta;
+        if fade.elapsed >= fade.duration {
+            self.fade = None;
+            return;
+        }
+        let source = match &mut fade.source {
+            FadeSource::Pose(pose) => pose,
+            FadeSource::Clip(clip) => {
+                clip.advance(delta);
+                clip.sample(model, &mut self.scratch);
+                &self.scratch
+            }
+            FadeSource::BindPose => {
+                bind_pose(model, &mut self.scratch);
+                &self.scratch
+            }
+        };
+        let fraction = (fade.elapsed / fade.duration) as f32;
+        for (index, target) in self.pose.iter_mut().enumerate() {
+            *target = source
+                .get(index)
+                .copied()
+                .unwrap_or(BonePose::IDENTITY)
+                .interpolate(*target, fraction);
+        }
+    }
+}
+
+fn bind_pose(model: &BlockbenchModel, output: &mut Vec<BonePose>) {
+    output.clear();
+    output.resize(model.joints().len(), BonePose::IDENTITY);
+}
+
+pub(super) fn play_animation(
+    models: Res<Assets<BlockbenchModel>>,
+    time: Res<Time>,
+    mut actors: Query<(Entity, &mut ActorAnimation, &ActorModelState)>,
+    mut joints: Query<&mut Transform>,
+) {
+    for (entity, mut controller, state) in &mut actors {
+        let Some(render) = &state.current else {
+            continue;
+        };
+        let Some(model) = models.get(&render.model) else {
+            continue;
+        };
+        let controller = controller.bypass_change_detection();
+        let playback = &mut controller.playback;
+        let mut delta = time.delta_secs_f64();
+        if playback.model != Some(render.model.id()) {
+            *playback = Playback {
+                model: Some(render.model.id()),
+                ..default()
+            };
+            controller.playing.clear();
+            let requested = controller.default_animation.as_deref();
+            if let Some(name) = requested
+                && model.clip(name).is_none()
+            {
+                warn!("Actor {entity}: no Blockbench animation named {name:?}");
+            }
+            if let Some(name) = requested
+                .filter(|name| model.clip(name).is_some())
+                .or(render.default_animation.as_deref())
+            {
+                if model.clip(name).is_some() {
+                    controller.playing = name.to_owned();
+                    playback.current = Some(ClipPlayer::new(
+                        name.to_owned(),
+                        PlaybackMode::Repeat(RepeatAnimation::Forever),
+                    ));
+                } else {
+                    warn!("Actor {entity}: no default Blockbench animation named {name:?}");
+                }
+            }
+            delta = 0.0;
+        }
+        if let Some(instruction) = controller.to_play.take() {
+            if model.clip(&instruction.animation_name).is_some() {
+                controller.playing.clone_from(&instruction.animation_name);
+                playback.start(instruction);
+                delta = 0.0;
+            } else {
+                warn!(
+                    "Actor {entity}: no Blockbench animation named {:?}",
+                    instruction.animation_name
+                );
+            }
+        }
+        if playback.current.is_none() && playback.render_root == Some(render.root) {
+            continue;
+        }
+        playback.render_root = Some(render.root);
+        playback.sample(model, delta);
+        for (&joint, definition) in render.entities.iter().zip(render.joints.iter()) {
+            if let Some(index) = definition.animation_bone
+                && let Ok(mut transform) = joints.get_mut(joint)
+            {
+                let pose = playback
+                    .pose
+                    .get(index)
+                    .copied()
+                    .unwrap_or(BonePose::IDENTITY);
+                transform.set_if_neq(pose.apply(definition.rest));
+            }
         }
     }
 }
