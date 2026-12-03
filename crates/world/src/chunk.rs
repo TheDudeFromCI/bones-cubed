@@ -24,6 +24,11 @@ pub struct BChunk {
     /// (16x16x16).
     #[reflect(ignore)]
     blocks: Vec<Handle<Block>>,
+
+    #[reflect(ignore)]
+    pub(crate) fixed_actors: HashMap<LocalPos, Entity>,
+    #[reflect(ignore)]
+    pub(crate) removed_fixed_actors: Vec<Entity>,
 }
 
 impl BChunk {
@@ -39,6 +44,8 @@ impl BChunk {
                 },
             },
             blocks: vec![fill; 16 * 16 * 16],
+            fixed_actors: HashMap::default(),
+            removed_fixed_actors: Vec::new(),
         }
     }
 
@@ -53,6 +60,12 @@ impl BChunk {
         &self.blocks[index]
     }
 
+    /// Gets the live actor at this slot after the world plugin synchronizes
+    /// fixed actors. Returns `None` as soon as its backing block is changed.
+    pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
+        self.fixed_actors.get(&pos).copied()
+    }
+
     /// Sets the block at the given position to the given block type.
     ///
     /// Returns `true` if the block was changed, or `false` if the block was
@@ -60,10 +73,9 @@ impl BChunk {
     ///
     /// **Note:** This method *does not* update the culling information for the
     /// block. If you need to update the culling information as well, use the
-    /// [`BChunkEditor`] system param to set the block instead, which will also
-    /// mark the chunk as dirty for remeshing. However, as culling information
-    /// is recalculated automatically during the first remesh, it is safe to
-    /// call this method on a chunk before spawning it for the first time.
+    /// [`BChunkWriter`](crate::param::BChunkWriter) system param, which also
+    /// marks the chunk as dirty for remeshing. The first remesh calculates
+    /// culling automatically, so this method is safe before spawning a chunk.
     pub fn set_block_unchecked(&mut self, pos: LocalPos, block: &Handle<Block>) -> bool {
         let index = index(pos);
 
@@ -71,10 +83,23 @@ impl BChunk {
             return false;
         }
 
+        if let Some(entity) = self.fixed_actors.remove(&pos) {
+            self.removed_fixed_actors.push(entity);
+        }
         self.unique.decrement(&self.blocks[index]);
         self.blocks[index] = block.clone();
         self.unique.increment(block);
         true
+    }
+
+    pub(crate) fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
+        self.blocks.iter().enumerate().map(|(index, block)| {
+            let index = index as i32;
+            (
+                LocalPos::new(index % 16, index / 16 % 16, index / 256),
+                block,
+            )
+        })
     }
 
     /// Gets an iterator over the unique block types present in this chunk.

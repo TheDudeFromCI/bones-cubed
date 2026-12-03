@@ -54,3 +54,21 @@ mesh with one alpha-cutout texture atlas per appearance.
 Run `cargo run --example actors` to see two instances sharing Proto. The first
 has a hat and a tattoo overlay. The second has a replacement robot arm.
 Press Space to crossfade between `idle` and `walk`.
+
+## Fixed actors
+
+Register an actor definition with `FixedActorTypes::register` to get its
+invisible backing block. Place that handle with `BChunkWriter` or use it when
+building a chunk. `try_place_block` takes an air handle and only places a block
+into a slot that contains that air type. `set_block` explicitly replaces the
+slot, so changing a fixed actor's backing block despawns its actor.
+
+Use `BChunk::get_fixed_actor` or the equivalent reader/writer method to find
+the spawned entity and attach gameplay state as ECS components. Each actor
+spawns at the bottom center of its anchor cell and is unloaded with its chunk.
+In a pickable chunk, the actor's animated bounds can be hovered and hits
+resolve to the anchor cell, including on models that extend past the cell.
+
+Run `cargo run --example fixed_actors`. Select a block, door, or sign with
+`1`, `2`, or `3`. Press `F` to place it, `Q` to remove what you're hovering
+over, or `E` to operate a door or read a sign.

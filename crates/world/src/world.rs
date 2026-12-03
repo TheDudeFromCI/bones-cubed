@@ -94,5 +94,7 @@ pub(super) fn chunk_despawned(
         return;
     };
 
-    world.remove_chunk(chunk.pos());
+    if world.get_chunk(chunk.pos()) == Some(trigger.entity) {
+        world.remove_chunk(chunk.pos());
+    }
 }
