@@ -17,12 +17,43 @@ use bevy::prelude::*;
 
 pub use animation::{AnimationClip, AnimationLoop, BonePose};
 pub use assembly::{BoneEdit, BoneEditMode, BuiltModel, Joint, TextureOverlay};
+pub use geometry::{Face as StaticFace, Vertex as StaticVertex};
 
 use format::Project;
 use geometry::Bone;
 
 /// The number of Blockbench units in one Bevy world unit.
 pub const UNITS_PER_BLOCK: f32 = 16.0;
+
+/// Reads the rest-pose geometry from a Blockbench project without loading
+/// images or building a skinned mesh.
+///
+/// Positions are in world units relative to the model origin. UVs are
+/// relative to each face's texture slot.
+pub fn read_static_faces(bytes: &[u8]) -> Result<Vec<StaticFace>, BlockbenchError> {
+    let project = serde_json::from_slice(bytes)?;
+    let bones = geometry::load_bones(&project)?;
+    let mut transforms = Vec::with_capacity(bones.len());
+    let mut faces = Vec::new();
+    for bone in bones {
+        let local = bone.rest.to_matrix();
+        let transform = bone.parent.map_or(local, |parent| transforms[parent] * local);
+        transforms.push(transform);
+        for mut face in bone.faces {
+            for vertex in &mut face.vertices {
+                vertex.position = transform.transform_point3(vertex.position);
+                vertex.normal = transform
+                    .transform_vector3(vertex.normal)
+                    .normalize_or_zero();
+                if !vertex.position.is_finite() || !vertex.uv.is_finite() {
+                    return Err(invalid("static face has an invalid position or UV"));
+                }
+            }
+            faces.push(face);
+        }
+    }
+    Ok(faces)
+}
 
 /// Registers the `.bbmodel` loader. Use with Bevy's asset, image and mesh plugins.
 pub struct BlockbenchPlugin;

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 bevy = { workspace = true, features = ["bevy_asset", "bevy_log", "bevy_mesh"] }
 bitflags.workspace = true
+bones-cubed-blockbench.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-tileset.workspace = true
 ron.workspace = true

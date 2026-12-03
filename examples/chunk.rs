@@ -36,6 +36,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     let air = asset_server.load("blocks/air.block");
     let grass = asset_server.load("blocks/grass.block");
     let dirt = asset_server.load("blocks/dirt.block");
+    let vase = asset_server.load("blocks/vase.block");
 
     let mut chunk = BChunk::new(ChunkPos::default(), air);
 
@@ -53,6 +54,8 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
             }
         }
     }
+
+    chunk.set_block_unchecked(LocalPos::new(8, 9, 8), &vase);
 
     commands.spawn((
         chunk,

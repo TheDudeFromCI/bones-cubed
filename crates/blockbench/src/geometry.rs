@@ -17,16 +17,24 @@ pub(crate) struct Bone {
 }
 
 #[derive(Debug)]
-pub(crate) struct Face {
+/// A triangle or quad with its Blockbench texture slot.
+pub struct Face {
+    /// Vertices in the face's winding order.
     pub vertices: Vec<Vertex>,
+    /// Triangle indices relative to this face's vertices.
     pub indices: &'static [u32],
+    /// The slot in the Blockbench project's texture list, if textured.
     pub texture: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Vertex {
+/// A vertex with a texture-local, normalized UV.
+pub struct Vertex {
+    /// Position in Bevy world units.
     pub position: Vec3,
+    /// Surface normal in the same space as the position.
     pub normal: Vec3,
+    /// UV normalized by the Blockbench texture dimensions.
     pub uv: Vec2,
 }
 

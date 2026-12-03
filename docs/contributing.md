@@ -14,7 +14,7 @@ Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
 | Example          | Command                                   | Shows |
 | ---------------- | ----------------------------------------- | ----- |
 | `block`          | `cargo run --example block`               | A single `RenderedBlock`. |
-| `chunk`          | `cargo run --example chunk`               | A static terrain chunk. |
+| `chunk`          | `cargo run --example chunk`               | A static terrain chunk with a Blockbench vase. |
 | `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
 | `rainbow_shader` | `cargo run --example rainbow_shader`      | A custom `TilesetMaterial`. |
