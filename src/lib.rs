@@ -2,11 +2,13 @@
 
 use bevy::prelude::*;
 
-pub mod actor;
-pub mod block;
-pub mod tileset;
+pub use bones_cubed_actor as actor;
+pub use bones_cubed_block as block;
+pub use bones_cubed_common as common;
+pub use bones_cubed_tileset as tileset;
+pub use bones_cubed_world as world;
+
 pub mod utils;
-pub mod world;
 
 pub struct BonesCubedPlugin;
 impl Plugin for BonesCubedPlugin {

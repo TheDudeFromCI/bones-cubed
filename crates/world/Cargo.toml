@@ -1,0 +1,16 @@
+[package]
+name = "bones-cubed-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_log", "bevy_picking", "mesh_picking", "multi_threaded"] }
+bones-cubed-block.workspace = true
+bones-cubed-common.workspace = true
+bones-cubed-tileset.workspace = true
+thiserror.workspace = true
+
+[features]
+gizmos = ["bevy/bevy_gizmos_render"]
+gizmos-all = ["gizmos"]

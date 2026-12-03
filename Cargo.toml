@@ -1,14 +1,43 @@
-[package]
-name = "bones-cubed"
+[workspace]
+members = [
+    "crates/actor",
+    "crates/block",
+    "crates/common",
+    "crates/tileset",
+    "crates/world",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
-[dependencies]
-bevy = { version = "0.20.1", features = ["mesh_picking"] }
+[workspace.dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["std"] }
 bitflags = "2"
+bones-cubed-actor = { path = "crates/actor", version = "0.1.0" }
+bones-cubed-block = { path = "crates/block", version = "0.1.0" }
+bones-cubed-common = { path = "crates/common", version = "0.1.0" }
+bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0" }
+bones-cubed-world = { path = "crates/world", version = "0.1.0" }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+
+[package]
+name = "bones-cubed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { version = "0.20.1", features = ["mesh_picking"] }
+bones-cubed-actor.workspace = true
+bones-cubed-block.workspace = true
+bones-cubed-common.workspace = true
+bones-cubed-tileset.workspace = true
+bones-cubed-world.workspace = true
 
 [dev-dependencies]
 bevy_panorbit_camera = "0.36"
@@ -17,8 +46,8 @@ bevy = { version = "0.20.1", features = ["bevy_dev_tools", "render_dev_tools"] }
 [features]
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.
-gizmos = []
+gizmos = ["bones-cubed-world/gizmos"]
 
 # Enable the gizmos plugin with all tools enabled by default.
 # Individual tool settings can still be overridden by setting the appropriate fields in the `B3GizmosSettings` resource.
-gizmos-all = ["gizmos"]
+gizmos-all = ["gizmos", "bones-cubed-world/gizmos-all"]

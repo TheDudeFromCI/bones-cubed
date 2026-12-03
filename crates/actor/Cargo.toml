@@ -1,0 +1,17 @@
+[package]
+name = "bones-cubed-actor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = [
+    "bevy_gltf",
+    "bevy_log",
+    "bevy_pbr",
+    "bevy_scene",
+    "gltf_animation",
+    "png",
+] }
+bones-cubed-common.workspace = true
+thiserror.workspace = true
