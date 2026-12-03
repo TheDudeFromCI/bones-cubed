@@ -25,19 +25,8 @@ pub mod material;
 pub struct TilesetPlugin;
 impl Plugin for TilesetPlugin {
     fn build(&self, app: &mut App) {
-        app.register_tileset_material::<material::DefaultTilesetMaterial>();
-
-        let constructor = app
-            .world_mut()
-            .remove_resource::<TilesetMaterialConstructor>()
-            .unwrap();
-
-        app.init_asset::<material::Tileset>()
-            .register_asset_loader(asset::TilesetLoader {
-                materials: constructor.materials,
-            });
-
         // Keep the original embedded paths available to existing materials.
+        // Bevy loads material shaders when the material plugin is added.
         let embedded = app.world().resource::<EmbeddedAssetRegistry>();
         for (file, path, bytes) in [
             (
@@ -57,6 +46,18 @@ impl Plugin for TilesetPlugin {
                 bytes,
             );
         }
+
+        app.register_tileset_material::<material::DefaultTilesetMaterial>();
+
+        let constructor = app
+            .world_mut()
+            .remove_resource::<TilesetMaterialConstructor>()
+            .unwrap();
+
+        app.init_asset::<material::Tileset>()
+            .register_asset_loader(asset::TilesetLoader {
+                materials: constructor.materials,
+            });
     }
 }
 
