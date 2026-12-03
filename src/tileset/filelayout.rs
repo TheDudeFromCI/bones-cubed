@@ -1,4 +1,4 @@
-use bevy::render::alpha::AlphaMode;
+use bevy::material::AlphaMode;
 use serde::{Deserialize, Serialize};
 
 /// The file layout of a tileset, which is used when loading a tileset from a

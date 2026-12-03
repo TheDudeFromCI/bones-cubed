@@ -20,7 +20,7 @@ pub const DEFAULT_ACTOR_NAME: &str = "<Unnamed Actor Asset>";
 pub struct Actor {
     /// The scene handle of this actor asset. This is the model that will be
     /// spawned when an actor instance is created from this asset.
-    scene: Handle<Scene>,
+    scene: Handle<WorldAsset>,
 
     /// A mapping of animation names to their corresponding animation node
     /// indices in the animation graph.
@@ -55,7 +55,7 @@ impl Actor {
     pub const DEFAULT_ANIMATION_PROPERTY: &'static str = "default_animation";
 
     /// Gets the scene handle of this actor asset.
-    pub fn scene(&self) -> &Handle<Scene> {
+    pub fn scene(&self) -> &Handle<WorldAsset> {
         &self.scene
     }
 
@@ -140,10 +140,9 @@ impl AssetLoader for ActorAssetLoader {
         let model_path = ctx.get_relative_path(model_path_value)?;
 
         let gltf_asset = ctx
-            .loader()
+            .load_builder()
             .with_settings(glfw_settings)
-            .immediate()
-            .load(model_path)
+            .load_value(model_path)
             .await?;
         let gltf: &Gltf = gltf_asset.get();
 

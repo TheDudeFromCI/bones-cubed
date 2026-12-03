@@ -17,10 +17,10 @@ pub const ATTRIBUTE_UV_LAYER: MeshVertexAttribute =
     MeshVertexAttribute::new("UvLayer", 4039395644538880, VertexFormat::Uint32);
 
 /// The default shader path for tilesets.
-pub const DEFAULT_SHADER_PATH: &str = "embedded://bones_cubed/tileset/shader.wgsl";
+pub const DEFAULT_SHADER_PATH: &str = "embedded://bones_cubed/tileset/shader.wesl";
 
 /// The default prepass shader path for tilesets.
-pub const DEFAULT_PREPASS_SHADER_PATH: &str = "embedded://bones_cubed/tileset/prepass.wgsl";
+pub const DEFAULT_PREPASS_SHADER_PATH: &str = "embedded://bones_cubed/tileset/prepass.wesl";
 
 /// The tileset asset, which contains the material and blend mode for a tileset.
 #[derive(Clone, Asset, TypePath)]

@@ -18,4 +18,4 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 ### Version Support
 | Bevy   | Bones³ |
 | ------ | ------ |
-| 1.18.x | 0.1    |
+| 0.20.x | 0.1    |

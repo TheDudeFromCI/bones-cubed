@@ -25,13 +25,12 @@ impl LoadedBlockTileset {
         // we have to load the tileset twice: once immediately to get the tile names,
         // and once through the asset server to get the actual asset handle.
         let tileset: Tileset = ctx
-            .loader()
-            .immediate()
+            .load_builder()
             .with_settings(|settings: &mut TilesetLoaderSettings| {
                 // Skip all the image processing to speed up loading
                 settings.names_only = true;
             })
-            .load(&tileset_path)
+            .load_value(&tileset_path)
             .await?
             .take();
 

@@ -9,10 +9,9 @@
 //! between the number of tilesets and the number of textures in each tileset is
 //! important for performance.
 
-use bevy::asset::LoadContext;
+use bevy::asset::{LoadContext, embedded_asset};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::shader::load_shader_library;
 
 use crate::tileset::asset::MaterialInitializer;
 use crate::tileset::material::TilesetMaterial;
@@ -37,8 +36,8 @@ impl Plugin for TilesetPlugin {
                 materials: constructor.materials,
             });
 
-        load_shader_library!(app, "shader.wgsl");
-        load_shader_library!(app, "prepass.wgsl");
+        embedded_asset!(app, "shader.wesl");
+        embedded_asset!(app, "prepass.wesl");
     }
 }
 
