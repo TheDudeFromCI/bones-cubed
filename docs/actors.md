@@ -1,0 +1,138 @@
+# Actors
+
+Actors are animated characters and props authored in
+[Blockbench](https://www.blockbench.net/). Many actor instances can share one
+model asset. Each instance can still have its own textures, attachments and
+animation state.
+
+## Defining an actor
+
+Create a `.actor` file next to the `.bbmodel` (see
+[Asset Formats](assets.md#actors-actor)):
+
+```text
+name: Proto
+model: proto.bbmodel
+default_animation: idle
+```
+
+## Spawning
+
+```rust
+use bones_cubed::actor::scene::ActorInstance;
+
+commands.spawn((
+    ActorInstance(asset_server.load("actors/proto.actor")),
+    Transform::from_xyz(0.0, 0.0, 0.0),
+));
+```
+
+`ActorInstance` adds `Transform`, `Visibility` and `ActorAnimation`
+automatically. When the actor and its model have loaded, a child entity is
+created with one skinned mesh, one joint entity per bone, and an alpha-cutout
+`StandardMaterial` using the model's texture atlas.
+
+To inspect a loaded model, use `Actor::model()` to get the
+`Handle<BlockbenchModel>`. The model provides:
+
+- `clips()` / `clip(name)`: the named animations,
+- `groups()`: `(name, uuid)` pairs in hierarchy order,
+- `joints()`, `mesh()`, `atlas()`, `inverse_bindposes()`: the prepared base
+  render data.
+
+## Animation
+
+`ActorAnimation` controls playback. By default the actor loops its
+`default_animation`. To start on a different clip, insert
+`ActorAnimation::new("walk")` yourself.
+
+```rust
+use std::time::Duration;
+use bones_cubed::actor::anim::ActorAnimation;
+
+fn on_jump(mut actors: Query<&mut ActorAnimation>) {
+    for mut anim in &mut actors {
+        anim.play("jump")                       // plays once by default
+            .transition_time(Duration::from_millis(150));
+    }
+}
+```
+
+`play(name)` returns an `AnimationInstruction` with these builder methods:
+
+| Method                  | Effect |
+| ----------------------- | ------ |
+| `.repeat()`             | Loop until another animation is played. |
+| `.repeat_times(n)`      | Play `n` times in total. |
+| `.use_model_loop()`     | Use the clip's own Blockbench loop mode (`once`, `loop` or `hold`). |
+| `.transition_time(d)`   | Crossfade from the current pose over `d`. You can interrupt a crossfade; the next one starts from the pose currently shown. |
+
+`playing()` returns the name of the target clip, including during a crossfade.
+If you call `play` before the model loads, the request is applied once the
+model is ready.
+
+## Per-instance appearance
+
+Add `ActorAppearance` to customise a single actor. To change it at runtime,
+replace or remove the component. The actor keeps animating while its model is
+rebuilt.
+
+```rust
+use bones_cubed::actor::scene::{
+    ActorAppearance, ActorBoneEdit, ActorTextureOverlay, BoneEditMode,
+};
+
+ActorAppearance {
+    overlays: vec![ActorTextureOverlay {
+        texture_slot: 0,
+        image: asset_server.load("actors/proto-tattoo.png"),
+    }],
+    bone_edits: vec![ActorBoneEdit {
+        target: "head".into(),
+        model: asset_server.load("actors/proto-parts.bbmodel"),
+        source_group: "hat".into(),
+        mode: BoneEditMode::Extend,
+        offset: Transform::IDENTITY,
+    }],
+}
+```
+
+### Texture overlays
+
+Overlays are drawn over a base texture slot, in order. An overlay image must
+have the **same pixel dimensions and UV layout** as the base texture it covers.
+Overlays change only the texture. They do not rebuild the shared mesh.
+
+### Bone edits
+
+A bone edit takes the geometry of `source_group` in another `.bbmodel` and
+attaches it to `target` in the actor's model. You can select either group by
+its **unique name** or its **UUID**. The source pivot is aligned to the target
+pivot, then `offset` (in world units) is applied.
+
+| Mode      | Effect |
+| --------- | ------ |
+| `Extend`  | Add the source geometry to the target group, for example a hat on a head. |
+| `Replace` | Hide all base geometry under the target and use the source instead. The target keeps its animation. Child groups in the source whose names match base groups follow those groups' animations, so a replacement arm still bends at the elbow. |
+
+The edited actor is still a single skinned mesh with a single texture atlas.
+
+## Example
+
+`cargo run --example actors` shows two instances of Proto. One has a hat and a
+tattoo overlay, the other has a replacement robot arm. Press **Space** to
+crossfade between `idle` and `walk`.
+
+## System sets
+
+`ActorSystemSets` runs in `Update` in this order: `BuildActorModel` →
+`PrepareAnimPlayers` → `PlayAnimation`. `PrepareAnimPlayers` has no systems of
+its own. Use it to order your systems after the rig is built and before
+playback.
+
+## Using Blockbench models without actors
+
+`bones_cubed_blockbench` can be used on its own. Add `BlockbenchPlugin` and
+load `.bbmodel` files as `BlockbenchModel` assets. `BlockbenchModel::joints()`
+and `AnimationClip::sample_animation` give you the rig and its poses, so you
+can drive them however you like.

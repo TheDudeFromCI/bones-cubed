@@ -1,0 +1,69 @@
+# Architecture
+
+Bones³ is a Cargo workspace. The top-level `bones-cubed` crate re-exports each
+sub-crate and provides `BonesCubedPlugin`, which installs all of them.
+
+```text
+bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
+├── actor       ─┬─ blockbench
+│                └─ common
+├── world       ─┬─ block ─┬─ tileset ── common
+│                │         └─ common
+│                ├─ tileset
+│                └─ common
+└── (gizmos: part of world, behind the `gizmos` feature)
+```
+
+| Crate                    | Re-exported as          | Responsibility |
+| ------------------------ | ----------------------- | -------------- |
+| `bones-cubed-common`     | `bones_cubed::common`   | `TerrainMesh` vertex buffer and `ATTRIBUTE_UV_LAYER`; properties-file parser; relative asset path helper. |
+| `bones-cubed-tileset`    | `bones_cubed::tileset`  | `.tiles` loader, texture array building, `TilesetMaterial` trait and registration, `UseTileset` component. |
+| `bones-cubed-block`      | `bones_cubed::block`    | `.block` loader, `BlockModel` and cube meshing, face culling, `BlockList`, `RenderedBlock`. |
+| `bones-cubed-world`      | `bones_cubed::world`    | `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, gizmos. |
+| `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
+| `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
+
+The sub-crates depend on `bevy` with `default-features = false` and enable only
+the features they need. The top-level crate enables Bevy's defaults.
+
+## Plugins
+
+| Plugin            | Registers |
+| ----------------- | --------- |
+| `TilesetPlugin`   | Embedded default shaders, `DefaultTilesetMaterial`, `Tileset` asset and loader. |
+| `BlockPlugin`     | `Block` asset and loader, `BlockList` resource, `RenderedBlock` systems. |
+| `WorldPlugin`     | `MeshPickingPlugin`, chunk observers, remesh and hover systems. |
+| `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, actor build and animation systems. |
+| `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
+
+## System sets
+
+All run in `Update` unless noted otherwise.
+
+| Set | Order |
+| --- | ----- |
+| `BlockSystemSet::{CheckBlockListLoading, UpdateRenderedBlocks}` | No ordering between them. |
+| `WorldSystemSets::FindDirtyChunks` → `RemeshChunks` → `UpdateHover` | Chained. `RemeshChunks` runs before `TilesetSystemSet::UpdateMaterialReference`. |
+| `TilesetSystemSet::UpdateMaterialReference` | Attaches, swaps or removes `MeshMaterial3d<M>` according to `UseTileset`. |
+| `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
+| `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |
+
+## Data flow: from a block edit to pixels
+
+1. `BChunkWriter::set_block` stores the new handle, recalculates the `Culling`
+   bits of the block and its six neighbours, and sets `RenderedChunk::is_dirty`.
+2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
+   then marks the chunk with `NeedsRemesh`.
+3. `remesh_chunks` rebuilds marked chunks in parallel. Each block's model
+   appends quads to the `TerrainMesh` of its tileset. Each tileset's mesh goes
+   on a `ChunkSubMesh` child entity with `UseTileset`. Sub-meshes for tilesets
+   no longer in the chunk are despawned.
+4. The tileset systems give each sub-mesh its tileset's material.
+5. The material's shader samples the tileset texture array, using the layer
+   index stored on each vertex.
+
+## Known limitations
+
+- `BlockModel::Custom` is reserved. Loading or meshing it panics with `todo!`.
+- Face culling does not look across chunk borders.
+- There is no greedy meshing. Every visible face becomes one quad.
