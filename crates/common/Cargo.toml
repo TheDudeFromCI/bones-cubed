@@ -1,0 +1,9 @@
+[package]
+name = "bones-cubed-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_asset", "bevy_color", "bevy_mesh"] }
+thiserror.workspace = true

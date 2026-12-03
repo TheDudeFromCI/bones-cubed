@@ -1,4 +1,3 @@
-pub mod asset;
-
+pub use bones_cubed_common::asset;
 #[cfg(feature = "gizmos")]
-pub mod gizmos;
+pub use bones_cubed_world::gizmos;
