@@ -144,6 +144,28 @@ Each frame, `PickableWorld::hovered` holds `Some(HoveredBlock { pos, face })`
 or `None`. To place a block against the hovered face, use
 `hovered.pos.shift(hovered.face)`. See `examples/block_placing.rs`.
 
+## Fixed actors
+
+Register an actor definition with `FixedActorTypes::register` to get an
+invisible backing block. Place that handle with `BChunkWriter` or use it when
+building a chunk. `try_place_block` places into a cell containing the air
+handle you pass. `set_block` replaces the current block and despawns its
+fixed actor if the handle changes.
+
+Get the spawned entity with `BChunk::get_fixed_actor` or the equivalent
+reader or writer method. Attach gameplay state to the entity as ECS
+components. The actor spawns at the bottom center of its cell and unloads
+with the chunk.
+
+`PickableWorld::hovered` uses the full cell for placement and removal. The
+`HoveredFixedActor` component on the same world also detects animated model
+bounds beyond the cell for interaction, such as the upper half of a door.
+
+Run `cargo run --example fixed_actors`. Select a block, door, or sign with
+**1**, **2**, or **3**. Press **F** to place it next to the targeted cell,
+**Q** to remove that cell's block or actor, or **E** to operate a door or read
+a sign.
+
 ## Debug gizmos
 
 With the `gizmos` feature, `B3GizmosPlugin` is added automatically. Enable
@@ -163,3 +185,6 @@ The `gizmos-all` feature turns all of them on by default.
 `UpdateHover`, and `RemeshChunks` runs before
 `TilesetSystemSet::UpdateMaterialReference`. To read a chunk's new mesh in the
 same frame as an edit, run your edit system before `FindDirtyChunks`.
+
+`SyncFixedActors` runs before `UpdateHover` and
+`ActorSystemSets::BuildActorModel`.

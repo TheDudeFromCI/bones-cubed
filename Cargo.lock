@@ -2165,6 +2165,7 @@ name = "bones-cubed-world"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "bones-cubed-actor",
  "bones-cubed-block",
  "bones-cubed-common",
  "bones-cubed-tileset",

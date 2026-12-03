@@ -4,6 +4,7 @@ use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::culling::Culling;
 
 use crate::chunk::{BChunk, BChunkCulling};
+use crate::fixed_actor::FixedActorTypes;
 use crate::pos::LocalPos;
 use crate::remesh::RenderedChunk;
 
@@ -12,6 +13,7 @@ use crate::remesh::RenderedChunk;
 #[derive(SystemParam)]
 pub struct BChunkReader<'w, 's> {
     blocks: Res<'w, Assets<Block>>,
+    fixed_types: Option<Res<'w, FixedActorTypes>>,
     chunks: Query<
         'w,
         's,
@@ -38,6 +40,7 @@ impl<'w, 's> BChunkReader<'w, 's> {
 
         Ok(BChunkReaderInner {
             blocks: &self.blocks,
+            fixed_types: self.fixed_types.as_deref(),
             chunk,
             culling,
             rendered,
@@ -49,6 +52,7 @@ impl<'w, 's> BChunkReader<'w, 's> {
 /// reading from a single chunk safely.
 pub struct BChunkReaderInner<'w, 'a> {
     blocks: &'a Res<'w, Assets<Block>>,
+    fixed_types: Option<&'a FixedActorTypes>,
     chunk: &'a BChunk,
     culling: Option<&'a BChunkCulling>,
     rendered: Option<&'a RenderedChunk>,
@@ -64,18 +68,25 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
     }
 
     /// Checks if the chunk is empty, meaning that all blocks in the chunk are
-    /// of a block type with an empty model.
+    /// of a block type with an empty model and no associated fixed actor.
     pub fn is_empty(&self) -> bool {
         self.chunk.unique_block_types().all(|b| {
-            self.blocks
-                .get(b)
-                .map_or(false, |block| block.model().is_empty())
+            self.fixed_types.and_then(|types| types.actor(b)).is_none()
+                && self
+                    .blocks
+                    .get(b)
+                    .is_some_and(|block| block.model().is_empty())
         })
     }
 
     /// Gets the block type at the given position in the chunk.
     pub fn get_block(&self, pos: LocalPos) -> &Handle<Block> {
         self.chunk.get_block(pos)
+    }
+
+    /// Gets the live fixed actor at the given position, if one has spawned.
+    pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
+        self.chunk.get_fixed_actor(pos)
     }
 
     /// Gets the culling value at the given position in the chunk, if the chunk
@@ -171,6 +182,26 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     /// Gets the block at the given position in the chunk.
     pub fn get_block(&self, pos: LocalPos) -> &Handle<Block> {
         self.chunk.get_block(pos)
+    }
+
+    /// Gets the live fixed actor at the given position, if one has spawned.
+    pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
+        self.chunk.get_fixed_actor(pos)
+    }
+
+    /// Places a regular block or fixed actor marker into a slot occupied by
+    /// the caller's air block. Returns whether the slot changed.
+    pub fn try_place_block(
+        &mut self,
+        pos: LocalPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+    ) -> bool {
+        if self.get_block(pos) != air || block == air {
+            return false;
+        }
+        self.set_block(pos, block);
+        true
     }
 
     /// Sets the block at the given position in the chunk to the given block

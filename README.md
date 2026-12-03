@@ -33,6 +33,8 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
   body parts, add attachments and texture overlays per instance, and crossfade
   between clips.
+- **Fixed actors** occupy a block cell and can be placed, removed, and
+  interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
   (`gizmos` feature).
 
@@ -62,7 +64,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 ```
 
 Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
-`chunk_updates`, `block_placing`, `rainbow_shader`, `actors`.
+`chunk_updates`, `block_placing`, `rainbow_shader`, `actors`, `fixed_actors`.
 
 ## Documentation
 
