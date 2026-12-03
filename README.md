@@ -38,6 +38,70 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
   (`gizmos` feature).
 
+## Roadmap
+
+The goal of Bones³ is a Bevy library for quickly building voxel worlds of any
+size, static or interactive, from data-driven blocks, tilesets and actors. It
+should be possible to add new content without changing game code, save and load
+worlds at runtime, and build worlds in an editor.
+
+### Done
+
+- [x] 16³ chunks as ECS components, meshed in parallel, with hidden faces
+      culled inside each chunk.
+- [x] Blocks (`.block`), tilesets (`.tiles`) and actors (`.actor`, `.bbmodel`)
+      loaded as assets. New blocks and actors need no code changes.
+- [x] Tilesets as texture arrays, with custom materials and shaders.
+- [x] Editing blocks with `BChunkWriter`, and preloading blocks with
+      `BlockList`.
+- [x] Picking the block, face and fixed actor under the cursor.
+- [x] Blockbench actors: skinned meshes, animations with crossfades, and
+      per-instance appearance (part swaps, attachments, texture overlays).
+- [x] Fixed actors that occupy a block cell and belong to their chunk.
+- [x] Debug gizmos (`gizmos` feature).
+- [x] Workspace split into crates, on Bevy 0.20.
+
+### Left to do
+
+**Worlds of any size**
+
+- [ ] Get and set blocks by `BlockPos` across the whole world, without looking
+      up the chunk entity first.
+- [ ] Load and unload chunks around a point, with a hook for chunk
+      generation.
+- [ ] Cull faces across chunk borders.
+- [ ] Greedy meshing, to cut the quad count of large worlds.
+
+**Content without code changes**
+
+- [ ] `Custom` block models (slabs, stairs and other non-cube shapes). Loading
+      one currently panics with `todo!`.
+- [ ] Custom properties on blocks (for example solid, hardness or a gameplay
+      tag), like the free-form properties that actors already have.
+- [ ] Declare fixed actors in asset files. Today each one is registered in
+      code with `FixedActorTypes::register`.
+
+**Interactive worlds**
+
+- [ ] Ray casts against the block grid that do not need a camera or rendered
+      meshes.
+- [ ] Collision between free-moving actors and blocks.
+
+**Saving and loading**
+
+- [ ] Block IDs that stay the same between runs. `BlockID` is a runtime index.
+- [ ] A world file format for chunks, and loading and saving it at runtime.
+- [ ] Saving the state of fixed actors with their chunk.
+
+**World editor**
+
+- [ ] An editor for building world files during development, using the same
+      file format that games load at runtime. This depends on the save format.
+
+**Release**
+
+- [ ] Publish to crates.io.
+
 ## Quick Start
 
 ```rust
