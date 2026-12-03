@@ -146,6 +146,14 @@ or `None`. To place a block against the hovered face, use
 
 ## Fixed actors
 
+Load a `.pack` as `bones_cubed::world::pack::Pack` for an
+[asset-defined palette](assets.md#packs-pack). After the pack and its
+dependencies finish loading, call `Pack::resolve_placement` with the
+actor assets, block assets and `FixedActorTypes` resource. Each block and each
+actor marked `fixed: true` resolves to `PlacementEntry::Block`. Dynamic actors
+resolve to `PlacementEntry::DynamicActor` with a handle for spawning an
+`ActorInstance`.
+
 Register an actor definition with `FixedActorTypes::register` to get an
 invisible backing block. Place that handle with `BChunkWriter` or use it when
 building a chunk. `try_place_block` places into a cell containing the air
@@ -161,10 +169,10 @@ with the chunk.
 `HoveredFixedActor` component on the same world also detects animated model
 bounds beyond the cell for interaction, such as the upper half of a door.
 
-Run `cargo run --example fixed_actors`. Select a block, door, or sign with
-**1**, **2**, or **3**. Press **F** to place it next to the targeted cell,
-**Q** to remove that cell's block or actor, or **E** to operate a door or read
-a sign.
+Run `cargo run --example fixed_actors`. Use **1–3** to select the first three
+items or **Tab** to cycle through the whole palette. Press **F** to place the
+selected item next to the targeted cell, **Q** to remove that cell's block
+or fixed actor, or **E** to operate a door or read a sign.
 
 ## Debug gizmos
 

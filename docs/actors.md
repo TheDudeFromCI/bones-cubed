@@ -10,11 +10,19 @@ animation state.
 Create a `.actor` file next to the `.bbmodel` (see
 [Asset Formats](assets.md#actors-actor)):
 
-```text
-name: Proto
-model: proto.bbmodel
-default_animation: idle
+```ron
+Actor(
+    name: "Proto",
+    model: "proto.bbmodel",
+    fixed: false,
+    default_animation: "idle",
+)
 ```
+
+Set `fixed: true` for actors such as doors that should occupy a block cell
+when placed through a [pack](assets.md#packs-pack).
+Omitting `fixed` gives the actor dynamic placement. Read this setting with
+`Actor::is_fixed()`.
 
 ## Spawning
 

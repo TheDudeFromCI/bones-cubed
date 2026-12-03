@@ -6,6 +6,7 @@ pub mod chunk;
 pub mod fixed_actor;
 #[cfg(feature = "gizmos")]
 pub mod gizmos;
+pub mod pack;
 pub mod param;
 pub mod picking;
 pub mod pos;
@@ -18,6 +19,8 @@ pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app_: &mut App) {
         app_.add_plugins(MeshPickingPlugin)
+            .init_asset::<pack::Pack>()
+            .init_asset_loader::<pack::PackAssetLoader>()
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()

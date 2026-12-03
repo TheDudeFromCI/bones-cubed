@@ -1,20 +1,21 @@
 # Asset Formats
 
-Bones³ adds three asset types to Bevy's `AssetServer`, plus a loader for
-Blockbench projects:
+Bones³ provides these asset loaders for Bevy's `AssetServer`.
 
 | Extension  | Asset type        | Format                     | Crate                   |
 | ---------- | ----------------- | -------------------------- | ----------------------- |
 | `.tiles`   | `Tileset`         | [RON](https://github.com/ron-rs/ron) | `bones-cubed-tileset`   |
 | `.block`   | `Block`           | RON                        | `bones-cubed-block`     |
-| `.actor`   | `Actor`           | `key: value` properties    | `bones-cubed-actor`     |
+| `.pack`    | `Pack`            | RON                        | `bones-cubed-world`     |
+| `.actor`   | `Actor`           | RON                        | `bones-cubed-actor`     |
 | `.bbmodel` | `BlockbenchModel` | Blockbench project JSON    | `bones-cubed-blockbench`|
 
 Paths inside these files are resolved **relative to the file that contains
 them**, not to the `assets/` root.
 
-The RON loaders enable `unwrap_newtypes`, `implicit_some` and
-`unwrap_variant_newtypes`, so optional values need no `Some(...)` wrapper.
+The RON loaders accept optional values without a `Some(...)` wrapper. The
+block and tileset loaders also enable `unwrap_newtypes` and
+`unwrap_variant_newtypes`.
 
 ---
 
@@ -103,26 +104,70 @@ Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 
 ---
 
-## Actors (`.actor`)
+## Packs (`.pack`)
 
-An actor file is a plain properties file, not RON. It has one `key: value` per
-line. Lines starting with `#` and blank lines are ignored.
+A `.pack` is a manifest for assets supplied together, such as a mod. Keep it
+alongside the content and list paths relative to the manifest. Loading a pack
+through Bevy's `AssetServer` also loads the assets it references.
 
-```text
-# Proto, the test character
-name: Proto
-model: proto.bbmodel
-default_animation: idle
+```ron
+Pack(
+    name: "Placement Example",
+    version: "1.0.0",
+    description: "Sample blocks, tilesets, and Blockbench actors",
+    blocks: ["blocks/debug.block"],
+    actors: ["actors/door.actor", "actors/sign.actor", "actors/proto.actor"],
+    tilesets: ["tilesets/debug/debug.tiles"],
+    assets: ["actors/proto-tattoo.png"],
+)
 ```
 
-| Key                 | Description |
+All fields are optional. Omitted lists are empty.
+
+| Field | Description |
+| ----- | ----------- |
+| `name` | Display name for the pack. |
+| `version` | Version string supplied by the author. |
+| `description` | Summary of the pack's contents. |
+| `blocks` | Paths to `.block` assets. |
+| `actors` | Paths to `.actor` assets. |
+| `tilesets` | Paths to `.tiles` assets supplied by the pack. Blocks still load the tilesets they reference directly. |
+| `assets` | Paths to additional assets, such as textures or `.bbmodel` files. Bevy selects a registered loader and exposes each entry through `LoadedUntypedAsset`. |
+
+The `fixed_actors` example loads `assets/placement.pack` at startup. Its
+palette lists blocks first, then actors, following the order in each list.
+Set `fixed` in an actor's definition to choose how the example places it.
+To migrate an old `.blocklist`, change its extension to `.pack` and write
+its `blocks` and `actors` fields inside `Pack(...)`.
+
+---
+
+## Actors (`.actor`)
+
+An `.actor` file is a RON definition with a relative Blockbench model path.
+
+```ron
+Actor(
+    name: "Proto",
+    model: "proto.bbmodel",
+    fixed: false,
+    default_animation: "idle",
+)
+```
+
+| Field               | Description |
 | ------------------- | ----------- |
 | `name`              | Display name. Defaults to `<Unnamed Actor Asset>`. |
 | `model`             | Path to a `.bbmodel`, relative to the `.actor` file. Required. |
+| `fixed`             | `true` anchors the actor to a block cell when placed from a pack. `false` (the default) places an independent entity. |
 | `default_animation` | Clip that loops when the actor spawns. Optional. |
+| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, and `default_animation`. |
 
-You can add any other keys. Read them with `Actor::get_property(key)` or
-`Actor::properties()`.
+Read custom keys with `Actor::get_property(key)` or `Actor::properties()`.
+For example, Door uses `properties: { "interaction": "door" }` in the
+`fixed_actors` example. When migrating a line-based actor file, quote text
+values, keep `fixed` as a boolean, and move game-specific keys into
+`properties`.
 
 ---
 

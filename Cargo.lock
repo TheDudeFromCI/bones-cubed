@@ -2111,6 +2111,8 @@ dependencies = [
  "bevy",
  "bones-cubed-blockbench",
  "bones-cubed-common",
+ "ron",
+ "serde",
  "thiserror 2.0.18",
 ]
 
@@ -2169,6 +2171,8 @@ dependencies = [
  "bones-cubed-block",
  "bones-cubed-common",
  "bones-cubed-tileset",
+ "ron",
+ "serde",
  "thiserror 2.0.18",
 ]
 

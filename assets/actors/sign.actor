@@ -1,2 +1,6 @@
-name: Sign
-model: sign1.bbmodel
+Actor(
+    name: "Sign",
+    model: "sign1.bbmodel",
+    fixed: true,
+    properties: { "interaction": "sign" },
+)
