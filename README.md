@@ -74,8 +74,13 @@ worlds at runtime, and build worlds in an editor.
 
 **Content without code changes**
 
-- [ ] `Custom` block models (slabs, stairs and other non-cube shapes). Loading
-      one currently panics with `todo!`.
+- [ ] A library of premade block shapes that are baked into the chunk mesh,
+      like cubes, and chosen in the `.block` file: slab, stairs, ramp, arch,
+      grass (crossed planes) and more. These are separate from fixed actors.
+- [ ] Partial-face culling for these shapes, such as two slabs side by side.
+      Faces now only occlude fully or not at all.
+- [ ] `Custom` block models for shapes not in the premade list. Loading one
+      currently panics with `todo!`.
 - [ ] Custom properties on blocks (for example solid, hardness or a gameplay
       tag), like the free-form properties that actors already have.
 - [ ] Declare fixed actors in asset files. Today each one is registered in
