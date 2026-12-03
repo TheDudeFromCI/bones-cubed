@@ -1,0 +1,190 @@
+# Worlds & Chunks
+
+Voxel data in Bones³ is stored in ECS components on ordinary Bevy entities.
+
+```text
+BWorld (+ PickableWorld)           ← root entity, owns a ChunkPos → Entity map
+├── BChunk + RenderedChunk         ← 16×16×16 blocks, positioned automatically
+│   ├── ChunkSubMesh (tileset A)   ← generated: one mesh per tileset
+│   └── ChunkSubMesh (tileset B)
+└── BChunk + RenderedChunk
+    └── ...
+```
+
+## Coordinates
+
+All position types live in `bones_cubed::world::pos`.
+
+| Type        | Meaning | Notes |
+| ----------- | ------- | ----- |
+| `BlockPos`  | A block on the infinite world grid. | `chunk_pos()`, `local_pos()`, `shift(face)`. |
+| `ChunkPos`  | A chunk on the infinite chunk grid. | `BlockPos >> 4` on each axis. |
+| `LocalPos`  | A block inside a chunk, each axis in `0..16`. | `LocalPos::new` wraps values with `& 15`. `try_add` returns `None` when the result leaves the chunk. |
+| `BlockFace` | `Top`, `Bottom`, `North`, `South`, `East`, `West`. | `direction_vector()`, `normal()`, `from_normal(Vec3)`. |
+
+Axes: **+Y is up**, **+Z is north**, **+X is east**. A block occupies the unit
+cube from its integer coordinate to coordinate + 1.
+
+## Worlds
+
+`BWorld` is the root of a world. Spawn chunks as its children with
+`ChildOf(world)`. Observers keep the world's chunk map up to date:
+
+- When a `BChunk` is added under a `BWorld`, it is registered and its
+  `Transform` is set to `chunk_pos * 16`. If a chunk already exists at that
+  position, the **old one is despawned** and a warning is logged.
+- When a `BChunk` is removed, it is unregistered.
+
+Look up chunks with `BWorld::get_chunk(ChunkPos) -> Option<Entity>`.
+
+A chunk does not need a world. A chunk without a parent `BWorld` keeps whatever
+`Transform` you give it, as in the `chunk` and `chunk_updates` examples.
+Picking and world-level lookups need a world.
+
+## Chunks
+
+`BChunk::new(pos, fill)` creates a chunk filled with one block handle. The
+chunk keeps a count of each block type it contains. It uses this count to wait
+for every block asset to load before meshing.
+
+### Rendering
+
+Add `RenderedChunk` to make a chunk visible. It automatically adds
+`BChunkCulling`, `Transform` and `Visibility`.
+
+Each frame:
+
+1. **`FindDirtyChunks`**: dirty chunks whose block assets have all loaded are
+   queued for remeshing.
+2. **`RemeshChunks`**: queued chunks are meshed in parallel. Each tileset gets
+   its own child entity (`ChunkSubMesh`) with a `Mesh3d` and `UseTileset`.
+   Unknown culling values are recalculated here.
+3. **`UpdateMaterialReference`** (tileset plugin): sub-meshes receive the
+   tileset's material.
+
+`RenderedChunk::default()` starts **dirty**, so the chunk is meshed on its first
+frame. Use `RenderedChunk::not_dirty()` to delay meshing.
+
+### Culling
+
+Faces hidden by a neighbouring full cube are not meshed. Culling looks only at
+blocks inside the same chunk. Neighbouring chunks are not checked, so faces on
+chunk borders are still built.
+
+## Editing blocks
+
+Two ways to change blocks:
+
+| API | When to use |
+| --- | ----------- |
+| `BChunk::set_block_unchecked(pos, &handle)` | Filling a chunk **before** spawning it. Does not update culling or mark the chunk dirty. |
+| `BChunkWriter` system param | Any edit to a live chunk. Updates culling for the block and its six neighbours, and marks the chunk dirty. |
+
+```rust
+use bones_cubed::world::param::BChunkWriter;
+use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::world::BWorld;
+
+fn place_stone(
+    asset_server: Res<AssetServer>,
+    worlds: Query<&BWorld>,
+    mut writer: BChunkWriter,
+) {
+    let pos = BlockPos::new(3, 2, -7);
+    let stone = asset_server.load("blocks/stone.block");
+
+    for world in &worlds {
+        let Some(chunk_entity) = world.get_chunk(pos.chunk_pos()) else { continue };
+        let Ok(mut chunk) = writer.chunk_mut(chunk_entity) else { continue };
+        chunk.set_block(pos.local_pos(), &stone);
+    }
+}
+```
+
+`BChunkReader` is the read-only equivalent. It provides `get_block`,
+`get_culling`, `is_dirty`, `is_empty` (every block has an `Empty` model) and
+`is_loading`.
+
+## Preloading blocks: `BlockList`
+
+The `BlockList` resource holds block handles so they stay loaded and can be
+referred to by a compact `BlockID`.
+
+```rust
+fn setup(asset_server: Res<AssetServer>, mut blocks: ResMut<BlockList>) {
+    blocks.add_folder(asset_server.load_folder("blocks"));
+    let id = blocks.add(asset_server.load("blocks/special.block"));
+}
+
+fn wait(blocks: Res<BlockList>) {
+    if blocks.is_loading() { return; }
+    // every block is ready
+}
+```
+
+`BlockList::clear()` increments the list's generation. `BlockID`s created
+before the clear are then rejected by `get`.
+
+## Standalone blocks
+
+To render a single block outside a chunk (for an inventory icon, a preview or a
+falling block), spawn `RenderedBlock(handle)`. The block's mesh is centred on
+the entity's origin and updates when the asset loads or changes.
+
+## Picking
+
+Bones³ can raycast from the cursor to find the block under it.
+
+1. Add `B3Camera` to the camera used for picking.
+2. Add `PickableWorld` to the `BWorld` entity.
+3. Add `PickableChunk` to each chunk that should be hit. Generated sub-meshes
+   inherit it.
+
+Each frame, `PickableWorld::hovered` holds `Some(HoveredBlock { pos, face })`
+or `None`. To place a block against the hovered face, use
+`hovered.pos.shift(hovered.face)`. See `examples/block_placing.rs`.
+
+## Fixed actors
+
+Register an actor definition with `FixedActorTypes::register` to get an
+invisible backing block. Place that handle with `BChunkWriter` or use it when
+building a chunk. `try_place_block` places into a cell containing the air
+handle you pass. `set_block` replaces the current block and despawns its
+fixed actor if the handle changes.
+
+Get the spawned entity with `BChunk::get_fixed_actor` or the equivalent
+reader or writer method. Attach gameplay state to the entity as ECS
+components. The actor spawns at the bottom center of its cell and unloads
+with the chunk.
+
+`PickableWorld::hovered` uses the full cell for placement and removal. The
+`HoveredFixedActor` component on the same world also detects animated model
+bounds beyond the cell for interaction, such as the upper half of a door.
+
+Run `cargo run --example fixed_actors`. Select a block, door, or sign with
+**1**, **2**, or **3**. Press **F** to place it next to the targeted cell,
+**Q** to remove that cell's block or actor, or **E** to operate a door or read
+a sign.
+
+## Debug gizmos
+
+With the `gizmos` feature, `B3GizmosPlugin` is added automatically. Enable
+individual gizmos through the `B3GizmosSettings` resource:
+
+| Field             | Draws |
+| ----------------- | ----- |
+| `chunk_borders`   | Yellow wireframe around every chunk. |
+| `orphaned_chunks` | Red wireframe around chunks with no parent `BWorld`. |
+| `hovered_block`   | Aqua outline on the hovered block face. |
+
+The `gizmos-all` feature turns all of them on by default.
+
+## System sets
+
+`WorldSystemSets` (in `Update`) runs `FindDirtyChunks` → `RemeshChunks` →
+`UpdateHover`, and `RemeshChunks` runs before
+`TilesetSystemSet::UpdateMaterialReference`. To read a chunk's new mesh in the
+same frame as an edit, run your edit system before `FindDirtyChunks`.
+
+`SyncFixedActors` runs before `UpdateHover` and
+`ActorSystemSets::BuildActorModel`.

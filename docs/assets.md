@@ -1,0 +1,143 @@
+# Asset Formats
+
+Bones³ adds three asset types to Bevy's `AssetServer`, plus a loader for
+Blockbench projects:
+
+| Extension  | Asset type        | Format                     | Crate                   |
+| ---------- | ----------------- | -------------------------- | ----------------------- |
+| `.tiles`   | `Tileset`         | [RON](https://github.com/ron-rs/ron) | `bones-cubed-tileset`   |
+| `.block`   | `Block`           | RON                        | `bones-cubed-block`     |
+| `.actor`   | `Actor`           | `key: value` properties    | `bones-cubed-actor`     |
+| `.bbmodel` | `BlockbenchModel` | Blockbench project JSON    | `bones-cubed-blockbench`|
+
+Paths inside these files are resolved **relative to the file that contains
+them**, not to the `assets/` root.
+
+The RON loaders enable `unwrap_newtypes`, `implicit_some` and
+`unwrap_variant_newtypes`, so optional values need no `Some(...)` wrapper.
+
+---
+
+## Tilesets (`.tiles`)
+
+A tileset is a set of equally sized square textures. At load time they are
+packed into one 2D texture array (one layer per tile) with mipmaps and nearest
+filtering, and a material is created for it.
+
+```ron
+Tileset(
+    name: "Overworld",
+    size: 16,
+    alpha_mode: Opaque,      // optional
+    material: "default",     // optional
+    tiles: [
+        (name: "grass", texture: "textures/grass.png"),
+        (name: "dirt",  texture: "textures/dirt.png"),
+    ]
+)
+```
+
+| Field        | Required | Description |
+| ------------ | -------- | ----------- |
+| `name`       | yes      | Display name. |
+| `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
+| `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. |
+| `material`   | no       | Name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
+| `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` path. Every texture must be square and `size` × `size`. |
+
+Tile indices follow the order of the `tiles` list and do not change after
+loading. `Tileset::tile_index(name)` is a linear search, so cache the result if
+you call it often.
+
+Each block can use one tileset only. Each tileset in a chunk produces its own
+sub-mesh. A few large tilesets mean fewer draw calls but can waste texture
+memory. Many small tilesets do the opposite.
+
+### Loader settings
+
+`TilesetLoaderSettings { names_only: true }` loads only the tile names, with no
+textures and no material. Use it for validation and tooling.
+
+---
+
+## Blocks (`.block`)
+
+A block defines a voxel type: its display name and its model.
+
+```ron
+Block(
+    name: "Grass",
+    model: Cube(
+        tileset: "../tilesets/overworld/overworld.tiles",
+        top:    (tile: "grass"),
+        bottom: (tile: "dirt"),
+        north:  (tile: "grass_side", rotation: "90"),
+        east:   (tile: "grass_side", mirror_x: true),
+        south:  (tile: "grass_side"),
+        west:   (tile: "grass_side"),
+    ),
+)
+```
+
+### Models
+
+| Model    | Description |
+| -------- | ----------- |
+| `Empty`  | No geometry. Use it for air. Never culls neighbouring faces. |
+| `Cube(...)` | A full unit cube with one tile per face. Fully occludes neighbouring faces. |
+| `Custom` | Reserved. **Not implemented yet**: loading or rendering it panics with `todo!`. |
+
+### Cube faces
+
+Each of `top`, `bottom`, `north`, `south`, `east` and `west` takes:
+
+| Field      | Default | Description |
+| ---------- | ------- | ----------- |
+| `tile`     | —       | Tile name in the cube's `tileset`. An unknown name is a load error. |
+| `rotation` | `"0"`   | Clockwise texture rotation: `"0"`, `"90"`, `"180"` or `"270"` (strings). |
+| `mirror_x` | `false` | Mirror the texture horizontally. |
+| `mirror_y` | `false` | Mirror the texture vertically. |
+
+Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
+**top = +Y**, **bottom = −Y**.
+
+---
+
+## Actors (`.actor`)
+
+An actor file is a plain properties file, not RON. It has one `key: value` per
+line. Lines starting with `#` and blank lines are ignored.
+
+```text
+# Proto, the test character
+name: Proto
+model: proto.bbmodel
+default_animation: idle
+```
+
+| Key                 | Description |
+| ------------------- | ----------- |
+| `name`              | Display name. Defaults to `<Unnamed Actor Asset>`. |
+| `model`             | Path to a `.bbmodel`, relative to the `.actor` file. Required. |
+| `default_animation` | Clip that loops when the actor spawns. Optional. |
+
+You can add any other keys. Read them with `Actor::get_property(key)` or
+`Actor::properties()`.
+
+---
+
+## Blockbench models (`.bbmodel`)
+
+Blockbench projects load directly as `BlockbenchModel` assets. The loader
+supports:
+
+- cubes and polygon meshes (triangles and quads),
+- embedded or external PNG/JPEG textures,
+- named bone animations with step, linear, Catmull–Rom and Bézier keyframes,
+- time-based Molang math using `query.anim_time` or the bare `time` alias (for
+  example `math.sin(time * 360) * 15`).
+
+Editor-only effect tracks and game-specific Molang state are not supported.
+16 Blockbench units equal one Bevy world unit (`UNITS_PER_BLOCK`).
+
+See [Actors](actors.md) for how to use these models at runtime.

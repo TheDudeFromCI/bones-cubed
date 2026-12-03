@@ -20,56 +20,66 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 | ------ | ------ |
 | 0.20.x | 0.1    |
 
-## Blockbench actors
+## Features
 
-Keep actor metadata in a `.actor` file and point `model` to a `.bbmodel`
-relative to that file. For example:
+- **Chunked voxel worlds**: 16³ chunks stored as ECS components, meshed in
+  parallel, with hidden faces culled.
+- **Data-driven assets**: blocks (`.block`), tilesets (`.tiles`) and actors
+  (`.actor`) are plain text files loaded through Bevy's `AssetServer`.
+- **Tilesets as texture arrays**: one material and one draw call per tileset
+  per chunk, with support for [custom shaders](docs/custom-materials.md).
+- **Block picking**: find the block and face under the cursor, ready for
+  placing and breaking blocks.
+- **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
+  body parts, add attachments and texture overlays per instance, and crossfade
+  between clips.
+- **Fixed actors** occupy a block cell and can be placed, removed, and
+  interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
+- **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
+  (`gizmos` feature).
 
-```text
-name: Proto
-model: proto.bbmodel
-default_animation: idle
+## Quick Start
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::BonesCubedPlugin;
+use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::pos::ChunkPos;
+use bones_cubed::world::remesh::RenderedChunk;
+use bones_cubed::world::world::BWorld;
+
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, BonesCubedPlugin))
+        .add_systems(Startup, setup)
+        .run();
+}
+
+fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
+    let world = commands.spawn((BWorld::default(), Visibility::default())).id();
+    let dirt = asset_server.load("blocks/dirt.block");
+    commands.spawn((ChildOf(world), BChunk::new(ChunkPos::new(0, 0, 0), dirt), RenderedChunk::default()));
+    // ...plus a camera and a light
+}
 ```
 
-Spawn an `ActorInstance` with a handle to the actor definition. Inspect the
-loaded `BlockbenchModel` through `Actor::model()` to list clips and group UUIDs.
-Use `ActorAnimation::play(name).repeat().transition_time(duration)` to crossfade
-to a named clip, including during another crossfade.
+Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
+`chunk_updates`, `block_placing`, `rainbow_shader`, `actors`, `fixed_actors`.
 
-Give each instance an `ActorAppearance` to customize it. Overlays composite in
-order over a base texture slot and use the same pixel dimensions and UV layout
-as that texture. Group edits select the base and source groups by unique name
-or UUID, align their pivots, and accept an optional offset in world units.
-`Extend` adds geometry to the target. `Replace` removes the original geometry
-under that target and retains its motion. Matching descendant names carry
-the corresponding animation to the replacement rig.
+## Documentation
 
-The Blockbench subcrate loads cubes and polygon meshes (triangles and quads),
-PNG/JPEG textures, and named bone transform clips. It supports stepped, linear,
-Catmull–Rom and Bézier keys and time-based Molang math such as Proto's
-`math.sin` expressions. Editor effect tracks and game-specific Molang state
-are outside the supported animation format. Actors render as one skinned
-mesh with one alpha-cutout texture atlas per appearance.
+| Guide | Contents |
+| ----- | -------- |
+| [Getting Started](docs/getting-started.md) | Installation, the plugin, your first chunk. |
+| [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor` and `.bbmodel` files. |
+| [Worlds & Chunks](docs/worlds-and-chunks.md) | Coordinates, editing blocks, remeshing, picking, gizmos. |
+| [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
+| [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |
+| [Architecture](docs/architecture.md) | Crate layout, plugins, system sets, data flow. |
+| [Contributing](docs/contributing.md) | Building, examples, tests, formatting. |
 
-Run `cargo run --example actors` to see two instances sharing Proto. The first
-has a hat and a tattoo overlay. The second has a replacement robot arm.
-Press Space to crossfade between `idle` and `walk`.
+API docs: `cargo doc --open`.
 
-## Fixed actors
+## License
 
-Register an actor definition with `FixedActorTypes::register` to get its
-invisible backing block. Place that handle with `BChunkWriter` or use it when
-building a chunk. `try_place_block` takes an air handle and only places a block
-into a slot that contains that air type. `set_block` explicitly replaces the
-slot, so changing a fixed actor's backing block despawns its actor.
-
-Use `BChunk::get_fixed_actor` or the equivalent reader/writer method to find
-the spawned entity and attach gameplay state as ECS components. Each actor
-spawns at the bottom center of its anchor cell and is unloaded with its chunk.
-In a pickable chunk, `PickableWorld::hovered` uses the full anchor cell for
-placement and removal. `HoveredFixedActor` also picks animated model bounds
-outside the cell for interaction, such as the upper half of a door.
-
-Run `cargo run --example fixed_actors`. Select a block, door, or sign with
-`1`, `2`, or `3`. Press `F` to place it next to the targeted cell, `Q` to
-remove that cell's block or fixed actor, or `E` to operate a door or read a sign.
+Bones³ is licensed under the [MIT License](LICENSE).

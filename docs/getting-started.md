@@ -1,0 +1,130 @@
+# Getting Started
+
+This guide walks through adding Bones³ to a Bevy app and rendering your first
+chunk of blocks.
+
+## 1. Add the dependency
+
+Bones³ is not yet published to crates.io. Add it from git:
+
+```toml
+[dependencies]
+bevy = "0.20.1"
+bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
+```
+
+Optional features:
+
+| Feature      | Effect                                                                                   |
+| ------------ | ---------------------------------------------------------------------------------------- |
+| `gizmos`     | Adds `B3GizmosPlugin` (debug wireframes). Every gizmo is off until enabled in `B3GizmosSettings`. |
+| `gizmos-all` | Same as `gizmos`, with every gizmo on by default.                                        |
+
+## 2. Add the plugin
+
+`BonesCubedPlugin` registers every sub-plugin (actors, tilesets, blocks,
+worlds, and gizmos when enabled). Add it after Bevy's `DefaultPlugins`:
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::BonesCubedPlugin;
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins)
+        .add_plugins(BonesCubedPlugin)
+        .add_systems(Startup, setup)
+        .run();
+}
+```
+
+> If you use [custom tileset materials](custom-materials.md), call
+> `register_tileset_material::<M>()` **before** adding `BonesCubedPlugin`.
+> Registering afterwards panics.
+
+## 3. Create assets
+
+Bones³ needs a tileset (textures) and some blocks (which reference tiles).
+Assets go in your app's `assets/` folder.
+
+`assets/tilesets/overworld/overworld.tiles`:
+
+```ron
+Tileset(
+    name: "Overworld",
+    size: 16,
+    tiles: [
+        (name: "grass",      texture: "textures/grass.png"),
+        (name: "grass_side", texture: "textures/grass_side.png"),
+        (name: "dirt",       texture: "textures/dirt.png"),
+    ]
+)
+```
+
+`assets/blocks/air.block`:
+
+```ron
+Block(name: "Air", model: Empty)
+```
+
+`assets/blocks/grass.block`:
+
+```ron
+Block(
+    name: "Grass",
+    model: Cube(
+        tileset: "../tilesets/overworld/overworld.tiles",
+        top:    (tile: "grass"),
+        bottom: (tile: "dirt"),
+        north:  (tile: "grass_side"),
+        east:   (tile: "grass_side"),
+        south:  (tile: "grass_side"),
+        west:   (tile: "grass_side"),
+    ),
+)
+```
+
+See [Asset Formats](assets.md) for every option.
+
+## 4. Spawn a world and a chunk
+
+```rust
+use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::pos::{ChunkPos, LocalPos};
+use bones_cubed::world::remesh::RenderedChunk;
+use bones_cubed::world::world::BWorld;
+
+fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        Transform::from_xyz(20.0, 20.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((DirectionalLight::default(), Transform::from_xyz(1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
+
+    let air = asset_server.load("blocks/air.block");
+    let grass = asset_server.load("blocks/grass.block");
+
+    // A chunk is 16x16x16 blocks, created filled with one block type.
+    let mut chunk = BChunk::new(ChunkPos::new(0, 0, 0), air);
+    for x in 0 .. 16 {
+        for z in 0 .. 16 {
+            chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
+        }
+    }
+
+    let world = commands.spawn((BWorld::default(), Visibility::default())).id();
+    commands.spawn((ChildOf(world), chunk, RenderedChunk::default()));
+}
+```
+
+`RenderedChunk` tells Bones³ to build a mesh for the chunk. The chunk is meshed
+once all of its block assets have loaded. A chunk without `RenderedChunk` stores
+data only.
+
+## 5. Next steps
+
+- [Worlds & Chunks](worlds-and-chunks.md): editing blocks at runtime, picking
+  the block under the cursor, and debug gizmos.
+- [Actors](actors.md): animated Blockbench characters.
+- The [examples](../examples) folder: run any of them with
+  `cargo run --example <name>`.

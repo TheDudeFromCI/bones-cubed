@@ -1,0 +1,57 @@
+# Contributing
+
+## Building
+
+```sh
+cargo build                     # whole workspace
+cargo build --features gizmos   # include the debug gizmos
+```
+
+Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
+
+## Running the examples
+
+| Example          | Command                                   | Shows |
+| ---------------- | ----------------------------------------- | ----- |
+| `block`          | `cargo run --example block`               | A single `RenderedBlock`. |
+| `chunk`          | `cargo run --example chunk`               | A static terrain chunk. |
+| `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
+| `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
+| `rainbow_shader` | `cargo run --example rainbow_shader`      | A custom `TilesetMaterial`. |
+| `actors`         | `cargo run --example actors`              | Blockbench actors with appearance edits. **Space** switches animation. |
+| `fixed_actors`   | `cargo run --example fixed_actors`        | Chunk-bound doors and signs. **1–3** select an item, **F** places it, **Q** removes a block, and **E** interacts. |
+
+Add `--features gizmos-all` to any example to see chunk borders and the hovered
+block outline.
+
+The examples use `bevy_panorbit_camera`: left-drag to orbit, right-drag to pan,
+scroll to zoom.
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+`tests/actors.rs` loads the Proto assets headlessly and checks that instances
+share assets and that animation blending works when instances are edited.
+
+## Formatting
+
+`rustfmt.toml` uses unstable options (import grouping, comment wrapping), so
+format with nightly:
+
+```sh
+cargo +nightly fmt --all
+```
+
+## Repository layout
+
+```text
+assets/        Example assets: blocks, tilesets, actors, shaders
+crates/        Workspace sub-crates (see architecture.md)
+docs/          This documentation
+examples/      Runnable examples
+src/           Top-level `bones-cubed` crate (plugin + re-exports)
+tests/         Integration tests
+```
