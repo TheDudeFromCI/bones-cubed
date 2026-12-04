@@ -17,6 +17,7 @@ Optional features:
 
 | Feature      | Effect                                                                                   |
 | ------------ | ---------------------------------------------------------------------------------------- |
+| `sqlite` | Editable SQLite world files and asynchronous chunk and actor save/load. |
 | `gizmos`     | Adds `B3GizmosPlugin` (debug wireframes). Every gizmo is off until enabled in `B3GizmosSettings`. |
 | `gizmos-all` | Same as `gizmos`, with every gizmo on by default.                                        |
 

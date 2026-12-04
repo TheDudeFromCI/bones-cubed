@@ -8,6 +8,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed_blockbench::{BlockbenchError, BlockbenchModel, BoneEdit, Joint, TextureOverlay};
 
+use crate::ActorUuid;
 use crate::anim::ActorAnimation;
 use crate::asset::Actor;
 
@@ -15,7 +16,7 @@ pub use bones_cubed_blockbench::BoneEditMode;
 
 /// The definition of an actor to spawn. Several actors can share this handle.
 #[derive(Debug, Component, Reflect, Deref)]
-#[require(Transform, Visibility, ActorAnimation, ActorModelState)]
+#[require(Transform, ActorUuid, Visibility, ActorAnimation, ActorModelState)]
 #[type_path = "bones_cubed::actor::scene"]
 pub struct ActorInstance(pub Handle<Actor>);
 

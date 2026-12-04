@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/actor",
+    "crates/actor_derive",
     "crates/block",
     "crates/blockbench",
     "crates/common",
@@ -26,6 +27,8 @@ bones-cubed-world = { path = "crates/world", version = "0.1.0" }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
 
 [package]
 name = "bones-cubed"
@@ -40,12 +43,20 @@ bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-tileset.workspace = true
 bones-cubed-world.workspace = true
+rusqlite = { version = "0.32", features = ["bundled", "backup"], optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
 
 [dev-dependencies]
+serde.workspace = true
 bevy_panorbit_camera = "0.36"
 bevy = { version = "0.20.1", features = ["bevy_dev_tools", "render_dev_tools"] }
 
 [features]
+sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-channel", "dep:uuid"]
+
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.
 gizmos = ["bones-cubed-world/gizmos"]
@@ -53,3 +64,7 @@ gizmos = ["bones-cubed-world/gizmos"]
 # Enable the gizmos plugin with all tools enabled by default.
 # Individual tool settings can still be overridden by setting the appropriate fields in the `B3GizmosSettings` resource.
 gizmos-all = ["gizmos", "bones-cubed-world/gizmos-all"]
+
+[[example]]
+name = "save_load"
+required-features = ["sqlite"]

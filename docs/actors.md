@@ -155,3 +155,35 @@ rest-pose faces directly from project bytes. It returns positions in Bevy
 units, normals, normalized UVs, and the source texture slot for each face.
 See [Custom shapes](assets.md#custom-shapes) for how block assets use these
 faces with tileset textures.
+
+## Persisting gameplay components
+
+Every `ActorInstance` has an `ActorUuid` component. Spawn an actor with an
+explicit UUID to reuse an existing identity. Otherwise Bones³ generates one.
+
+The [SQLite world format](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)
+persists registered gameplay components on actors. Derive `ActorState`
+and give the component a stable name. Import the registration trait and
+call `app.register_actor_state::<Health>()` during setup.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::actor::{ActorState, RegisterActorStateExt};
+use serde::{Deserialize, Serialize};
+
+#[derive(Component, Default, Serialize, Deserialize, ActorState)]
+#[actor_state(name = "health")]
+struct Health {
+    current: u32,
+}
+
+fn register(app: &mut App) {
+    app.register_actor_state::<Health>();
+}
+```
+
+The name is required. Registering different types with the same name
+panics and identifies both types. On save, each registered component
+present on the actor contributes one JSON field. On load, each missing
+registered component gets its `Default` value. Unknown fields survive
+load and save, so older game builds can reopen worlds with newer state.

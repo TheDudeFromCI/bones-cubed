@@ -16,3 +16,6 @@ bones-cubed-common.workspace = true
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+bones-cubed-actor-derive = { path = "../actor_derive" }
+serde_json.workspace = true
+uuid.workspace = true

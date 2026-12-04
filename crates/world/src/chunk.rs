@@ -94,7 +94,8 @@ impl BChunk {
         true
     }
 
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
+    /// Visits all cells in storage order, with X changing fastest, then Y and Z.
+    pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
         self.blocks.iter().enumerate().map(|(index, block)| {
             let index = index as i32;
             (
@@ -214,8 +215,8 @@ impl BChunkCulling {
     }
 
     pub(crate) fn invalidate_edge(&mut self, face: BlockFace) {
-        for v in 0 .. 16 {
-            for u in 0 .. 16 {
+        for v in 0..16 {
+            for u in 0..16 {
                 let pos = match face {
                     BlockFace::Top => LocalPos::new(u, 15, v),
                     BlockFace::Bottom => LocalPos::new(u, 0, v),

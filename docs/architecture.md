@@ -70,3 +70,23 @@ All run in `Update` unless noted otherwise.
 
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
+
+## SQLite world files
+
+The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
+The ECS side snapshots selected chunks in `Last` and applies results returned
+through channels. One worker connection uses WAL and a single transaction for
+each save request.
+
+| Table | Stored data |
+| ----- | ----------- |
+| `meta` | Single row with format version and a JSON list of required pack names. The version also appears in `PRAGMA user_version`. |
+| `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
+| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The data holds little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. |
+| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, and a JSON object of registered gameplay state. |
+
+The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load
+query uses equality on all three columns. Fixed actor markers are rebuilt
+from actor definitions and anchors as their footprint chunks become
+available. Chunk palettes use content IDs through the catalog and contain
+no runtime block indices.

@@ -29,6 +29,8 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   [pack manifest](docs/assets.md#packs-pack) lists the assets a mod provides.
 - **Tilesets as texture arrays**: one material and one draw call per tileset
   per chunk, with support for [custom shaders](docs/custom-materials.md).
+- **Save/load**: save editable worlds, including actor state, to SQLite
+  with the `sqlite` feature.
 - **Block picking**: find the block and face under the cursor, ready for
   placing and breaking blocks.
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap

@@ -207,3 +207,39 @@ same frame as an edit, run your edit system before `FindDirtyChunks`.
 
 `SyncFixedActors` runs before `FindDirtyChunks`, `UpdateHover` and
 `ActorSystemSets::BuildActorModel`.
+
+## Saving and loading SQLite worlds
+
+Enable the `sqlite` feature and add
+`bones_cubed::sqlite::SqliteWorldPlugin` after `BonesCubedPlugin`. Spawn a
+`BWorld` and keep strong handles to its packs. Once the packs have loaded,
+open the file with `SqliteWorld::open(path, world_entity, air_handle)` and
+insert the returned resource. The air block must come from a loaded pack.
+It is used when saving one-cell markers that were placed directly into
+chunk data.
+
+Use `SqliteWorld::save([pos, ...])` to save a group of chunks in one
+transaction. The worker writes changed rows, updates moved actors and
+removes saved actors that no longer occupy the selected chunks. A free actor
+should be a direct child of the world or one of its chunks. When saving part
+of a fixed footprint, the save includes its other chunks. The saved block
+palette stores the replacement blocks underneath the footprint.
+
+Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
+world. Its actors are read by chunk position. A fixed actor's anchor chunk
+reports as loaded once its blocks and free actors are ready. Its footprint
+is restored when every occupied chunk has loaded. Load all chunks in that
+footprint before saving them again.
+
+Both methods return a request ID. Poll `SqliteWorld::poll()` to receive the
+open, save and load results and any fixed actor placement errors. Opening the
+database and committing transactions run on a worker thread. The ECS plugin
+takes save snapshots and applies loaded chunks in `Last`. Loading reports an
+error if a required pack is missing or a block ID has no registered handle.
+
+SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
+opening a bundled world to copy its committed contents to a writable path.
+
+Run `cargo run --features sqlite --example save_load` and press **S** to
+save the demo chunk or **L** to reload it. Pass a path after `--` to choose
+the database file.

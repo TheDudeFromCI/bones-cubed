@@ -1,5 +1,6 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bones_cubed_actor::{ActorUuid, asset::Actor};
 use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::culling::Culling;
 
@@ -185,20 +186,48 @@ impl<'w, 's> BChunkWriter<'w, 's> {
                 .chunk_mut(anchor_chunk)
                 .is_ok_and(|mut chunk| chunk.try_place_block(pos.local_pos(), block, air));
         };
-        if block == air {
-            return false;
-        }
+        let actor = actor.clone();
+        self.place_fixed_actor(world, pos, block, air, (&actor, size), ActorUuid::default())
+            .is_some()
+    }
 
-        let Some(footprint) = Footprint::plan(pos.0, size, air, |cell| {
+    /// Reserves the cells of a registered fixed actor and returns its entity.
+    /// The actor is spawned through commands with the supplied persistent ID,
+    /// including for one-cell footprints.
+    pub fn try_place_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        uuid: ActorUuid,
+    ) -> Option<Entity> {
+        let types = self.fixed_types.as_deref()?;
+        let actor = types.actor(block)?.clone();
+        let size = types.size(block)?;
+        self.place_fixed_actor(world, pos, block, air, (&actor, size), uuid)
+    }
+
+    fn place_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        (actor, size): (&Handle<Actor>, UVec3),
+        uuid: ActorUuid,
+    ) -> Option<Entity> {
+        let anchor_chunk = world.get_chunk(pos.chunk_pos())?;
+        if block == air {
+            return None;
+        }
+        let footprint = Footprint::plan(pos.0, size, air, |cell| {
             let cell = BlockPos::from(cell);
             let entity = world.get_chunk(cell.chunk_pos())?;
             let local = cell.local_pos();
             let chunk = self.chunks.get(entity).ok()?;
             (chunk.get_block(local) == air).then_some((entity, local))
-        }) else {
-            return false;
-        };
-
+        })?;
         let cells = footprint.cells.clone();
         let entity = spawn_fixed_actor(
             &mut self.commands,
@@ -207,13 +236,14 @@ impl<'w, 's> BChunkWriter<'w, 's> {
             actor,
             size,
             Some(footprint),
+            uuid,
         );
         for (chunk, local) in cells {
             self.chunk_mut(chunk)
                 .unwrap()
                 .occupy_fixed_actor(local, entity, block);
         }
-        true
+        Some(entity)
     }
 
     /// Gets a writer for the specified chunk entity.
@@ -326,6 +356,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
                 actor,
                 size,
                 Some(footprint),
+                ActorUuid::default(),
             );
             for (_, cell) in cells {
                 self.occupy_fixed_actor(cell, entity, block);

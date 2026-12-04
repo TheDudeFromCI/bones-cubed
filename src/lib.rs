@@ -8,7 +8,11 @@ pub use bones_cubed_common as common;
 pub use bones_cubed_tileset as tileset;
 pub use bones_cubed_world as world;
 
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
 pub mod utils;
+
+extern crate self as bones_cubed;
 
 pub struct BonesCubedPlugin;
 impl Plugin for BonesCubedPlugin {

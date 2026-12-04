@@ -1,0 +1,133 @@
+use std::any::{TypeId, type_name};
+use std::collections::BTreeMap;
+
+use bevy::ecs::world::{EntityRef, EntityWorldMut};
+use bevy::prelude::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+/// A named component eligible for actor persistence after registration.
+pub trait ActorState: Component + Default + Serialize + DeserializeOwned {
+    const NAME: &'static str;
+}
+
+/// A persistent identity generated when an actor instance is spawned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Component)]
+pub struct ActorUuid(pub Uuid);
+
+impl Default for ActorUuid {
+    fn default() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+/// Registers actor state codecs by their stable serialized names.
+pub trait RegisterActorStateExt {
+    fn register_actor_state<T: ActorState>(&mut self) -> &mut Self;
+}
+
+impl RegisterActorStateExt for App {
+    fn register_actor_state<T: ActorState>(&mut self) -> &mut Self {
+        self.init_resource::<ActorStateRegistry>();
+        self.world_mut()
+            .resource_mut::<ActorStateRegistry>()
+            .register::<T>();
+        self
+    }
+}
+
+#[derive(Component)]
+struct UnknownActorState(Map<String, Value>);
+
+type InsertState = Box<dyn FnOnce(&mut EntityWorldMut<'_>)>;
+type DecodeState = fn(Option<Value>) -> serde_json::Result<InsertState>;
+
+struct Codec {
+    type_id: TypeId,
+    type_name: &'static str,
+    encode: fn(&EntityRef<'_>) -> serde_json::Result<Option<Value>>,
+    decode: DecodeState,
+}
+
+/// All state components registered for save and load.
+#[derive(Default, Resource)]
+pub struct ActorStateRegistry(BTreeMap<&'static str, Codec>);
+
+impl ActorStateRegistry {
+    fn register<T: ActorState>(&mut self) {
+        let type_id = TypeId::of::<T>();
+        let type_name = type_name::<T>();
+        if let Some(existing) = self.0.get(T::NAME) {
+            assert_eq!(
+                existing.type_id,
+                type_id,
+                "actor state name {:?} is used by {} and {}",
+                T::NAME,
+                existing.type_name,
+                type_name
+            );
+            return;
+        }
+        self.0.insert(
+            T::NAME,
+            Codec {
+                type_id,
+                type_name,
+                encode: |entity| entity.get::<T>().map(serde_json::to_value).transpose(),
+                decode: |value| {
+                    let value = value
+                        .map(serde_json::from_value::<T>)
+                        .transpose()?
+                        .unwrap_or_default();
+                    Ok(Box::new(move |entity| {
+                        entity.insert(value);
+                    }))
+                },
+            },
+        );
+    }
+
+    /// Serializes the actor's components together with preserved unknown fields.
+    pub fn encode(&self, entity: &EntityRef<'_>) -> serde_json::Result<Map<String, Value>> {
+        let mut fields = entity
+            .get::<UnknownActorState>()
+            .map(|state| state.0.clone())
+            .unwrap_or_default();
+        for (&name, codec) in &self.0 {
+            fields.remove(name);
+            if let Some(value) = (codec.encode)(entity)? {
+                fields.insert(name.to_owned(), value);
+            }
+        }
+        Ok(fields)
+    }
+
+    /// Decodes before spawning, applying defaults for missing registered fields.
+    pub fn decode(&self, mut fields: Map<String, Value>) -> serde_json::Result<PreparedActorState> {
+        let inserts = self
+            .0
+            .iter()
+            .map(|(&name, codec)| (codec.decode)(fields.remove(name)))
+            .collect::<Result<_, _>>()?;
+        Ok(PreparedActorState {
+            inserts,
+            unknown: UnknownActorState(fields),
+        })
+    }
+}
+
+/// Decoded state that can be applied to a newly spawned actor entity.
+pub struct PreparedActorState {
+    inserts: Vec<InsertState>,
+    unknown: UnknownActorState,
+}
+
+impl PreparedActorState {
+    pub fn insert(self, entity: &mut EntityWorldMut<'_>) {
+        for insert in self.inserts {
+            insert(entity);
+        }
+        entity.insert(self.unknown);
+    }
+}

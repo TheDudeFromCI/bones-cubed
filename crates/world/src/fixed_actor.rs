@@ -2,7 +2,7 @@
 
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bones_cubed_actor::{asset::Actor, scene::ActorInstance};
+use bones_cubed_actor::{ActorUuid, asset::Actor, scene::ActorInstance};
 use bones_cubed_block::{asset::Block, models::BlockModel};
 
 use crate::{chunk::BChunk, param::BChunkWriter, pos::LocalPos};
@@ -28,6 +28,11 @@ impl FixedActor {
     /// Gets the occupied dimensions along X, Y and Z.
     pub fn size(&self) -> UVec3 {
         self.size
+    }
+
+    /// The block replaced by an explicitly reserved footprint.
+    pub fn replacement_block(&self) -> Option<&Handle<Block>> {
+        self.footprint.as_ref().map(|footprint| &footprint.air)
     }
 }
 
@@ -60,6 +65,7 @@ pub(crate) fn spawn_fixed_actor(
     actor: &Handle<Actor>,
     size: UVec3,
     footprint: Option<Footprint>,
+    uuid: ActorUuid,
 ) -> Entity {
     let center = Vec3::new(size.x as f32 * 0.5, 0.0, size.z as f32 * 0.5);
     commands
@@ -71,6 +77,7 @@ pub(crate) fn spawn_fixed_actor(
                 footprint,
             },
             ActorInstance(actor.clone()),
+            uuid,
             Transform::from_translation(pos.as_vec3() + center),
         ))
         .id()
@@ -178,8 +185,15 @@ pub(super) fn sync_fixed_actors(
             if let Some((actor, UVec3::ONE)) = types.actors.get(&block.id())
                 && !chunk.fixed_actors.contains_key(&pos)
             {
-                let entity =
-                    spawn_fixed_actor(&mut commands, chunk_entity, pos, actor, UVec3::ONE, None);
+                let entity = spawn_fixed_actor(
+                    &mut commands,
+                    chunk_entity,
+                    pos,
+                    actor,
+                    UVec3::ONE,
+                    None,
+                    ActorUuid::default(),
+                );
                 spawned.push((pos, entity));
             }
         }
