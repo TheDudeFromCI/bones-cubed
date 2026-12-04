@@ -177,23 +177,32 @@ impl Storage {
 
     pub fn manifest(&self) -> Result<Manifest> {
         let mut manifest = Manifest::new();
-        let mut packs = self.0.prepare(
-            "SELECT name, version FROM pack_manifest ORDER BY name",
-        )?;
+        let mut packs = self
+            .0
+            .prepare("SELECT name, version FROM pack_manifest ORDER BY name")?;
         let mut rows = packs.query([])?;
         while let Some(row) = rows.next()? {
-            let version = row.get::<_, Option<String>>(1)?
-                .map(|value| Version::parse(&value)).transpose()?;
-            manifest.insert(row.get(0)?, ManifestPack { version, content: Vec::new() });
+            let version = row
+                .get::<_, Option<String>>(1)?
+                .map(|value| Version::parse(&value))
+                .transpose()?;
+            manifest.insert(
+                row.get(0)?,
+                ManifestPack {
+                    version,
+                    content: Vec::new(),
+                },
+            );
         }
-        let mut content = self.0.prepare(
-            "SELECT pack, content_id FROM content_manifest ORDER BY pack, content_id",
-        )?;
+        let mut content = self
+            .0
+            .prepare("SELECT pack, content_id FROM content_manifest ORDER BY pack, content_id")?;
         let mut rows = content.query([])?;
         while let Some(row) = rows.next()? {
             let name: String = row.get(0)?;
             let id = manifest_content_id(row.get(1)?)?;
-            let pack = manifest.get_mut(&name)
+            let pack = manifest
+                .get_mut(&name)
                 .filter(|_| id.pack() == name)
                 .ok_or(WorldFileError::Invalid("invalid pack for manifest content"))?;
             pack.content.push(id);
@@ -246,9 +255,15 @@ impl Storage {
 
 fn migrate_manifest(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(MANIFEST_SCHEMA)?;
-    let names: String = tx.query_row("SELECT required_packs FROM meta WHERE id = 1", [], |row| row.get(0))?;
+    let names: String =
+        tx.query_row("SELECT required_packs FROM meta WHERE id = 1", [], |row| {
+            row.get(0)
+        })?;
     let names: BTreeSet<String> = serde_json::from_str(&names)?;
-    let mut manifest: Manifest = names.into_iter().map(|name| (name, ManifestPack::default())).collect();
+    let mut manifest: Manifest = names
+        .into_iter()
+        .map(|name| (name, ManifestPack::default()))
+        .collect();
     let mut statement = tx.prepare(
         "SELECT content_id FROM block_types
          UNION SELECT content_id FROM actors
@@ -257,12 +272,18 @@ fn migrate_manifest(tx: &Transaction<'_>) -> Result<()> {
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let id = manifest_content_id(row.get(0)?)?;
-        manifest.entry(id.pack().to_owned()).or_default().content.push(id);
+        manifest
+            .entry(id.pack().to_owned())
+            .or_default()
+            .content
+            .push(id);
     }
     drop(rows);
     drop(statement);
     write_manifest(tx, manifest)?;
-    tx.execute_batch("ALTER TABLE meta DROP COLUMN required_packs; UPDATE meta SET format_version = 2;")?;
+    tx.execute_batch(
+        "ALTER TABLE meta DROP COLUMN required_packs; UPDATE meta SET format_version = 2;",
+    )?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -272,17 +293,21 @@ fn manifest_content_id(value: String) -> Result<ContentId> {
     if matches!(id.kind(), ContentKind::Block | ContentKind::Actor) {
         Ok(id)
     } else {
-        Err(WorldFileError::Invalid("manifest content must be a block or actor"))
+        Err(WorldFileError::Invalid(
+            "manifest content must be a block or actor",
+        ))
     }
 }
 
 fn write_manifest(tx: &Transaction<'_>, manifest: Manifest) -> Result<()> {
     for (name, pack) in manifest {
-        let old: Option<Option<String>> = tx.query_row(
-            "SELECT version FROM pack_manifest WHERE name = ?1",
-            [&name],
-            |row| row.get(0),
-        ).optional()?;
+        let old: Option<Option<String>> = tx
+            .query_row(
+                "SELECT version FROM pack_manifest WHERE name = ?1",
+                [&name],
+                |row| row.get(0),
+            )
+            .optional()?;
         let update = match (old, &pack.version) {
             (None | Some(None), _) => true,
             (Some(Some(old)), Some(new)) => new.cmp_precedence(&Version::parse(&old)?).is_gt(),
@@ -352,12 +377,20 @@ fn read_palette(tx: &Transaction<'_>, bytes: &[u8]) -> Result<Vec<ContentId>> {
         return Err(WorldFileError::Invalid("invalid chunk palette length"));
     }
     let mut block = tx.prepare_cached("SELECT content_id FROM block_types WHERE id = ?1")?;
-    bytes.as_chunks::<8>().0.iter().map(|&key| {
-        let id = block.query_row([i64::from_le_bytes(key)], |row| row.get::<_, String>(0))
-            .optional()?
-            .ok_or(WorldFileError::Invalid("chunk palette refers to an unknown block type key"))?;
-        read_id(id, ContentKind::Block)
-    }).collect()
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&key| {
+            let id = block
+                .query_row([i64::from_le_bytes(key)], |row| row.get::<_, String>(0))
+                .optional()?
+                .ok_or(WorldFileError::Invalid(
+                    "chunk palette refers to an unknown block type key",
+                ))?;
+            read_id(id, ContentKind::Block)
+        })
+        .collect()
 }
 
 fn read_cells(bytes: &[u8], palette_len: usize) -> Result<Vec<u16>> {
@@ -386,14 +419,12 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow) -> Result<()> {
     let [x, y, z] = actor.chunk.to_array();
     let pose: Vec<_> = actor.pose.into_iter().flat_map(f32::to_le_bytes).collect();
     let (ax, ay, az, replacement) = match actor.anchor {
-        Some((anchor, replacement)) => {
-            (
-                Some(anchor.x),
-                Some(anchor.y),
-                Some(anchor.z),
-                Some(replacement.to_string()),
-            )
-        }
+        Some((anchor, replacement)) => (
+            Some(anchor.x),
+            Some(anchor.y),
+            Some(anchor.z),
+            Some(replacement.to_string()),
+        ),
         None => (None, None, None, None),
     };
     let state = serde_json::to_string(&actor.state)?;

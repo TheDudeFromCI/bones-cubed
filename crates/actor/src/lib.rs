@@ -26,12 +26,7 @@ pub mod scene;
 mod state;
 mod variety;
 
-pub use variety::{
-    ActorVarieties,
-    ActorVariety,
-    PreparedActorVariety,
-    RegisterActorVarietyExt,
-};
+pub use variety::{ActorVarieties, ActorVariety, PreparedActorVariety, RegisterActorVarietyExt};
 
 /// Loads actor definitions and drives their Blockbench rigs at runtime.
 pub struct ActorPlugin;

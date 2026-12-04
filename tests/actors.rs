@@ -23,7 +23,6 @@ use bones_cubed::actor::ActorPlugin;
 #[cfg(feature = "render")]
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::asset::Actor;
-use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
 use bones_cubed::actor::blockbench::BlockbenchModel;
 use bones_cubed::actor::scene::ActorInstance;
 #[cfg(feature = "render")]
@@ -33,6 +32,7 @@ use bones_cubed::actor::scene::{
     ActorTextureOverlay,
     BoneEditMode,
 };
+use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
 use bones_cubed::block::asset::Block;
 use bones_cubed::common::ContentId;
 use bones_cubed::tileset::material::Tileset;
@@ -61,7 +61,12 @@ fn registry_requires_compatible_acyclic_pack_dependencies() {
         ("major", "1.0.0", r#"{"base": "2.0.0"}"#, false),
         ("minor", "1.0.0", r#"{"base": "1.3.0"}"#, false),
         ("unstable", "0.2.3", r#"{}"#, true),
-        ("unstable-compatible", "1.0.0", r#"{"unstable": "0.2.4"}"#, true),
+        (
+            "unstable-compatible",
+            "1.0.0",
+            r#"{"unstable": "0.2.4"}"#,
+            true,
+        ),
         ("unstable-minor", "1.0.0", r#"{"unstable": "0.1.0"}"#, false),
         ("cycle-a", "1.0.0", r#"{"cycle-b": "1.0.0"}"#, false),
         ("cycle-b", "1.0.0", r#"{"cycle-a": "1.0.0"}"#, false),
@@ -100,7 +105,10 @@ fn registry_requires_compatible_acyclic_pack_dependencies() {
     loop {
         app.update();
         let server = app.world().resource::<AssetServer>();
-        if handles.iter().all(|handle| server.is_loaded_with_dependencies(handle.id())) {
+        if handles
+            .iter()
+            .all(|handle| server.is_loaded_with_dependencies(handle.id()))
+        {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -126,7 +134,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             blocks: ["<block:test:air>"],
             actors: ["<actor:test:fixed>", "<actor:test:dynamic>", "<actor:test:default>"],
             tilesets: ["<tileset:test:test>"],
-            assets: ["<texture:test:extra>"],
+            assets: ["<texture:test:extra>", "<model:test:extra>", "<shader:test:extra>"],
         )"#,
     );
     let invalid_manifests = [
@@ -237,6 +245,14 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         Path::new("test/models/proto.bbmodel"),
         include_bytes!("../assets/placement/models/proto.bbmodel").as_slice(),
     );
+    root.insert_asset(
+        Path::new("test/models/extra.bbmodel"),
+        include_bytes!("../assets/placement/models/proto.bbmodel").as_slice(),
+    );
+    root.insert_asset_text(
+        Path::new("test/shaders/extra.wesl"),
+        "fn identity(value: f32) -> f32 { return value; }",
+    );
     root.insert_asset_text(
         Path::new("test/tilesets/test.tiles"),
         r#"Tileset(name: "Test Tiles", size: 16, tiles: [(name: "dirt", texture: "<texture:test:extra>")])"#,
@@ -262,6 +278,8 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     ));
     #[cfg(feature = "render")]
     app.init_asset::<StandardMaterial>()
+        .init_asset::<bevy::shader::Shader>()
+        .init_asset_loader::<bevy::shader::ShaderLoader>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .add_message::<PointerHits>();
@@ -276,7 +294,11 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .into_iter()
         .map(|(path, _, expected)| (server.load::<Pack>(path), path, expected))
         .collect();
-    assert!(!app.world().resource::<ContentRegistry>().contains_pack("test"));
+    assert!(
+        !app.world()
+            .resource::<ContentRegistry>()
+            .contains_pack("test")
+    );
     let unlisted: Handle<BlockbenchModel> = server.load("test/models/proto.bbmodel");
     app.register_actor_variety(ActorVariety::new("living").with(Living).with(Movement(3)))
         .register_actor_variety(ActorVariety::new("mobile").extends("living"))
@@ -296,6 +318,8 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
                 "<actor:test:default>",
                 "<tileset:test:test>",
                 "<texture:test:extra>",
+                "<model:test:extra>",
+                "<shader:test:extra>",
             ] {
                 assert!(registry.handle(&id.parse().unwrap()).is_some(), "{id}");
             }
@@ -363,11 +387,13 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             .name(),
         "Test Tiles"
     );
-    let [extra] = pack.assets() else {
-        panic!("expected one additional asset");
+    let [texture, model, shader] = pack.assets() else {
+        panic!("expected three additional assets");
     };
     let extras = world.resource::<Assets<LoadedUntypedAsset>>();
-    let texture = &extras.get(extra).unwrap().handle;
+    let texture = &extras.get(texture).unwrap().handle;
+    let model = &extras.get(model).unwrap().handle;
+    let shader = &extras.get(shader).unwrap().handle;
     #[cfg(feature = "render")]
     {
         let image = texture.clone().try_typed::<Image>().unwrap();
@@ -381,6 +407,8 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         ("<actor:test:dynamic>", dynamic_actor.id().untyped()),
         ("<tileset:test:test>", tileset.id().untyped()),
         ("<texture:test:extra>", texture.id()),
+        ("<model:test:extra>", model.id()),
+        ("<shader:test:extra>", shader.id()),
     ] {
         let id: ContentId = value.parse().unwrap();
         assert_eq!(registry.handle(&id).unwrap().id(), asset);
@@ -430,8 +458,14 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .world_mut()
         .spawn(ActorInstance(dynamic_actor.clone()))
         .id();
-    let no_variety = app.world_mut().spawn(ActorInstance(default_actor.clone())).id();
-    let missing = app.world_mut().spawn(ActorInstance(missing_variety.clone())).id();
+    let no_variety = app
+        .world_mut()
+        .spawn(ActorInstance(default_actor.clone()))
+        .id();
+    let missing = app
+        .world_mut()
+        .spawn(ActorInstance(missing_variety.clone()))
+        .id();
     let another_missing = app.world_mut().spawn(ActorInstance(missing_variety)).id();
     app.update();
     for entity in [no_variety, missing, another_missing] {

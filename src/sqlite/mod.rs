@@ -181,7 +181,10 @@ enum SaveSelection {
     World,
     Chunks(Vec<ChunkPos>),
     Actors,
-    Entities { chunks: Vec<ChunkPos>, actors: Vec<Entity> },
+    Entities {
+        chunks: Vec<ChunkPos>,
+        actors: Vec<Entity>,
+    },
 }
 
 enum Job {
@@ -276,9 +279,12 @@ impl SqliteWorld {
         self.request(Request::Save(SaveSelection::World))
     }
 
-    /// Queues the requested chunks and any chunks sharing their fixed actor footprints.
+    /// Queues the requested chunks and any chunks sharing their fixed actor
+    /// footprints.
     pub fn save_chunks(&mut self, chunks: impl IntoIterator<Item = ChunkPos>) -> RequestId {
-        self.request(Request::Save(SaveSelection::Chunks(chunks.into_iter().collect())))
+        self.request(Request::Save(SaveSelection::Chunks(
+            chunks.into_iter().collect(),
+        )))
     }
 
     /// Queues new and modified actors for persistence.

@@ -81,7 +81,9 @@ impl ActorStateRegistry {
                 type_name,
                 encode: |entity| entity.get::<T>().map(serde_json::to_value).transpose(),
                 changed: |entity, last, now| {
-                    entity.get_change_ticks::<T>().is_some_and(|ticks| ticks.is_changed(last, now))
+                    entity
+                        .get_change_ticks::<T>()
+                        .is_some_and(|ticks| ticks.is_changed(last, now))
                 },
                 decode: |value| {
                     let value = serde_json::from_value::<T>(value)?;
@@ -93,9 +95,12 @@ impl ActorStateRegistry {
         );
     }
 
-    /// Reports whether any registered state component changed since a Bevy tick.
+    /// Reports whether any registered state component changed since a Bevy
+    /// tick.
     pub fn changed_since(&self, entity: &EntityRef<'_>, last: Tick, now: Tick) -> bool {
-        self.0.values().any(|codec| (codec.changed)(entity, last, now))
+        self.0
+            .values()
+            .any(|codec| (codec.changed)(entity, last, now))
     }
 
     /// Serializes the actor's components together with preserved unknown
@@ -121,7 +126,9 @@ impl ActorStateRegistry {
     ) -> serde_json::Result<PreparedActorState> {
         let mut inserts = Vec::new();
         for (&name, codec) in &self.0 {
-            if variety.contains(codec.type_id) && let Some(value) = fields.remove(name) {
+            if variety.contains(codec.type_id)
+                && let Some(value) = fields.remove(name)
+            {
                 inserts.push((codec.decode)(value)?);
             }
         }

@@ -307,7 +307,9 @@ pub(super) fn update_content_registry(
         if !validate_dependencies(pack, &available, &mut visiting, &mut valid) {
             continue;
         }
-        updated.packs.insert(pack.name.clone(), pack.version.clone());
+        updated
+            .packs
+            .insert(pack.name.clone(), pack.version.clone());
         let handles = pack
             .blocks
             .iter()
@@ -355,13 +357,17 @@ fn validate_dependencies<'a>(
             Some(other) if version_is_compatible(other.version(), required) => {
                 if !validate_dependencies(other, available, visiting, valid) {
                     let found = other.version();
-                    error!("Pack {name} requires {dependency} {required}, but available version {found} has invalid dependencies");
+                    error!(
+                        "Pack {name} requires {dependency} {required}, but available version {found} has invalid dependencies"
+                    );
                     result = false;
                 }
             }
             Some(other) => {
                 let found = other.version();
-                error!("Pack {name} requires {dependency} {required}, but available version {found} is incompatible");
+                error!(
+                    "Pack {name} requires {dependency} {required}, but available version {found} is incompatible"
+                );
                 result = false;
             }
             None => {

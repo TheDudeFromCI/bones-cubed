@@ -75,7 +75,8 @@ pub struct ActorVarieties {
 }
 
 impl ActorVarieties {
-    /// Resolves the actor's variety and its ancestors in component insertion order.
+    /// Resolves the actor's variety and its ancestors in component insertion
+    /// order.
     pub fn prepare(&self, handle: &Handle<Actor>, actor: &Actor) -> PreparedActorVariety {
         let Some(name) = actor.variety() else {
             return PreparedActorVariety::default();
@@ -98,12 +99,21 @@ impl ActorVarieties {
             if ancestors.iter().any(|variety| &*variety.name == current) {
                 let mut chain: Vec<_> = ancestors.iter().map(|variety| &*variety.name).collect();
                 chain.push(current);
-                return Err(format!("actor variety extends cycle: {}", chain.join(" -> ")));
+                return Err(format!(
+                    "actor variety extends cycle: {}",
+                    chain.join(" -> ")
+                ));
             }
-            let variety = self.by_name.get(current).ok_or_else(|| match ancestors.last() {
-                Some(child) => format!("actor variety {:?} extends unknown variety {current:?}", child.name),
-                None => format!("unknown actor variety {current:?}"),
-            })?;
+            let variety = self
+                .by_name
+                .get(current)
+                .ok_or_else(|| match ancestors.last() {
+                    Some(child) => format!(
+                        "actor variety {:?} extends unknown variety {current:?}",
+                        child.name
+                    ),
+                    None => format!("unknown actor variety {current:?}"),
+                })?;
             ancestors.push(variety);
             next = variety.parent.as_deref();
         }
@@ -147,9 +157,11 @@ pub(super) fn apply_actor_varieties(
     for (entity, instance) in &actors {
         if let Some(actor) = definitions.get(&instance.0) {
             let variety = varieties.prepare(&instance.0, actor);
-            commands.entity(entity).queue(move |mut entity: EntityWorldMut| {
-                variety.insert(&mut entity);
-            });
+            commands
+                .entity(entity)
+                .queue(move |mut entity: EntityWorldMut| {
+                    variety.insert(&mut entity);
+                });
         }
     }
 }
