@@ -55,6 +55,7 @@ worlds at runtime, and build worlds in an editor.
 - [x] Pack manifests (`.pack`) that list the blocks, actors, tilesets and other
       assets a mod provides, and build a placement palette from them.
 - [x] Tilesets as texture arrays, with custom materials and shaders.
+- [x] Custom string properties and a `solid` flag on blocks.
 - [x] Custom block shapes: a `.block` file can point at a `.bbmodel`, whose
       geometry is baked into the chunk mesh.
 - [x] Reading and editing blocks by `BlockPos` across the whole world with
@@ -80,8 +81,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Content without code changes**
 
-- [ ] **High:** Custom properties on blocks (for example solid, hardness or a
-      gameplay tag), like the free-form properties that actors already have.
 - [ ] **Mid:** A built-in library of premade shapes (slab, stairs, ramp, arch,
       grass and more), so common shapes do not each need a `.bbmodel`. Many
       are procedural, with parameters set in the `.block` file: for example, a
@@ -133,6 +132,10 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       and their footprints. Components marked with
       `#[derive(ActorState)]` are saved with `serde`, as one JSON object per
       actor keyed by each component's name.
+- [ ] **Low:** Force-load per pack: choose for each pack whether a world
+      opens when that pack's content is missing, replacing its blocks with
+      air and deleting its actors. Useful with many mod packs, some of them
+      unstable.
 - [ ] **Low:** Baked world files that load as read-only Bevy assets (for
       example embedded in the executable), grouping regions of chunks with
       compression and splitting large worlds over several files. Actors in a
