@@ -85,7 +85,7 @@ Block(
 | -------- | ----------- |
 | `Empty`  | No geometry. Use it for air. Never culls neighbouring faces. |
 | `Cube(...)` | A full unit cube with one tile per face. Fully occludes neighbouring faces. |
-| `Custom` | Reserved. **Not implemented yet**: loading or rendering it panics with `todo!`. |
+| `Custom(...)` | A static Blockbench shape baked into its tileset's chunk mesh. Its faces remain visible to the mesher regardless of neighboring blocks, and it leaves neighboring faces intact. |
 
 ### Cube faces
 
@@ -100,6 +100,36 @@ Each of `top`, `bottom`, `north`, `south`, `east` and `west` takes:
 
 Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 **top = +Y**, **bottom = −Y**.
+
+### Custom shapes
+
+```ron
+Block(
+    name: "Glazed Vase",
+    model: Custom(
+        model: "../models/vase.bbmodel",
+        tileset: "../tilesets/overworld/overworld.tiles",
+        tiles: ["vase"],
+    ),
+)
+```
+
+| Field | Description |
+| ----- | ----------- |
+| `model` | Path to a Blockbench project, relative to the `.block` file. |
+| `tileset` | Path to the tileset, relative to the `.block` file. |
+| `tiles` | Tile names in Blockbench texture-slot order. Entry 0 supplies the image for slot 0. Every rendered face must reference a mapped slot. |
+
+Exported cubes and meshes with triangle or quad faces are baked in their rest
+pose, including group transforms. The model origin goes at the block's minimum
+corner. Use coordinates from 0 to 16 along each axis to fit a single cell.
+Face UVs use the model's texture dimensions and are clamped to the tile.
+The tileset provides the rendered images, so embedded images and external
+texture paths in the Blockbench file are only needed for the editor.
+
+Open `assets/models/vase.bbmodel` in Blockbench, or run
+`cargo run --example chunk` to see it in terrain. The sample uses the
+`vase` tile in the same Overworld tileset as grass and dirt.
 
 ---
 

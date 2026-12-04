@@ -105,6 +105,7 @@ impl TerrainMesh {
         }
 
         self.uvs.extend_from_slice(&other.uvs);
+        self.layers.extend_from_slice(&other.layers);
         self.colors.extend_from_slice(&other.colors);
 
         self.indices

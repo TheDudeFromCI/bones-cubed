@@ -22,7 +22,14 @@ pub enum BlockModelLayout {
     Cube(CubePropertiesLayout),
 
     /// A custom block with user-defined geometry.
-    Custom,
+    Custom(CustomPropertiesLayout),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CustomPropertiesLayout {
+    pub model: String,
+    pub tileset: String,
+    pub tiles: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

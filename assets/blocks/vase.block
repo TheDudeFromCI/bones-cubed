@@ -1,0 +1,8 @@
+Block(
+    name: "Glazed Vase",
+    model: Custom(
+        model: "../models/vase.bbmodel",
+        tileset: "../tilesets/overworld/overworld.tiles",
+        tiles: ["vase"],
+    ),
+)
