@@ -132,10 +132,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       and their footprints. Components marked with
       `#[derive(ActorState)]` are saved with `serde`, as one JSON object per
       actor keyed by each component's name.
-- [ ] **Low:** Force-load per pack: choose for each pack whether a world
-      opens when that pack's content is missing, replacing its blocks with
-      air and deleting its actors. Useful with many mod packs, some of them
-      unstable.
 - [ ] **Low:** Baked world files that load as read-only Bevy assets (for
       example embedded in the executable), grouping regions of chunks with
       compression and splitting large worlds over several files. Actors in a
