@@ -69,52 +69,59 @@ worlds at runtime, and build worlds in an editor.
 
 ### Left to do
 
+Each item is tagged with its priority: **High**, **Mid** or **Low**.
+
 **Worlds of any size**
 
-- [ ] Get and set any block by `BlockPos` across the whole world. Only
-      `BChunkWriter::try_place_block` takes a world position today.
-- [ ] Load and unload chunks around a point, with a hook for chunk
+- [ ] **High:** Get and set any block by `BlockPos` across the whole world.
+      Only `BChunkWriter::try_place_block` takes a world position today.
+- [ ] **High:** Cull faces across chunk borders.
+- [ ] **Mid:** Load and unload chunks around a point, with a hook for chunk
       generation.
-- [ ] Cull faces across chunk borders.
-- [ ] Greedy meshing, to cut the quad count of large worlds.
+- [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
 
 **Content without code changes**
 
-- [ ] A built-in library of premade shapes (slab, stairs, ramp, arch, grass
-      and more), so common shapes do not each need a `.bbmodel`. These are
-      separate from fixed actors.
-- [ ] Composite block shapes: one block built from several shapes combined in
-      its `.block` file, for example a slab with a post on top.
-- [ ] Culling for non-cube shapes. Custom geometry is never culled, and cube
-      faces only occlude fully or not at all, so two slabs side by side would
-      still draw their shared faces.
-- [ ] Custom properties on blocks (for example solid, hardness or a gameplay
-      tag), like the free-form properties that actors already have.
+- [ ] **High:** Custom properties on blocks (for example solid, hardness or a
+      gameplay tag), like the free-form properties that actors already have.
+- [ ] **Mid:** A built-in library of premade shapes (slab, stairs, ramp, arch,
+      grass and more), so common shapes do not each need a `.bbmodel`. Many
+      are procedural, with parameters set in the `.block` file: for example, a
+      slab's thickness, orientation and offset. These are separate from fixed
+      actors.
+- [ ] **Mid:** Composite blocks: procedural block types that layer several
+      shapes in a single cell, generated at runtime or during development.
+- [ ] **Mid:** Culling for non-cube shapes. Custom geometry is never culled,
+      and cube faces only occlude fully or not at all, so two slabs side by
+      side would still draw their shared faces.
 
 **Interactive worlds**
 
-- [ ] Ray casts against the block grid that do not need a camera or rendered
-      meshes.
-- [ ] Collision between free-moving actors and blocks.
-- [ ] Pathfinding for actors across the block grid.
-- [ ] Actor-to-actor interactions, where two actors perform an action together,
-      often a pair of synchronised animations. For example, an NPC opening a
-      door.
+- [ ] **Mid:** Ray casts against the block grid that do not need a camera or
+      rendered meshes.
+- [ ] **Mid:** Collision between free-moving actors and blocks.
+- [ ] **Mid:** Pathfinding for actors across the block grid.
+- [ ] **Mid:** Actor-to-actor interactions, where two actors perform an
+      action together, often a pair of synchronised animations. For example,
+      an NPC opening a door.
 
 **Saving and loading**
 
-- [ ] Block IDs that stay the same between runs. `BlockID` is a runtime index.
-- [ ] A world file format for chunks, and loading and saving it at runtime.
-- [ ] Saving the state of fixed actors with their chunk.
+- [ ] **High:** Block IDs that stay the same between runs. `BlockID` is a
+      runtime index.
+- [ ] **High:** A world file format for chunks, and loading and saving it at
+      runtime.
+- [ ] **High:** Saving the state of fixed actors with their chunk.
 
 **World editor**
 
-- [ ] An editor for building world files during development, using the same
-      file format that games load at runtime. This depends on the save format.
+- [ ] **High:** An editor for building world files during development, using
+      the same file format that games load at runtime. This depends on the
+      save format.
 
 **Release**
 
-- [ ] Publish to crates.io.
+- [ ] **Low:** Publish to crates.io.
 
 ## Quick Start
 
