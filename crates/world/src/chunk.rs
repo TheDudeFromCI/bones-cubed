@@ -4,7 +4,7 @@ use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::BlockModel;
 use bones_cubed_block::models::culling::Culling;
 
-use crate::pos::{ChunkPos, LocalPos};
+use crate::pos::{BlockFace, ChunkPos, LocalPos};
 use crate::world::BWorld;
 
 /// A chunk of blocks in the world, represented as a 16x16x16 grid of block
@@ -158,9 +158,10 @@ impl BChunkCulling {
     }
 
     /// Recalculates the culling information for the block at the given position
-    /// based on the block types of the adjacent blocks.
+    /// based on the adjacent blocks within this chunk.
     ///
-    /// Does nothing if the position is out of bounds.
+    /// Use [`BChunkWriterInner::recalculate_culling_at`](crate::param::BChunkWriterInner::recalculate_culling_at)
+    /// to include adjacent chunks in the parent world.
     ///
     /// Returns true if the culling value was modified, or false if the culling
     /// value was already correct.
@@ -170,26 +171,62 @@ impl BChunkCulling {
         chunk: &BChunk,
         pos: LocalPos,
     ) -> bool {
-        let get_model = |pos: IVec3| {
-            if !in_bounds(pos) {
-                return None;
+        self.recalculate_with_neighbours(blocks, chunk, pos, |_| None, |_| {})
+    }
+
+    pub(crate) fn recalculate_with_neighbours<'a>(
+        &mut self,
+        blocks: &Assets<Block>,
+        chunk: &BChunk,
+        pos: LocalPos,
+        neighbour: impl Fn(BlockFace) -> Option<&'a BChunk>,
+        mut on_missing_neighbour_block: impl FnMut(AssetId<Block>),
+    ) -> bool {
+        let mut adjacent_model = |face: BlockFace| {
+            let direction = face.direction_vector();
+            if let Some(local) = pos.try_add(direction) {
+                return blocks.get(chunk.get_block(local)).map(Block::model);
             }
 
-            let b = chunk.get_block(pos.into());
-            blocks.get(b).map(|b| b.model())
+            let Some(neighbour) = neighbour(face) else {
+                return Some(&BlockModel::Empty);
+            };
+            let block = neighbour.get_block((IVec3::from(pos) + direction).into());
+            let model = blocks.get(block).map(Block::model);
+            if model.is_none() {
+                on_missing_neighbour_block(block.id());
+            }
+            model
         };
 
-        let rel_pos = IVec3::from(pos);
         let cull_value = Culling::calculate_culling(
-            get_model(rel_pos).unwrap_or(&BlockModel::Empty),
-            get_model(rel_pos + IVec3::Y),
-            get_model(rel_pos - IVec3::Y),
-            get_model(rel_pos + IVec3::Z),
-            get_model(rel_pos - IVec3::Z),
-            get_model(rel_pos + IVec3::X),
-            get_model(rel_pos - IVec3::X),
+            blocks
+                .get(chunk.get_block(pos))
+                .map_or(&BlockModel::Empty, Block::model),
+            adjacent_model(BlockFace::Top),
+            adjacent_model(BlockFace::Bottom),
+            adjacent_model(BlockFace::North),
+            adjacent_model(BlockFace::South),
+            adjacent_model(BlockFace::East),
+            adjacent_model(BlockFace::West),
         );
         self.set_culling_unchecked(pos, cull_value)
+    }
+
+    pub(crate) fn invalidate_edge(&mut self, face: BlockFace) {
+        for v in 0 .. 16 {
+            for u in 0 .. 16 {
+                let pos = match face {
+                    BlockFace::Top => LocalPos::new(u, 15, v),
+                    BlockFace::Bottom => LocalPos::new(u, 0, v),
+                    BlockFace::North => LocalPos::new(u, v, 15),
+                    BlockFace::South => LocalPos::new(u, v, 0),
+                    BlockFace::East => LocalPos::new(15, u, v),
+                    BlockFace::West => LocalPos::new(0, u, v),
+                };
+                self.set_culling_unchecked(pos, Culling::UNKNOWN);
+            }
+        }
     }
 }
 
@@ -237,12 +274,6 @@ impl UniqueBlockTypes {
 /// Converts a block position within a chunk to an index in the blocks vector.
 fn index(pos: LocalPos) -> usize {
     (pos.x + pos.y * 16 + pos.z * 16 * 16) as usize
-}
-
-/// Checks if the given block position is within the bounds of a chunk (0 to 15
-/// in each dimension).
-fn in_bounds(pos: IVec3) -> bool {
-    pos.x >= 0 && pos.x < 16 && pos.y >= 0 && pos.y < 16 && pos.z >= 0 && pos.z < 16
 }
 
 /// An observer that listens for chunks being spawned, and updates their

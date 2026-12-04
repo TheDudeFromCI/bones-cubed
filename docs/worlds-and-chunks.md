@@ -67,9 +67,11 @@ frame. Use `RenderedChunk::not_dirty()` to delay meshing.
 
 ### Culling
 
-Faces hidden by a neighbouring full cube are not meshed. Culling looks only at
-blocks inside the same chunk. Neighbouring chunks are not checked, so faces on
-chunk borders are still built.
+A neighbouring full cube hides the face it touches, including across chunk
+borders within the same `BWorld`. Faces next to missing chunks remain visible.
+Spawning or despawning a chunk invalidates culling along the shared borders
+and marks its rendered neighbours for remeshing. Border culling also refreshes
+when a neighbouring block asset needed for culling finishes loading.
 
 ## Editing blocks
 
@@ -80,9 +82,9 @@ chunk borders are still built.
 | `BChunkWriter::chunk_mut(entity)?.set_block(pos, &handle)` | Editing a live chunk by entity and `LocalPos`. |
 
 Both writer methods update culling for the changed block and its neighbours
-within the chunk, and mark rendered chunks dirty. The world-level setter
-returns `None` if the chunk is unavailable and `Some(())` if it is accessible,
-even if the block already has the requested handle.
+across chunk borders and mark affected rendered chunks dirty. The world-level
+setter returns `None` if the chunk is unavailable and `Some(())` if it is
+accessible, even if the block already has the requested handle.
 
 ```rust
 use bevy::prelude::*;
