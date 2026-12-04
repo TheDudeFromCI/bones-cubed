@@ -65,12 +65,15 @@ fn finish_setup(
         "Opening {}. Press S to save and L to reload.",
         path.display()
     );
+    let new_file = !path.exists();
     let mut file = SqliteWorld::open(path, world, air).expect("start SQLite worker");
-    file.set_auto_save(Some(bones_cubed::sqlite::AutoSave {
-        delay: std::time::Duration::from_secs(2),
-        max_delay: std::time::Duration::from_secs(10),
-        max_batch_size: std::num::NonZeroUsize::new(32).unwrap(),
-    }));
+    if new_file {
+        file.set_auto_save(Some(bones_cubed::sqlite::AutoSave {
+            delay: std::time::Duration::from_secs(2),
+            max_delay: std::time::Duration::from_secs(10),
+            max_batch_size: std::num::NonZeroUsize::new(32).unwrap(),
+        }));
+    }
     commands.insert_resource(file);
 }
 
@@ -103,7 +106,7 @@ fn report_events(file: Option<ResMut<SqliteWorld>>) {
         match event {
             WorldFileEvent::Opened(result) => info!("Open result: {result:?}"),
             WorldFileEvent::Saved(_, result) => info!("Save result: {result:?}"),
-            WorldFileEvent::Unloaded(_, result) => result.expect("unload chunk"),
+            WorldFileEvent::Unloaded(_, result) => info!("Unload result: {result:?}"),
             WorldFileEvent::Loaded(_, result) => info!("Load result: {result:?}"),
             WorldFileEvent::FixedActorFailed(_, error) => error!("{error}"),
         }
