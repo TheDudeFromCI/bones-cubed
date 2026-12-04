@@ -38,8 +38,115 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   between clips.
 - **Fixed actors** occupy one or more voxel cells and can be placed, removed, and
   interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
+- **Headless servers**: turn off the default `render` feature to load, edit
+  and save worlds without rendering.
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
   (`gizmos` feature).
+
+## Roadmap
+
+The goal of Bones³ is a Bevy library for quickly building voxel worlds of any
+size, static or interactive, from data-driven blocks, tilesets and actors. It
+should be possible to add new content without changing game code, save and load
+worlds at runtime, and build worlds in an editor.
+
+### Done
+
+- [x] 16³ chunks as ECS components, meshed in parallel, with hidden faces
+      culled within and across chunk borders.
+- [x] Blocks (`.block`), tilesets (`.tiles`) and actors (`.actor`, `.bbmodel`)
+      loaded as RON assets. New blocks and actors need no code changes.
+- [x] Pack manifests (`.pack`) that list the blocks, actors, tilesets and other
+      assets a mod provides, and build a placement palette from them.
+- [x] Tilesets as texture arrays, with custom materials and shaders.
+- [x] Custom string properties and a `solid` flag on blocks.
+- [x] Custom block shapes: a `.block` file can point at a `.bbmodel`, whose
+      geometry is baked into the chunk mesh.
+- [x] Reading and editing blocks by `BlockPos` across the whole world with
+      `BChunkReader` and `BChunkWriter`, and preloading blocks with
+      `BlockList`.
+- [x] Picking the block, face and fixed actor under the cursor.
+- [x] Blockbench actors: skinned meshes, animations with crossfades, and
+      per-instance appearance (part swaps, attachments, texture overlays).
+- [x] Fixed actors declared in the `.actor` file (`fixed`, `size`), with
+      footprints of one or more cells that can cross chunk borders.
+- [x] Asset packs: one folder per pack under `assets/`, with a required name
+      and semver version, dependencies on other packs, and one subfolder per
+      asset type.
+- [x] Content IDs (`ContentId`) of the form `<type:pack:path>`, such as
+      `<block:terrain:dirt>`, that stay the same between runs. Asset files
+      refer to each other only by content ID.
+- [x] SQLite world files (`sqlite` feature): chunks stored by position with a
+      compressed block palette, and actors stored by UUID with an index on
+      their chunk.
+- [x] Saving and loading at runtime: change tracking, `save_world()` and
+      `save_actors()`, opt-in auto-save, and loading and unloading single
+      chunks with their actors.
+- [x] Actor state saved as JSON from `#[derive(ActorState)]` components, and
+      actor varieties: game-defined component sets that `.actor` files name.
+- [x] A world manifest of pack versions and content, checked when a world
+      opens, with Safe and Force load modes per pack.
+- [x] Headless servers: a default `render` feature that can be turned off.
+- [x] Debug gizmos (`gizmos` feature).
+- [x] Workspace split into crates, on Bevy 0.20.
+
+### Left to do
+
+Each item is tagged with its priority: **High**, **Mid** or **Low**.
+
+**Worlds of any size**
+
+- [ ] **Mid:** Chunk streaming: load and unload chunks around a point, built
+      on `SqliteWorld::load` and `unload`, with a hook for generating chunks
+      that are not in the world file yet.
+- [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
+
+**Content without code changes**
+
+- [ ] **Mid:** A built-in library of premade shapes (slab, stairs, ramp, arch,
+      grass and more), so common shapes do not each need a `.bbmodel`. Many
+      are procedural, with parameters set in the `.block` file: for example, a
+      slab's thickness, orientation and offset. These are separate from fixed
+      actors.
+- [ ] **Mid:** Composite blocks: procedural block types that layer several
+      shapes in a single cell, generated at runtime or during development.
+- [ ] **Mid:** Culling for non-cube shapes. Custom geometry is never culled,
+      and cube faces only occlude fully or not at all, so two slabs side by
+      side would still draw their shared faces.
+
+**Interactive worlds**
+
+- [ ] **Mid:** Ray casts against the block grid that do not need a camera or
+      rendered meshes.
+- [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
+      cells a fixed actor occupies. Today those cells are never solid, so
+      collision and pathfinding would pass through closed doors.
+- [ ] **Mid:** Collision between free-moving actors and blocks.
+- [ ] **Mid:** Pathfinding for actors across the block grid.
+- [ ] **Mid:** Actor-to-actor interactions, where two actors perform an
+      action together, often a pair of synchronised animations. For example,
+      an NPC opening a door.
+
+**Saving and loading**
+
+- [ ] **Mid:** World conversion: a slower, offline pass over a whole world
+      file that rewrites every chunk and actor. It allows moving to a new
+      major version of a pack, removing missing blocks and actors from every
+      chunk, and removing whole packs from a world.
+- [ ] **Low:** Baked world files that load as read-only Bevy assets (for
+      example embedded in the executable), grouping regions of chunks with
+      compression and splitting large worlds over several files. Actors in a
+      baked world need their changed state saved separately during play.
+
+**World editor**
+
+- [ ] **High:** An editor for building world files during development, using
+      the same file format that games load at runtime. This depends on the
+      save format.
+
+**Release**
+
+- [ ] **Low:** Publish to crates.io.
 
 ## Quick Start
 
