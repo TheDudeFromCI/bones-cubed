@@ -110,7 +110,8 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       pack and holding its `.pack` manifest with `blocks/`, `actors/`,
       `models/`, `tilesets/`, `textures/` and `shaders/` subfolders. The
       pack's name is required and matches its folder. Each asset must sit in
-      the folder for its type, and every texture is a PNG.
+      the folder for its type. Every texture is a `.png` file and every
+      shader a `.wesl` file.
 - [ ] **High:** Content IDs (`ContentId`): string IDs that stay the same
       between runs, of the form `<type:pack:path>`, for every asset type in a
       pack: `block`, `actor`, `model`, `tileset`, `texture` and `shader`.
