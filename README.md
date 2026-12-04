@@ -107,14 +107,20 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Saving and loading**
 
-- [ ] **High:** String block IDs that stay the same between runs, in the form
-      `<block:pack:name>`: the literal `block` marks the ID as a block type,
-      `pack` is the asset pack's name (made required) and `name` is the
-      `.block` file's path within the pack, following its folder hierarchy.
-      Today `BlockID` is a runtime index.
+- [ ] **High:** One folder per asset pack under `assets/`, named after the
+      pack and holding its `.pack` manifest with `blocks/`, `actors/`,
+      `tilesets/`, `textures/` and `shaders/` subfolders. The pack's name is
+      required and matches its folder.
+- [ ] **High:** String IDs that stay the same between runs:
+      `<block:pack:path>` for blocks and `<actor:pack:path>` for actors. The
+      first part marks the asset type, `pack` is the pack's name and `path` is
+      the file's path inside the pack folder, without its extension (for
+      example `<block:pack1:blocks/dirt>`). Today `BlockID` is a runtime
+      index.
 - [ ] **High:** A world file format for chunks, and loading and saving it at
       runtime.
-- [ ] **High:** Saving the state of fixed actors with their chunk.
+- [ ] **High:** Saving fixed actors with their chunk, by actor ID and anchor
+      position.
 
 **World editor**
 
