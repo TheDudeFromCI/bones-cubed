@@ -114,9 +114,10 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **High:** String IDs that stay the same between runs:
       `<block:pack:path>` for blocks and `<actor:pack:path>` for actors. The
       first part marks the asset type, `pack` is the pack's name and `path` is
-      the file's path inside the pack folder, without its extension (for
-      example `<block:pack1:blocks/dirt>`). Today `BlockID` is a runtime
-      index.
+      the file's path inside the pack's `blocks/` or `actors/` folder, without
+      its extension. `pack1/blocks/dirt.block` is `<block:pack1:dirt>`, and
+      `pack1/blocks/stone/granite.block` is `<block:pack1:stone/granite>`.
+      Today `BlockID` is a runtime index.
 - [ ] **High:** A world file format for chunks, and loading and saving it at
       runtime.
 - [ ] **High:** Saving fixed actors with their chunk, by actor ID and anchor
