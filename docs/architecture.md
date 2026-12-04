@@ -44,7 +44,7 @@ the registry, block and actor data, and world core APIs.
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
 | `WorldPlugin`     | `Pack` and its loader, the content registry, `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
-| `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
+| `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
 ## System sets
@@ -53,7 +53,9 @@ All run in `Update` unless noted otherwise. `CheckBlockListLoading` and
 `SyncFixedActors` also run in headless builds. The other sets below require
 `render`. The content registry refreshes in `PreUpdate` after Bevy's
 `AssetTrackingSystems`. Registration waits for Bevy asset dependencies and
-validates version requirements across the loaded packs.
+validates version requirements across the loaded packs. Actor varieties are
+applied in `PreUpdate` after `AssetTrackingSystems` and again in `PostUpdate`
+for actors spawned during `Update`.
 
 | Set | Order |
 | --- | ----- |

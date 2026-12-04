@@ -8,7 +8,7 @@ use super::storage::{ActorCandidate, ActorRow, ChunkRow, LoadBatch, SaveBatch};
 use super::{Job, Reply, Request, RequestId, Result, SqliteWorld, WorldFileError, WorldFileEvent};
 use crate::actor::asset::Actor;
 use crate::actor::scene::ActorInstance;
-use crate::actor::{ActorStateRegistry, ActorUuid, PreparedActorState};
+use crate::actor::{ActorStateRegistry, ActorUuid, ActorVarieties, PreparedActorState};
 use crate::block::asset::Block;
 use crate::common::ContentId;
 use crate::world::chunk::BChunk;
@@ -62,9 +62,8 @@ pub(super) fn update(ecs: &mut World) {
                             ChildOf(world),
                             ActorInstance(actor),
                             saved_uuid(&row),
-                            saved_transform(&row),
                         ));
-                        state.insert(&mut entity);
+                        insert_state(&mut entity, &row, state);
                     }
                     file.awaiting_footprint.extend(fixed);
                     file.events
@@ -360,7 +359,8 @@ fn prepare_chunk(
                 reported_error: false,
             });
         } else {
-            free.push((row.clone(), actor, states.decode(row.state.clone())?));
+            let variety = ecs.resource::<ActorVarieties>().prepare(&actor, definition);
+            free.push((row.clone(), actor, states.decode(row.state.clone(), variety)?));
         }
     }
     let mut loaded = BChunk::new(chunk.pos, palette[0].clone());
@@ -401,9 +401,10 @@ fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result
         .get(&fixed.actor)
         .ok_or_else(|| WorldFileError::MissingContent(fixed.row.id.clone()))?;
     let name = definition.name().to_owned();
+    let variety = ecs.resource::<ActorVarieties>().prepare(&fixed.actor, definition);
     let state = ecs
         .resource::<ActorStateRegistry>()
-        .decode(fixed.row.state.clone())?;
+        .decode(fixed.row.state.clone(), variety)?;
     let marker = ecs.resource_scope(|ecs, mut types: Mut<FixedActorTypes>| {
         types.register_sized(
             &mut ecs.resource_mut::<Assets<Block>>(),
@@ -471,6 +472,6 @@ fn saved_transform(row: &ActorRow) -> Transform {
 }
 
 fn insert_state(entity: &mut EntityWorldMut<'_>, row: &ActorRow, state: PreparedActorState) {
-    entity.insert(saved_transform(row));
     state.insert(entity);
+    entity.insert(saved_transform(row));
 }

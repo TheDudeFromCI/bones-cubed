@@ -240,7 +240,8 @@ Actor(
 | `fixed`             | `true` anchors the actor to the voxel grid when placed from a pack. `false` (the default) places an independent entity. |
 | `size`              | Three positive integers `[x, y, z]` in world voxels. Defaults to `[1, 1, 1]`. A fixed actor reserves this volume. |
 | `default_animation` | Clip that loops when the actor spawns. Optional. |
-| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, and `default_animation`. |
+| `variety` | Optional name of a [game-defined actor variety](actors.md#actor-varieties), for example `"npc"`. |
+| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, `variety`, and `default_animation`. |
 
 Read custom keys with `Actor::get_property(key)` or `Actor::properties()`.
 For example, Door uses `properties: { "interaction": "door" }` in the

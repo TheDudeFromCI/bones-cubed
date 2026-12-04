@@ -8,6 +8,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::PreparedActorVariety;
+
 /// A named component eligible for actor persistence after registration.
 pub trait ActorState: Component + Default + Serialize + DeserializeOwned {
     const NAME: &'static str;
@@ -42,7 +44,7 @@ impl RegisterActorStateExt for App {
 struct UnknownActorState(Map<String, Value>);
 
 type InsertState = Box<dyn FnOnce(&mut EntityWorldMut<'_>)>;
-type DecodeState = fn(Option<Value>) -> serde_json::Result<InsertState>;
+type DecodeState = fn(Value) -> serde_json::Result<InsertState>;
 
 struct Codec {
     type_id: TypeId,
@@ -77,10 +79,7 @@ impl ActorStateRegistry {
                 type_name,
                 encode: |entity| entity.get::<T>().map(serde_json::to_value).transpose(),
                 decode: |value| {
-                    let value = value
-                        .map(serde_json::from_value::<T>)
-                        .transpose()?
-                        .unwrap_or_default();
+                    let value = serde_json::from_value::<T>(value)?;
                     Ok(Box::new(move |entity| {
                         entity.insert(value);
                     }))
@@ -97,7 +96,6 @@ impl ActorStateRegistry {
             .map(|state| state.0.clone())
             .unwrap_or_default();
         for (&name, codec) in &self.0 {
-            fields.remove(name);
             if let Some(value) = (codec.encode)(entity)? {
                 fields.insert(name.to_owned(), value);
             }
@@ -105,17 +103,22 @@ impl ActorStateRegistry {
         Ok(fields)
     }
 
-    /// Decodes before spawning, applying defaults for missing registered
-    /// fields.
-    pub fn decode(&self, mut fields: Map<String, Value>) -> serde_json::Result<PreparedActorState> {
-        let inserts = self
-            .0
-            .iter()
-            .map(|(&name, codec)| (codec.decode)(fields.remove(name)))
-            .collect::<Result<_, _>>()?;
+    /// Decodes saved fields for the variety's registered state components.
+    pub fn decode(
+        &self,
+        mut fields: Map<String, Value>,
+        variety: PreparedActorVariety,
+    ) -> serde_json::Result<PreparedActorState> {
+        let mut inserts = Vec::new();
+        for (&name, codec) in &self.0 {
+            if variety.contains(codec.type_id) && let Some(value) = fields.remove(name) {
+                inserts.push((codec.decode)(value)?);
+            }
+        }
         Ok(PreparedActorState {
             inserts,
             unknown: UnknownActorState(fields),
+            variety,
         })
     }
 }
@@ -124,10 +127,12 @@ impl ActorStateRegistry {
 pub struct PreparedActorState {
     inserts: Vec<InsertState>,
     unknown: UnknownActorState,
+    variety: PreparedActorVariety,
 }
 
 impl PreparedActorState {
     pub fn insert(self, entity: &mut EntityWorldMut<'_>) {
+        self.variety.insert(entity);
         for insert in self.inserts {
             insert(entity);
         }

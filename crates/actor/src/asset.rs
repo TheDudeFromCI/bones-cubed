@@ -30,6 +30,7 @@ impl Actor {
     pub const MODEL_PROPERTY: &'static str = "model";
     pub const DEFAULT_ANIMATION_PROPERTY: &'static str = "default_animation";
     pub const FIXED_PROPERTY: &'static str = "fixed";
+    pub const VARIETY_PROPERTY: &'static str = "variety";
     pub const SIZE_PROPERTY: &'static str = "size";
 
     /// Whether asset-driven placement anchors this actor to the voxel grid.
@@ -60,6 +61,11 @@ impl Actor {
     pub fn name(&self) -> &str {
         self.get_property(Self::NAME_PROPERTY)
             .unwrap_or(DEFAULT_ACTOR_NAME)
+    }
+
+    /// The game-defined variety named by this actor definition.
+    pub fn variety(&self) -> Option<&str> {
+        self.get_property(Self::VARIETY_PROPERTY)
     }
 
     pub fn model_path(&self) -> Option<&str> {
@@ -113,6 +119,7 @@ impl AssetLoader for ActorAssetLoader {
             ),
             (Actor::NAME_PROPERTY, layout.name),
             (Actor::DEFAULT_ANIMATION_PROPERTY, layout.default_animation),
+            (Actor::VARIETY_PROPERTY, layout.variety),
             (
                 Actor::FIXED_PROPERTY,
                 layout.fixed.map(|fixed| fixed.to_string().into_boxed_str()),

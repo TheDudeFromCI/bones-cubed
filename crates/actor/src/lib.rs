@@ -24,6 +24,14 @@ pub mod asset;
 mod filelayout;
 pub mod scene;
 mod state;
+mod variety;
+
+pub use variety::{
+    ActorVarieties,
+    ActorVariety,
+    PreparedActorVariety,
+    RegisterActorVarietyExt,
+};
 
 /// Loads actor definitions and drives their Blockbench rigs at runtime.
 pub struct ActorPlugin;
@@ -33,9 +41,15 @@ impl Plugin for ActorPlugin {
             app.add_plugins(blockbench::BlockbenchPlugin);
         }
         app.init_resource::<ActorStateRegistry>()
+            .init_resource::<ActorVarieties>()
             .init_asset::<asset::Actor>()
             .init_asset_loader::<asset::ActorAssetLoader>()
-            .register_type::<scene::ActorInstance>();
+            .register_type::<scene::ActorInstance>()
+            .add_systems(
+                PreUpdate,
+                variety::apply_actor_varieties.after(bevy::asset::AssetTrackingSystems),
+            )
+            .add_systems(PostUpdate, variety::apply_actor_varieties);
 
         #[cfg(feature = "render")]
         app.register_type::<scene::ActorAppearance>()

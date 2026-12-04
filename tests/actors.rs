@@ -23,6 +23,7 @@ use bones_cubed::actor::ActorPlugin;
 #[cfg(feature = "render")]
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::asset::Actor;
+use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
 use bones_cubed::actor::blockbench::BlockbenchModel;
 use bones_cubed::actor::scene::ActorInstance;
 #[cfg(feature = "render")]
@@ -41,6 +42,12 @@ use bones_cubed::world::pack::{ContentRegistry, Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::LocalPos;
 use bones_cubed::world::world::BWorld;
+
+#[derive(Clone, Component)]
+struct Movement(u32);
+
+#[derive(Clone, Component)]
+struct Living;
 
 #[test]
 fn registry_requires_compatible_acyclic_pack_dependencies() {
@@ -191,6 +198,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             "test/actors/fixed.actor",
             r#"Actor(
                 name: "Fixed",
+                variety: "npc",
                 model: "<model:test:proto>",
                 default_animation: "idle",
                 fixed: true,
@@ -200,11 +208,15 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         ),
         (
             "test/actors/dynamic.actor",
-            r#"Actor(model: "<model:test:proto>", fixed: false, size: [2, 1, 3])"#,
+            r#"Actor(model: "<model:test:proto>", variety: "npc", fixed: false, size: [2, 1, 3])"#,
         ),
         (
             "test/actors/default.actor",
             r#"Actor(model: "<model:test:proto>")"#,
+        ),
+        (
+            "test/actors/missing-variety.actor",
+            r#"Actor(model: "<model:test:proto>", variety: "missing")"#,
         ),
         (
             "test/actors/invalid.actor",
@@ -256,6 +268,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
 
     let server = app.world().resource::<AssetServer>();
     let pack: Handle<Pack> = server.load("test/test.pack");
+    let missing_variety = server.load::<Actor>("test/actors/missing-variety.actor");
     let invalid: Handle<Actor> = server.load("test/actors/invalid.actor");
     let zero_size: Handle<Actor> = server.load("test/actors/zero-size.actor");
     let short_size: Handle<Actor> = server.load("test/actors/short-size.actor");
@@ -265,6 +278,9 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .collect();
     assert!(!app.world().resource::<ContentRegistry>().contains_pack("test"));
     let unlisted: Handle<BlockbenchModel> = server.load("test/models/proto.bbmodel");
+    app.register_actor_variety(ActorVariety::new("living").with(Living).with(Movement(3)))
+        .register_actor_variety(ActorVariety::new("mobile").extends("living"))
+        .register_actor_variety(ActorVariety::new("npc").extends("mobile").with(Movement(8)));
     let start = Instant::now();
     let mut checked_first_loaded_frame = false;
     loop {
@@ -286,6 +302,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             checked_first_loaded_frame = true;
         }
         if pack_loaded
+            && server.is_loaded_with_dependencies(missing_variety.id())
             && [&invalid, &zero_size, &short_size]
                 .into_iter()
                 .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
@@ -413,7 +430,16 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .world_mut()
         .spawn(ActorInstance(dynamic_actor.clone()))
         .id();
+    let no_variety = app.world_mut().spawn(ActorInstance(default_actor.clone())).id();
+    let missing = app.world_mut().spawn(ActorInstance(missing_variety.clone())).id();
+    let another_missing = app.world_mut().spawn(ActorInstance(missing_variety)).id();
     app.update();
+    for entity in [no_variety, missing, another_missing] {
+        assert!(app.world().get::<Movement>(entity).is_none());
+        assert!(app.world().get::<Living>(entity).is_none());
+    }
+    assert_eq!(app.world().get::<Movement>(dynamic).unwrap().0, 8);
+    assert!(app.world().get::<Living>(dynamic).is_some());
 
     let world = app.world();
     let fixed = world
@@ -422,6 +448,8 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .get_fixed_actor(pos)
         .unwrap();
     assert_eq!(world.get::<ActorInstance>(fixed).unwrap().0, fixed_actor);
+    assert_eq!(world.get::<Movement>(fixed).unwrap().0, 8);
+    assert!(world.get::<Living>(fixed).is_some());
     assert_eq!(world.get::<FixedActor>(fixed).unwrap().pos(), pos);
     assert_eq!(
         world

@@ -5,6 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bevy::asset::AssetPlugin;
+use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::ecs::system::RunSystemOnce;
 #[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
@@ -15,7 +17,9 @@ use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::scene::ActorInstance;
-use bones_cubed::actor::{ActorState, ActorUuid, RegisterActorStateExt};
+use bones_cubed::actor::{
+    ActorState, ActorUuid, ActorVariety, RegisterActorStateExt, RegisterActorVarietyExt,
+};
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
     SqliteWorld,
@@ -32,7 +36,7 @@ use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::world::BWorld;
 use serde::{Deserialize, Serialize};
 
-#[derive(Component, Default, Serialize, Deserialize, ActorState)]
+#[derive(Clone, Component, Default, Serialize, Deserialize, ActorState)]
 #[actor_state(name = "health")]
 struct Health(u32);
 
@@ -53,8 +57,31 @@ impl Default for Energy {
 #[derive(Resource)]
 struct Packs(Vec<Handle<Pack>>);
 
+fn insert_asset_directory(root: &Dir, path: &Path) {
+    for entry in path.read_dir().unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            insert_asset_directory(root, &path);
+        } else {
+            root.insert_asset(path.strip_prefix("assets").unwrap(), std::fs::read(&path).unwrap());
+        }
+    }
+}
+
 fn application(load_packs: bool) -> App {
+    let root = Dir::default();
+    for pack in ["assets/terrain", "assets/placement"] {
+        insert_asset_directory(&root, Path::new(pack));
+    }
+    root.insert_asset_text(
+        Path::new("placement/actors/proto.actor"),
+        r#"Actor(model: "<model:placement:proto>", variety: "living")"#,
+    );
     let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+    );
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -70,7 +97,8 @@ fn application(load_packs: bool) -> App {
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .add_message::<PointerHits>();
-    app.register_actor_state::<Health>();
+    app.register_actor_state::<Health>()
+        .register_actor_variety(ActorVariety::new("living").with(Health(100)));
 
     if load_packs {
         let server = app.world().resource::<AssetServer>();
@@ -216,12 +244,12 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
             ChildOf(parent),
             ActorInstance(proto),
             Transform::from_xyz(3.0, 2.0, 4.0),
-            Health(42),
             Legacy(7),
         ))
         .id();
     let moving_uuid = *ecs.get::<ActorUuid>(moving).unwrap();
     open(&mut app, &path, parent, air);
+    app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
     saved(&mut app, [lower]);
 
     app.world_mut()
@@ -265,7 +293,13 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     drop(missing);
 
     let mut app = application(true);
-    app.register_actor_state::<Energy>();
+    app.register_actor_state::<Energy>()
+        .register_actor_state::<Legacy>()
+        .register_actor_variety(
+            ActorVariety::new("living")
+                .with(Health(100))
+                .with_factory(|| Energy(77)),
+        );
     let ecs = app.world_mut();
     let air = ecs
         .resource::<AssetServer>()
@@ -294,13 +328,18 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     );
     assert_eq!(ecs.get::<ActorUuid>(fixed), Some(&fixed_uuid));
     let mut actors = ecs.query::<(&ActorUuid, &Health, &Energy, &Transform)>();
-    let (_, health, energy, pose) = actors
+    let (uuid, health, energy, pose) = actors
         .iter(ecs)
         .find(|(uuid, ..)| **uuid == moving_uuid)
         .unwrap();
     assert_eq!(health.0, 42);
-    assert_eq!(energy.0, 99);
+    assert_eq!(energy.0, 77);
     assert_eq!(pose.translation, Vec3::new(3.0, 17.5, 4.0));
+    let uuid = *uuid;
+    let mut actors = ecs.query::<(Entity, &ActorUuid)>();
+    let (restored, _) = actors.iter(ecs).find(|(_, id)| **id == uuid).unwrap();
+    assert!(ecs.get::<Legacy>(restored).is_none());
+    assert!(ecs.get::<Health>(fixed).is_none());
     saved(&mut app, [upper]);
 
     let db = rusqlite::Connection::open(&copied).unwrap();
@@ -313,7 +352,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         .unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&state).unwrap(),
-        serde_json::json!({"health": 42, "legacy": 7, "energy": 99})
+        serde_json::json!({"health": 42, "legacy": 7, "energy": 77})
     );
     drop(db);
     drop(app);

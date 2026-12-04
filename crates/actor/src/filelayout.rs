@@ -9,6 +9,7 @@ pub(super) struct ActorFileLayout {
     pub name: Option<Box<str>>,
     pub model: ContentId,
     pub default_animation: Option<Box<str>>,
+    pub variety: Option<Box<str>>,
     pub fixed: Option<bool>,
     pub size: Option<Vec<u32>>,
     #[serde(default)]

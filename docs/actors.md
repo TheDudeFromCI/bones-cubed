@@ -143,6 +143,11 @@ crossfade between `idle` and `walk`.
 
 ## System sets
 
+Variety components are installed in `PreUpdate` after Bevy's
+`AssetTrackingSystems` and in `PostUpdate` for actors spawned during
+`Update`. SQLite restores apply variety components as part of restoring
+the actor.
+
 `ActorSystemSets` runs in `Update` in this order: `BuildActorModel` →
 `PrepareAnimPlayers` → `PlayAnimation`. `PrepareAnimPlayers` has no systems of
 its own. Use it to order your systems after the rig is built and before
@@ -160,6 +165,39 @@ rest-pose faces directly from project bytes. It returns positions in Bevy
 units, normals, normalized UVs, and the source texture slot for each face.
 See [Custom shapes](assets.md#custom-shapes) for how block assets use these
 faces with tileset textures.
+
+## Actor varieties
+
+Register varieties during game setup with
+`bones_cubed::actor::RegisterActorVarietyExt`. An actor definition selects
+one with its optional `variety` field. The field is a plain name such as
+`"npc"`. The game defines the corresponding Rust components.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
+
+#[derive(Clone, Component)]
+struct Wander {
+    radius: f32,
+}
+
+fn register(app: &mut App) {
+    app.register_actor_variety(ActorVariety::new("living"))
+        .register_actor_variety(
+            ActorVariety::new("npc")
+                .extends("living")
+                .with(Wander { radius: 8.0 }),
+        );
+}
+```
+
+Both fixed and free actors get these components. `with` clones a component
+per actor, and `with_factory` calls a factory per actor. Ancestors are
+installed first, so a child can replace a component provided by a parent.
+A definition with no variety spawns without variety components. An unknown
+variety, unknown parent, or inheritance cycle also spawns without variety
+components and logs an error once per actor definition.
 
 ## Persisting gameplay components
 
@@ -189,6 +227,7 @@ fn register(app: &mut App) {
 
 The name is required. Registering different types with the same name
 panics and identifies both types. On save, each registered component
-present on the actor contributes one JSON field. On load, each missing
-registered component gets its `Default` value. Unknown fields survive
-load and save, so older game builds can reopen worlds with newer state.
+present on the actor contributes one JSON field. On load, the variety
+provides the initial components. Saved values replace matching registered
+components. Components without a saved value keep the value from the
+variety. Saved fields without a matching component survive load and save.
