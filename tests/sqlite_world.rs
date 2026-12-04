@@ -576,6 +576,59 @@ fn directly_despawning_a_chunk_warns_about_deleted_actors() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn chunk_writer_marks_only_real_edits_unsaved() {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air = server.load("terrain/blocks/air.block");
+    let dirt = server.load("terrain/blocks/dirt.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    let chunk = ecs
+        .spawn((
+            ChildOf(world),
+            BChunk::new(ChunkPos::default(), air.clone()),
+        ))
+        .id();
+    open(&mut app, &path, world, air.clone());
+    saved(&mut app);
+
+    let pos = LocalPos::new(0, 0, 0);
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            let reader = chunks.chunk_mut(chunk).unwrap();
+            assert_eq!(reader.get_block(pos), &air);
+            assert!(reader.get_fixed_actor(pos).is_none());
+        })
+        .unwrap();
+    app.update();
+    assert!(app.world().get::<Unsaved>(chunk).is_none());
+
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            let mut writer = chunks.chunk_mut(chunk).unwrap();
+            let block = writer.get_block(pos).clone();
+            writer.set_block(pos, &block);
+        })
+        .unwrap();
+    app.update();
+    assert!(app.world().get::<Unsaved>(chunk).is_none());
+
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            chunks.chunk_mut(chunk).unwrap().set_block(pos, &dirt);
+        })
+        .unwrap();
+    app.update();
+    assert!(app.world().get::<Unsaved>(chunk).is_some());
+
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn advance(app: &mut App, millis: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         millis,

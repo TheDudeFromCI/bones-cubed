@@ -237,8 +237,10 @@ saved palette contains the replacement blocks underneath the footprint.
 Call `SqliteWorld::save_actors()` to queue new and modified actors. A free
 actor should be a direct child of the world or one of its chunks. Transform
 edits update the saved position and chunk. A chunk or actor carries
-`bones_cubed::sqlite::Unsaved` after it changes. Taking a save snapshot clears
-the marker. A failed write restores the marker so the next save can retry.
+`bones_cubed::sqlite::Unsaved` after it changes. Reading a chunk through
+`BChunkWriter` or setting a block to its current type leaves the chunk's
+save status unchanged. Taking a save snapshot clears the marker. A failed
+write restores the marker so the next save can retry.
 
 Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
 world. Its actors are read by chunk position. A fixed actor's anchor chunk

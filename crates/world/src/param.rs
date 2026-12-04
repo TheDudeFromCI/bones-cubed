@@ -396,26 +396,24 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
 
     fn occupy_fixed_actor(&mut self, pos: LocalPos, actor: Entity, block: &Handle<Block>) {
         self.set_block(pos, block);
-        self.chunks
-            .get_mut(self.chunk_entity)
-            .unwrap()
-            .fixed_actors
-            .insert(pos, actor);
+        let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
+        let fixed_actors = &mut chunk.bypass_change_detection().fixed_actors;
+        if fixed_actors.insert(pos, actor) != Some(actor) {
+            chunk.set_changed();
+        }
     }
 
     pub(crate) fn clear_fixed_actor(&mut self, pos: LocalPos, actor: Entity, air: &Handle<Block>) {
         if self.get_fixed_actor(pos) == Some(actor) {
-            self.chunks
-                .get_mut(self.chunk_entity)
-                .unwrap()
-                .fixed_actors
-                .remove(&pos);
+            let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
+            chunk.bypass_change_detection().fixed_actors.remove(&pos);
+            chunk.set_changed();
             self.set_block(pos, air);
         }
     }
 
     /// Sets the block at the given position in the chunk to the given block
-    /// type.
+    /// type. Writing the current block type leaves the chunk unchanged.
     ///
     /// Updates culling for the block and its neighbours, including across
     /// chunk borders in the parent world. Marks affected rendered chunks dirty
@@ -426,11 +424,15 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     /// remesh.
     pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
         let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
-        let changed = chunk.set_block_unchecked(pos, block);
-        #[cfg(not(feature = "render"))]
-        let _ = changed;
+        if !chunk
+            .bypass_change_detection()
+            .set_block_unchecked(pos, block)
+        {
+            return;
+        }
+        chunk.set_changed();
         #[cfg(feature = "render")]
-        if changed {
+        {
             let chunk_pos = chunk.pos();
             self.update_culling(self.chunk_entity, pos, true);
             for face in BlockFace::ALL {

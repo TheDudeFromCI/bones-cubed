@@ -174,12 +174,12 @@ pub(super) fn sync_fixed_actors(
     mut commands: Commands,
 ) {
     for (chunk_entity, mut chunk) in &mut chunks {
-        let chunk = chunk.bypass_change_detection();
-        for actor in chunk.removed_fixed_actors.drain() {
+        let chunk_data = chunk.bypass_change_detection();
+        for actor in chunk_data.removed_fixed_actors.drain() {
             commands.entity(actor).try_despawn();
         }
 
-        if !chunk
+        if !chunk_data
             .unique_block_types()
             .any(|block| types.size(block) == Some(UVec3::ONE))
         {
@@ -187,9 +187,9 @@ pub(super) fn sync_fixed_actors(
         }
 
         let mut spawned = Vec::new();
-        for (pos, block) in chunk.blocks() {
+        for (pos, block) in chunk_data.blocks() {
             if let Some((actor, UVec3::ONE)) = types.actors.get(&block.id())
-                && !chunk.fixed_actors.contains_key(&pos)
+                && !chunk_data.fixed_actors.contains_key(&pos)
             {
                 let entity = spawn_fixed_actor(
                     &mut commands,
@@ -203,7 +203,10 @@ pub(super) fn sync_fixed_actors(
                 spawned.push((pos, entity));
             }
         }
-        chunk.fixed_actors.extend(spawned);
+        if !spawned.is_empty() {
+            chunk_data.fixed_actors.extend(spawned);
+            chunk.set_changed();
+        }
     }
 }
 
