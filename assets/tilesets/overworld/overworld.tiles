@@ -15,5 +15,9 @@ Tileset(
             name: "dirt",
             texture: "textures/dirt.png"
         ),
+        (
+            name: "vase",
+            texture: "textures/vase.png"
+        ),
     ]
 )

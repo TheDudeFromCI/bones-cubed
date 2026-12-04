@@ -1,9 +1,9 @@
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext, LoadDirectError};
+use bevy::asset::{AssetLoader, LoadContext, LoadDirectError, ReadAssetBytesError};
 use bevy::prelude::*;
-use ron::extensions::Extensions;
-
+use bones_cubed_blockbench::BlockbenchError;
 use bones_cubed_common::asset::RelativePathError;
+use ron::extensions::Extensions;
 
 use crate::filelayout::{BlockFileLayout, BlockModelLayout};
 use crate::models;
@@ -68,7 +68,7 @@ impl AssetLoader for BlockAssetLoader {
         let shape = match layout.model {
             BlockModelLayout::Empty => BlockModel::Empty,
             BlockModelLayout::Cube(properties) => models::cube::load(properties, ctx).await?,
-            BlockModelLayout::Custom => todo!("Custom block shapes are not yet supported"),
+            BlockModelLayout::Custom(properties) => models::custom::load(properties, ctx).await?,
         };
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());
@@ -95,6 +95,22 @@ pub enum BlockLoaderError {
     /// Errors from the tileset loader.
     #[error("Tileset loading error: {0}")]
     TilesetLoaderError(#[from] LoadDirectError),
+
+    /// An error occurred while reading the Blockbench project.
+    #[error("Failed to read custom block model: {0}")]
+    ReadCustomModel(#[from] ReadAssetBytesError),
+
+    /// The Blockbench project could not be parsed into static geometry.
+    #[error("Failed to parse custom block model: {0}")]
+    InvalidCustomModel(#[from] BlockbenchError),
+
+    /// A face uses a texture slot without a corresponding tile name.
+    #[error("No tileset tile mapped to Blockbench texture slot {0}")]
+    UnmappedTexture(usize),
+
+    /// A face is explicitly untextured and has no tile to sample.
+    #[error("Custom block faces must reference a Blockbench texture slot")]
+    UntexturedFace,
 
     /// A tile specified in the block file was not found in the tileset.
     #[error("Tile '{tile}' not found in tileset '{tileset}'")]

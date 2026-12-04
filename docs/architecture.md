@@ -8,6 +8,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 ├── actor       ─┬─ blockbench
 │                └─ common
 ├── world       ─┬─ block ─┬─ tileset ── common
+│                │         ├─ blockbench
 │                │         └─ common
 │                ├─ actor
 │                ├─ tileset
@@ -19,7 +20,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | ------------------------ | ----------------------- | -------------- |
 | `bones-cubed-common`     | `bones_cubed::common`   | `TerrainMesh` vertex buffer and `ATTRIBUTE_UV_LAYER`; properties-file parser; relative asset path helper. |
 | `bones-cubed-tileset`    | `bones_cubed::tileset`  | `.tiles` loader, texture array building, `TilesetMaterial` trait and registration, `UseTileset` component. |
-| `bones-cubed-block`      | `bones_cubed::block`    | `.block` loader, `BlockModel` and cube meshing, face culling, `BlockList`, `RenderedBlock`. |
+| `bones-cubed-block`      | `bones_cubed::block`    | `.block` loader, cube and custom block meshing, face culling, `BlockList`, `RenderedBlock`. |
 | `bones-cubed-world`      | `bones_cubed::world`    | `.pack` loader, `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, fixed actors, gizmos. |
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
 | `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
@@ -57,7 +58,7 @@ All run in `Update` unless noted otherwise.
 2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
    then marks the chunk with `NeedsRemesh`.
 3. `remesh_chunks` rebuilds marked chunks in parallel. Each block's model
-   appends quads to the `TerrainMesh` of its tileset. Each tileset's mesh goes
+   appends geometry to the `TerrainMesh` of its tileset. Each tileset's mesh goes
    on a `ChunkSubMesh` child entity with `UseTileset`. Sub-meshes for tilesets
    no longer in the chunk are despawned.
 4. The tileset systems give each sub-mesh its tileset's material.
@@ -66,6 +67,6 @@ All run in `Update` unless noted otherwise.
 
 ## Known limitations
 
-- `BlockModel::Custom` is reserved. Loading or meshing it panics with `todo!`.
+- Custom block geometry is static and skips per-face culling.
 - Face culling does not look across chunk borders.
-- There is no greedy meshing. Every visible face becomes one quad.
+- There is no greedy meshing. Each visible cube face contributes one quad.

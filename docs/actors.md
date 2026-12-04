@@ -149,3 +149,9 @@ playback.
 load `.bbmodel` files as `BlockbenchModel` assets. `BlockbenchModel::joints()`
 and `AnimationClip::sample_animation` give you the rig and its poses, so you
 can drive them however you like.
+
+For static geometry, `bones_cubed_blockbench::read_static_faces` reads
+rest-pose faces directly from project bytes. It returns positions in Bevy
+units, normals, normalized UVs, and the source texture slot for each face.
+See [Custom shapes](assets.md#custom-shapes) for how block assets use these
+faces with tileset textures.
