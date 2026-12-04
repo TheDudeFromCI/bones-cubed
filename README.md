@@ -107,8 +107,10 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Saving and loading**
 
-- [ ] **High:** Block IDs that stay the same between runs. `BlockID` is a
-      runtime index.
+- [ ] **High:** String block IDs that stay the same between runs, in the form
+      `<block:pack:name>`: the literal `block` marks the ID as a block type,
+      `pack` is the asset pack's name and `name` is the block's name. Today
+      `BlockID` is a runtime index.
 - [ ] **High:** A world file format for chunks, and loading and saving it at
       runtime.
 - [ ] **High:** Saving the state of fixed actors with their chunk.
