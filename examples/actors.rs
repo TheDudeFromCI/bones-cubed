@@ -9,7 +9,11 @@ use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::scene::{
-    ActorAppearance, ActorBoneEdit, ActorInstance, ActorTextureOverlay, BoneEditMode,
+    ActorAppearance,
+    ActorBoneEdit,
+    ActorInstance,
+    ActorTextureOverlay,
+    BoneEditMode,
 };
 
 fn main() {
@@ -50,15 +54,15 @@ fn setup(
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, FRAC_PI_4, -FRAC_PI_4)),
     ));
 
-    let proto = asset_server.load("actors/proto.actor");
-    let parts = asset_server.load("actors/proto-parts.bbmodel");
+    let proto = asset_server.load("placement/actors/proto.actor");
+    let parts = asset_server.load("placement/models/proto-parts.bbmodel");
     commands.spawn((
         ActorInstance(proto.clone()),
         Transform::from_xyz(-0.85, 0.0, 0.0),
         ActorAppearance {
             overlays: vec![ActorTextureOverlay {
                 texture_slot: 0,
-                image: asset_server.load("actors/proto-tattoo.png"),
+                image: asset_server.load("placement/textures/proto-tattoo.png"),
             }],
             bone_edits: vec![ActorBoneEdit {
                 target: "head".into(),

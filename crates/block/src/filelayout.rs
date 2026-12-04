@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
+use bones_cubed_common::ContentId;
 use serde::Deserialize;
 
+#[cfg(feature = "render")]
 use crate::models::face::TextureRotation;
 
 #[derive(Debug, Default, Deserialize)]
@@ -35,17 +37,18 @@ pub enum BlockModelLayout {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub struct CustomPropertiesLayout {
-    pub model: String,
-    pub tileset: String,
+    pub model: ContentId,
+    pub tileset: ContentId,
     pub tiles: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub struct CubePropertiesLayout {
-    /// The path to the tileset to use for this block type, relative to the
-    /// block asset file.
-    pub tileset: String,
+    /// The content ID of the tileset used by this block.
+    pub tileset: ContentId,
 
     /// The layout of the top face of the cube.
     pub top: BlockTextureLayout,
@@ -69,6 +72,7 @@ pub struct CubePropertiesLayout {
 /// The layout of a block face's texture, which determines how the texture is
 /// applied to the face.
 #[derive(Debug, Default, Deserialize)]
+#[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub struct BlockTextureLayout {
     /// The name of the tile to use for this block face.
     pub tile: String,
@@ -86,6 +90,7 @@ pub struct BlockTextureLayout {
     pub mirror_y: bool,
 }
 
+#[cfg(feature = "render")]
 impl BlockTextureLayout {
     /// Computes the final texture rotation for this block face, taking into
     /// account the specified rotation and mirroring.

@@ -5,7 +5,7 @@ use bevy::asset::{AssetLoader, LoadContext};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed_blockbench::BlockbenchModel;
-use bones_cubed_common::asset::{ContextRelativePathEtx, RelativePathError};
+use bones_cubed_common::{ContentIdError, ContentKind};
 use ron::extensions::Extensions;
 
 use crate::filelayout::ActorFileLayout;
@@ -26,10 +26,11 @@ pub struct Actor {
 
 impl Actor {
     pub const NAME_PROPERTY: &'static str = "name";
-    /// The path to a `.bbmodel`, relative to the actor definition.
+    /// The model content ID from the actor definition.
     pub const MODEL_PROPERTY: &'static str = "model";
     pub const DEFAULT_ANIMATION_PROPERTY: &'static str = "default_animation";
     pub const FIXED_PROPERTY: &'static str = "fixed";
+    pub const VARIETY_PROPERTY: &'static str = "variety";
     pub const SIZE_PROPERTY: &'static str = "size";
 
     /// Whether asset-driven placement anchors this actor to the voxel grid.
@@ -47,7 +48,8 @@ impl Actor {
         &self.model
     }
 
-    /// The custom properties and explicitly provided built-in fields as strings.
+    /// The custom properties and explicitly provided built-in fields as
+    /// strings.
     pub fn properties(&self) -> &HashMap<Box<str>, Box<str>> {
         &self.properties
     }
@@ -59,6 +61,11 @@ impl Actor {
     pub fn name(&self) -> &str {
         self.get_property(Self::NAME_PROPERTY)
             .unwrap_or(DEFAULT_ACTOR_NAME)
+    }
+
+    /// The game-defined variety named by this actor definition.
+    pub fn variety(&self) -> Option<&str> {
+        self.get_property(Self::VARIETY_PROPERTY)
     }
 
     pub fn model_path(&self) -> Option<&str> {
@@ -97,10 +104,7 @@ impl AssetLoader for ActorAssetLoader {
             .with_default_extension(Extensions::IMPLICIT_SOME)
             .from_bytes(&bytes)?;
 
-        let path = ctx.get_relative_path(&layout.model)?;
-        if path.path().extension() != Some("bbmodel".as_ref()) {
-            return Err(ActorAssetLoaderError::InvalidModel(layout.model.into()));
-        }
+        let path = layout.model.resolve(ctx, ContentKind::Model)?;
         let size = match layout.size.as_deref() {
             None => UVec3::ONE,
             Some(&[x, y, z]) if x > 0 && y > 0 && z > 0 => UVec3::new(x, y, z),
@@ -109,9 +113,13 @@ impl AssetLoader for ActorAssetLoader {
 
         let mut properties: HashMap<_, _> = layout.properties.into_iter().collect();
         for (key, value) in [
-            (Actor::MODEL_PROPERTY, Some(layout.model)),
+            (
+                Actor::MODEL_PROPERTY,
+                Some(layout.model.to_string().into_boxed_str()),
+            ),
             (Actor::NAME_PROPERTY, layout.name),
             (Actor::DEFAULT_ANIMATION_PROPERTY, layout.default_animation),
+            (Actor::VARIETY_PROPERTY, layout.variety),
             (
                 Actor::FIXED_PROPERTY,
                 layout.fixed.map(|fixed| fixed.to_string().into_boxed_str()),
@@ -149,9 +157,7 @@ pub enum ActorAssetLoaderError {
     #[error("invalid actor file: {0}")]
     ParserError(#[from] ron::de::SpannedError),
     #[error("invalid actor model path: {0}")]
-    ModelPath(#[from] RelativePathError),
-    #[error("actor model must be a .bbmodel file: {0}")]
-    InvalidModel(String),
+    ModelPath(#[from] ContentIdError),
     #[error("actor field {0:?} must be set on the actor definition, outside 'properties'")]
     ReservedProperty(&'static str),
     #[error("actor size must contain three positive voxel dimensions")]

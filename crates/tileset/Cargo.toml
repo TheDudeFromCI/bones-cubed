@@ -5,19 +5,22 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = [
-    "bevy_asset",
-    "bevy_color",
-    "bevy_image",
-    "bevy_log",
-    "bevy_material",
-    "bevy_mesh",
-    "bevy_pbr",
-    "bevy_render",
-    "bevy_shader",
-    "png",
-] }
+bevy = { workspace = true, features = ["bevy_asset", "bevy_log"] }
 bones-cubed-common.workspace = true
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[features]
+default = ["render"]
+render = [
+    "bevy/bevy_color",
+    "bevy/bevy_image",
+    "bevy/bevy_material",
+    "bevy/bevy_mesh",
+    "bevy/bevy_pbr",
+    "bevy/bevy_render",
+    "bevy/bevy_shader",
+    "bevy/png",
+    "bones-cubed-common/render",
+]

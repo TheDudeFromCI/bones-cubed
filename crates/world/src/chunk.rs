@@ -1,10 +1,14 @@
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed_block::asset::Block;
+#[cfg(feature = "render")]
 use bones_cubed_block::models::BlockModel;
+#[cfg(feature = "render")]
 use bones_cubed_block::models::culling::Culling;
 
-use crate::pos::{BlockFace, ChunkPos, LocalPos};
+#[cfg(feature = "render")]
+use crate::pos::BlockFace;
+use crate::pos::{ChunkPos, LocalPos};
 use crate::world::BWorld;
 
 /// A chunk of blocks in the world, represented as a 16x16x16 grid of block
@@ -71,11 +75,9 @@ impl BChunk {
     /// Returns `true` if the block was changed, or `false` if the block was
     /// already of the given block type.
     ///
-    /// **Note:** This method *does not* update the culling information for the
-    /// block. If you need to update the culling information as well, use the
-    /// [`BChunkWriter`](crate::param::BChunkWriter) system param, which also
-    /// marks the chunk as dirty for remeshing. The first remesh calculates
-    /// culling automatically, so this method is safe before spawning a chunk.
+    /// When rendering, use [`BChunkWriter`](crate::param::BChunkWriter) to
+    /// update culling and mark live chunks for remeshing. The first remesh
+    /// calculates culling for chunks built with this method before spawning.
     /// Use the writer's placement methods to reserve a multi-cell actor's
     /// full footprint.
     pub fn set_block_unchecked(&mut self, pos: LocalPos, block: &Handle<Block>) -> bool {
@@ -94,7 +96,9 @@ impl BChunk {
         true
     }
 
-    pub(crate) fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
+    /// Visits all cells in storage order, with X changing fastest, then Y and
+    /// Z.
+    pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
         self.blocks.iter().enumerate().map(|(index, block)| {
             let index = index as i32;
             (
@@ -113,6 +117,7 @@ impl BChunk {
 /// Stores the model culling information for each block within the chunk. This
 /// is used to optimize mesh generation and rendering by determining which faces
 /// of a block are visible based on the adjacent blocks.
+#[cfg(feature = "render")]
 #[derive(Debug, Component, Reflect)]
 #[type_path = "bones_cubed::world::chunk"]
 pub struct BChunkCulling {
@@ -120,6 +125,7 @@ pub struct BChunkCulling {
     blocks: Vec<Culling>,
 }
 
+#[cfg(feature = "render")]
 impl BChunkCulling {
     /// Creates a new BChunkCulling with all blocks initialized to `UNKNOWN`
     /// culling value.
@@ -230,6 +236,7 @@ impl BChunkCulling {
     }
 }
 
+#[cfg(feature = "render")]
 impl Default for BChunkCulling {
     fn default() -> Self {
         Self::new()

@@ -5,26 +5,37 @@ use std::time::{Duration, Instant};
 use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState};
+#[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader};
+#[cfg(feature = "render")]
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
+#[cfg(feature = "render")]
 use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
+#[cfg(feature = "render")]
 use bones_cubed::block::BlockPlugin;
 use bones_cubed::block::asset::{Block, BlockAssetLoader};
 use bones_cubed::block::models::BlockModel;
+#[cfg(feature = "render")]
 use bones_cubed::tileset::TilesetPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, Tileset, UseTileset};
+#[cfg(feature = "render")]
 use bones_cubed::world::WorldPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::world::chunk::BChunk;
+#[cfg(feature = "render")]
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
+#[cfg(feature = "render")]
 use bones_cubed::world::remesh::RenderedChunk;
+#[cfg(feature = "render")]
 use bones_cubed::world::world::BWorld;
 
 #[test]
 fn block_loader_reads_custom_properties_and_solidity_override() {
     let root = Dir::default();
     root.insert_asset_text(
-        Path::new("barrier.block"),
+        Path::new("test/blocks/barrier.block"),
         r#"Block(
             name: "Invisible Barrier",
             model: Empty,
@@ -42,7 +53,10 @@ fn block_loader_reads_custom_properties_and_solidity_override() {
     .init_asset::<Block>()
     .init_asset_loader::<BlockAssetLoader>();
 
-    let handle: Handle<Block> = app.world().resource::<AssetServer>().load("barrier.block");
+    let handle: Handle<Block> = app
+        .world()
+        .resource::<AssetServer>()
+        .load("test/blocks/barrier.block");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         app.update();
@@ -63,6 +77,7 @@ fn block_loader_reads_custom_properties_and_solidity_override() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     let mut app = App::new();
@@ -84,9 +99,9 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
 
     let world = app.world_mut();
     let server = world.resource::<AssetServer>();
-    let air: Handle<Block> = server.load("blocks/air.block");
-    let dirt: Handle<Block> = server.load("blocks/dirt.block");
-    let vase: Handle<Block> = server.load("blocks/vase.block");
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let vase: Handle<Block> = server.load("terrain/blocks/vase.block");
     let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
     chunk.set_block_unchecked(LocalPos::new(4, 3, 5), &dirt);
     chunk.set_block_unchecked(LocalPos::new(4, 4, 5), &vase);
@@ -116,7 +131,10 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
             assert_eq!(sub_meshes.len(), 1);
             break (tileset.clone(), sub_mesh);
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "chunk mesh did not load");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "chunk mesh did not load"
+        );
         thread::sleep(Duration::from_millis(2));
     };
 

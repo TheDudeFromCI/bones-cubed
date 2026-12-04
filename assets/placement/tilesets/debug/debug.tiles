@@ -5,27 +5,27 @@ Tileset(
     tiles: [
         (
             name: "north",
-            texture: "textures/north.png"
+            texture: "<texture:placement:debug/north>"
         ),
         (
             name: "south",
-            texture: "textures/south.png"
+            texture: "<texture:placement:debug/south>"
         ),
         (
             name: "east",
-            texture: "textures/east.png"
+            texture: "<texture:placement:debug/east>"
         ),
         (
             name: "west",
-            texture: "textures/west.png"
+            texture: "<texture:placement:debug/west>"
         ),
         (
             name: "top",
-            texture: "textures/top.png"
+            texture: "<texture:placement:debug/top>"
         ),
         (
             name: "bottom",
-            texture: "textures/bottom.png"
+            texture: "<texture:placement:debug/bottom>"
         ),
     ]
 )

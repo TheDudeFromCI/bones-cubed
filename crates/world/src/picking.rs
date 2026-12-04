@@ -1,6 +1,8 @@
-use bevy::camera::{primitives::Aabb, visibility::DynamicSkinnedMeshBounds};
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::DynamicSkinnedMeshBounds;
 use bevy::math::Vec3A;
-use bevy::picking::{backend::ray::RayMap, mesh_picking::ray_cast::ray_aabb_intersection_3d};
+use bevy::picking::backend::ray::RayMap;
+use bevy::picking::mesh_picking::ray_cast::ray_aabb_intersection_3d;
 use bevy::prelude::*;
 
 use crate::chunk::BChunk;
@@ -222,8 +224,10 @@ pub(super) fn update_hover(
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
-    use bevy::picking::{backend::ray::RayId, pointer::PointerId};
-    use bones_cubed_block::{asset::Block, models::BlockModel};
+    use bevy::picking::backend::ray::RayId;
+    use bevy::picking::pointer::PointerId;
+    use bones_cubed_block::asset::Block;
+    use bones_cubed_block::models::BlockModel;
 
     use super::*;
     use crate::fixed_actor::{FixedActorTypes, sync_fixed_actors};
@@ -296,7 +300,8 @@ mod tests {
             )
         };
 
-        // The ray misses the narrow model but strikes the north face of its cell.
+        // The ray misses the narrow model but strikes the north face of its
+        // cell.
         let (cell, interaction) = aim(&mut app, Vec3::new(4.1, 3.8, 9.0));
         let hit = cell.unwrap();
         assert_eq!(

@@ -1,6 +1,6 @@
 Actor(
     name: "Door",
-    model: "door1.bbmodel",
+    model: "<model:placement:door1>",
     fixed: true,
     size: [1, 2, 1],
     properties: { "interaction": "door" },

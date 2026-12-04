@@ -2,10 +2,15 @@
 
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
-use bones_cubed_actor::{asset::Actor, scene::ActorInstance};
-use bones_cubed_block::{asset::Block, models::BlockModel};
+use bones_cubed_actor::ActorUuid;
+use bones_cubed_actor::asset::Actor;
+use bones_cubed_actor::scene::ActorInstance;
+use bones_cubed_block::asset::Block;
+use bones_cubed_block::models::BlockModel;
 
-use crate::{chunk::BChunk, param::BChunkWriter, pos::LocalPos};
+use crate::chunk::BChunk;
+use crate::param::BChunkWriter;
+use crate::pos::LocalPos;
 
 /// Identifies the anchor and size of an actor on the voxel grid. The entity
 /// is a child of the anchor chunk, at the bottom center of its footprint.
@@ -28,6 +33,11 @@ impl FixedActor {
     /// Gets the occupied dimensions along X, Y and Z.
     pub fn size(&self) -> UVec3 {
         self.size
+    }
+
+    /// The block replaced by an explicitly reserved footprint.
+    pub fn replacement_block(&self) -> Option<&Handle<Block>> {
+        self.footprint.as_ref().map(|footprint| &footprint.air)
     }
 }
 
@@ -60,6 +70,7 @@ pub(crate) fn spawn_fixed_actor(
     actor: &Handle<Actor>,
     size: UVec3,
     footprint: Option<Footprint>,
+    uuid: ActorUuid,
 ) -> Entity {
     let center = Vec3::new(size.x as f32 * 0.5, 0.0, size.z as f32 * 0.5);
     commands
@@ -71,6 +82,7 @@ pub(crate) fn spawn_fixed_actor(
                 footprint,
             },
             ActorInstance(actor.clone()),
+            uuid,
             Transform::from_translation(pos.as_vec3() + center),
         ))
         .id()
@@ -82,8 +94,9 @@ fn footprint_positions(anchor: IVec3, size: UVec3) -> Option<impl Iterator<Item 
     let max_x = end(anchor.x, size.x)?;
     let max_y = end(anchor.y, size.y)?;
     let max_z = end(anchor.z, size.z)?;
-    Some((anchor.z..=max_z).flat_map(move |z| {
-        (anchor.y..=max_y).flat_map(move |y| (anchor.x..=max_x).map(move |x| IVec3::new(x, y, z)))
+    Some((anchor.z ..= max_z).flat_map(move |z| {
+        (anchor.y ..= max_y)
+            .flat_map(move |y| (anchor.x ..= max_x).map(move |x| IVec3::new(x, y, z)))
     }))
 }
 
@@ -161,12 +174,12 @@ pub(super) fn sync_fixed_actors(
     mut commands: Commands,
 ) {
     for (chunk_entity, mut chunk) in &mut chunks {
-        let chunk = chunk.bypass_change_detection();
-        for actor in chunk.removed_fixed_actors.drain() {
+        let chunk_data = chunk.bypass_change_detection();
+        for actor in chunk_data.removed_fixed_actors.drain() {
             commands.entity(actor).try_despawn();
         }
 
-        if !chunk
+        if !chunk_data
             .unique_block_types()
             .any(|block| types.size(block) == Some(UVec3::ONE))
         {
@@ -174,16 +187,26 @@ pub(super) fn sync_fixed_actors(
         }
 
         let mut spawned = Vec::new();
-        for (pos, block) in chunk.blocks() {
+        for (pos, block) in chunk_data.blocks() {
             if let Some((actor, UVec3::ONE)) = types.actors.get(&block.id())
-                && !chunk.fixed_actors.contains_key(&pos)
+                && !chunk_data.fixed_actors.contains_key(&pos)
             {
-                let entity =
-                    spawn_fixed_actor(&mut commands, chunk_entity, pos, actor, UVec3::ONE, None);
+                let entity = spawn_fixed_actor(
+                    &mut commands,
+                    chunk_entity,
+                    pos,
+                    actor,
+                    UVec3::ONE,
+                    None,
+                    ActorUuid::default(),
+                );
                 spawned.push((pos, entity));
             }
         }
-        chunk.fixed_actors.extend(spawned);
+        if !spawned.is_empty() {
+            chunk_data.fixed_actors.extend(spawned);
+            chunk.set_changed();
+        }
     }
 }
 
@@ -228,11 +251,9 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::{
-        param::{BChunkReader, BChunkWriter},
-        pos::{BlockPos, ChunkPos},
-        world::{self, BWorld},
-    };
+    use crate::param::{BChunkReader, BChunkWriter};
+    use crate::pos::{BlockPos, ChunkPos};
+    use crate::world::{self, BWorld};
 
     #[derive(Component)]
     struct Open;

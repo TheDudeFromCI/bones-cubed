@@ -29,6 +29,8 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   [pack manifest](docs/assets.md#packs-pack) lists the assets a mod provides.
 - **Tilesets as texture arrays**: one material and one draw call per tileset
   per chunk, with support for [custom shaders](docs/custom-materials.md).
+- **Save/load**: save editable worlds, including actor state, to SQLite
+  with the `sqlite` feature.
 - **Block picking**: find the block and face under the cursor, ready for
   placing and breaking blocks.
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
@@ -176,7 +178,7 @@ fn main() {
 
 fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     let world = commands.spawn((BWorld::default(), Visibility::default())).id();
-    let dirt = asset_server.load("blocks/dirt.block");
+    let dirt = asset_server.load("terrain/blocks/dirt.block");
     commands.spawn((ChildOf(world), BChunk::new(ChunkPos::new(0, 0, 0), dirt), RenderedChunk::default()));
     // ...plus a camera and a light
 }
@@ -184,6 +186,10 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 
 Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
 `chunk_updates`, `block_placing`, `rainbow_shader`, `actors`, `fixed_actors`.
+
+Use `cargo run --features sqlite --example save_load` for the SQLite demo with auto-save on new files
+or `cargo run --no-default-features --features sqlite --example headless_server`
+to edit and save a world headlessly.
 
 ## Documentation
 

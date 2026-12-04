@@ -1,0 +1,20 @@
+Pack(
+    name: "terrain",
+    version: "1.0.0",
+    blocks: [
+        "<block:terrain:air>",
+        "<block:terrain:dirt>",
+        "<block:terrain:grass>",
+        "<block:terrain:vase>",
+    ],
+    tilesets: [
+        "<tileset:terrain:overworld/overworld>",
+    ],
+    assets: [
+        "<model:terrain:vase>",
+        "<texture:terrain:overworld/dirt>",
+        "<texture:terrain:overworld/grass>",
+        "<texture:terrain:overworld/grass_side>",
+        "<texture:terrain:overworld/vase>",
+    ],
+)

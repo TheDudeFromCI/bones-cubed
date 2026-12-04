@@ -1,5 +1,7 @@
 use bevy::prelude::*;
+#[cfg(feature = "render")]
 use bones_cubed_actor::ActorSystemSets;
+#[cfg(feature = "render")]
 use bones_cubed_tileset::TilesetSystemSet;
 
 pub mod chunk;
@@ -8,22 +10,45 @@ pub mod fixed_actor;
 pub mod gizmos;
 pub mod pack;
 pub mod param;
+#[cfg(feature = "render")]
 pub mod picking;
 pub mod pos;
+#[cfg(feature = "render")]
 pub mod remesh;
 pub mod world;
 
+#[cfg(feature = "render")]
 pub use bones_cubed_common::mesh;
 
 pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app_: &mut App) {
-        app_.add_plugins(MeshPickingPlugin)
-            .init_asset::<pack::Pack>()
+        app_.init_asset::<pack::Pack>()
             .init_asset_loader::<pack::PackAssetLoader>()
+            .init_resource::<pack::ContentRegistry>()
+            .add_systems(
+                PreUpdate,
+                pack::update_content_registry.after(bevy::asset::AssetTrackingSystems),
+            )
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()
+            .add_systems(
+                Update,
+                fixed_actor::sync_fixed_actors.in_set(WorldSystemSets::SyncFixedActors),
+            )
+            .add_observer(fixed_actor::discard_fixed_actors)
+            .add_observer(fixed_actor::clear_fixed_actor_footprint)
+            .add_observer(world::chunk_spawned)
+            .add_observer(world::chunk_despawned)
+            .add_observer(chunk::update_chunk_transform);
+
+        #[cfg(not(feature = "render"))]
+        app_.init_asset::<pack::HeadlessPackAsset>()
+            .init_asset_loader::<pack::HeadlessPackAssetLoader>();
+
+        #[cfg(feature = "render")]
+        app_.add_plugins(MeshPickingPlugin)
             .register_type::<chunk::BChunkCulling>()
             .register_type::<remesh::RenderedChunk>()
             .register_type::<remesh::NeedsRemesh>()
@@ -32,7 +57,6 @@ impl Plugin for WorldPlugin {
             .add_systems(
                 Update,
                 (
-                    fixed_actor::sync_fixed_actors.in_set(WorldSystemSets::SyncFixedActors),
                     remesh::find_dirty_chunks.in_set(WorldSystemSets::FindDirtyChunks),
                     remesh::remesh_chunks.in_set(WorldSystemSets::RemeshChunks),
                     picking::update_hover.in_set(WorldSystemSets::UpdateHover),
@@ -48,12 +72,7 @@ impl Plugin for WorldPlugin {
                     WorldSystemSets::RemeshChunks.before(TilesetSystemSet::UpdateMaterialReference),
                     WorldSystemSets::RemeshChunks.before(WorldSystemSets::UpdateHover),
                 ),
-            )
-            .add_observer(fixed_actor::discard_fixed_actors)
-            .add_observer(fixed_actor::clear_fixed_actor_footprint)
-            .add_observer(world::chunk_spawned)
-            .add_observer(world::chunk_despawned)
-            .add_observer(chunk::update_chunk_transform);
+            );
     }
 }
 
@@ -62,7 +81,10 @@ impl Plugin for WorldPlugin {
 pub enum WorldSystemSets {
     /// Synchronizes actor entities with their backing blocks.
     SyncFixedActors,
+    #[cfg(feature = "render")]
     FindDirtyChunks,
+    #[cfg(feature = "render")]
     RemeshChunks,
+    #[cfg(feature = "render")]
     UpdateHover,
 }

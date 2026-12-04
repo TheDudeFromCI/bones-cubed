@@ -10,14 +10,36 @@ Bones³ provides these asset loaders for Bevy's `AssetServer`.
 | `.actor`   | `Actor`           | RON                        | `bones-cubed-actor`     |
 | `.bbmodel` | `BlockbenchModel` | Blockbench project JSON    | `bones-cubed-blockbench`|
 
-Paths inside these files are resolved **relative to the file that contains
-them**, not to the `assets/` root.
+## Pack layout and content IDs
+
+Put each pack under `assets/<pack>/`. Its manifest lives directly in that
+folder. Use the following folders and fixed extensions for the pack content.
+
+| ID kind | Folder | Extension |
+| ------- | ------ | --------- |
+| `block` | `blocks/` | `.block` |
+| `actor` | `actors/` | `.actor` |
+| `model` | `models/` | `.bbmodel` |
+| `tileset` | `tilesets/` | `.tiles` |
+| `texture` | `textures/` | `.png` |
+| `shader` | `shaders/` | `.wesl` |
+
+References inside `.pack`, `.block`, `.actor` and `.tiles` files use
+`<kind:pack:path>` strings. The path is relative to the kind's folder,
+without the extension and with `/` between segments. For example,
+`<block:terrain:dirt>` resolves to `terrain/blocks/dirt.block`.
+`ContentId` and `ContentKind` are in `bones_cubed::common`. For direct
+`AssetServer` calls, pass the resolved asset path.
 
 The RON loaders accept optional values without a `Some(...)` wrapper. The
 block and tileset loaders also enable `unwrap_newtypes` and
 `unwrap_variant_newtypes`.
 
 ---
+
+Headless packs load block and actor definitions and expose the same listed
+content IDs. Tilesets retain their tile names, Blockbench assets retain their
+project names, and PNG and WESL files are represented by lightweight handles.
 
 ## Tilesets (`.tiles`)
 
@@ -32,8 +54,8 @@ Tileset(
     alpha_mode: Opaque,      // optional
     material: "default",     // optional
     tiles: [
-        (name: "grass", texture: "textures/grass.png"),
-        (name: "dirt",  texture: "textures/dirt.png"),
+        (name: "grass", texture: "<texture:terrain:overworld/grass>"),
+        (name: "dirt",  texture: "<texture:terrain:overworld/dirt>"),
     ]
 )
 ```
@@ -44,7 +66,7 @@ Tileset(
 | `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
 | `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. |
 | `material`   | no       | Name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
-| `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` path. Every texture must be square and `size` × `size`. |
+| `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` content ID. Every texture must be square and `size` × `size`. |
 
 Tile indices follow the order of the `tiles` list and do not change after
 loading. `Tileset::tile_index(name)` is a linear search, so cache the result if
@@ -71,7 +93,7 @@ Block(
     name: "Grass",
     properties: { "surface": "grass" },
     model: Cube(
-        tileset: "../tilesets/overworld/overworld.tiles",
+        tileset: "<tileset:terrain:overworld/overworld>",
         top:    (tile: "grass"),
         bottom: (tile: "dirt"),
         north:  (tile: "grass_side", rotation: "90"),
@@ -123,8 +145,8 @@ Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 Block(
     name: "Glazed Vase",
     model: Custom(
-        model: "../models/vase.bbmodel",
-        tileset: "../tilesets/overworld/overworld.tiles",
+        model: "<model:terrain:vase>",
+        tileset: "<tileset:terrain:overworld/overworld>",
         tiles: ["vase"],
     ),
 )
@@ -132,8 +154,8 @@ Block(
 
 | Field | Description |
 | ----- | ----------- |
-| `model` | Path to a Blockbench project, relative to the `.block` file. |
-| `tileset` | Path to the tileset, relative to the `.block` file. |
+| `model` | Model content ID. |
+| `tileset` | Tileset content ID. |
 | `tiles` | Tile names in Blockbench texture-slot order. Entry 0 supplies the image for slot 0. Every rendered face must reference a mapped slot. |
 
 Exported cubes and meshes with triangle or quad faces are baked in their rest
@@ -143,7 +165,7 @@ Face UVs use the model's texture dimensions and are clamped to the tile.
 The tileset provides the rendered images, so embedded images and external
 texture paths in the Blockbench file are only needed for the editor.
 
-Open `assets/models/vase.bbmodel` in Blockbench, or run
+Open `assets/terrain/models/vase.bbmodel` in Blockbench, or run
 `cargo run --example chunk` to see it in terrain. The sample uses the
 `vase` tile in the same Overworld tileset as grass and dirt.
 
@@ -151,50 +173,62 @@ Open `assets/models/vase.bbmodel` in Blockbench, or run
 
 ## Packs (`.pack`)
 
-A `.pack` is a manifest for assets supplied together, such as a mod. Keep it
-alongside the content and list paths relative to the manifest. Loading a pack
-through Bevy's `AssetServer` also loads the assets it references.
+A `.pack` manifest lists content supplied by its pack. Loading it through
+Bevy's `AssetServer` also loads the assets it references.
 
 ```ron
 Pack(
-    name: "Placement Example",
+    name: "placement",
     version: "1.0.0",
     description: "Sample blocks, tilesets, and Blockbench actors",
-    blocks: ["blocks/debug.block"],
-    actors: ["actors/door.actor", "actors/sign.actor", "actors/proto.actor"],
-    tilesets: ["tilesets/debug/debug.tiles"],
-    assets: ["actors/proto-tattoo.png"],
+    blocks: ["<block:placement:debug>"],
+    actors: ["<actor:placement:door>", "<actor:placement:proto>"],
+    tilesets: ["<tileset:placement:debug/debug>"],
+    assets: ["<texture:placement:proto-tattoo>"],
 )
 ```
 
-All fields are optional. Omitted lists are empty.
+The name is required and must match the pack folder name. It cannot contain
+`:`, `<` or `>`. Every listed ID must name this pack. Omitted lists are empty.
 
 | Field | Description |
 | ----- | ----------- |
-| `name` | Display name for the pack. |
-| `version` | Version string supplied by the author. |
-| `description` | Summary of the pack's contents. |
-| `blocks` | Paths to `.block` assets. |
-| `actors` | Paths to `.actor` assets. |
-| `tilesets` | Paths to `.tiles` assets supplied by the pack. Blocks still load the tilesets they reference directly. |
-| `assets` | Paths to additional assets, such as textures or `.bbmodel` files. Bevy selects a registered loader and exposes each entry through `LoadedUntypedAsset`. |
+| `name` | Pack name used in content IDs. |
+| `version` | Required SemVer string, for example `"1.0.0"`. `Pack::version()` returns the parsed version. |
+| `dependencies` | Optional map from pack names to required SemVer versions, for example `{ "terrain": "1.2.0" }`. |
+| `description` | Optional summary of the pack's contents. |
+| `blocks` | Block content IDs. |
+| `actors` | Actor content IDs. |
+| `tilesets` | Tileset content IDs. Blocks also load the tilesets they reference directly. |
+| `assets` | Additional content IDs, such as models, textures and shaders. Bevy exposes each entry through `LoadedUntypedAsset`. |
 
-The `fixed_actors` example loads `assets/placement.pack` at startup. Its
+Read `bones_cubed::world::pack::ContentRegistry` to look up handles by
+content ID or IDs by Bevy asset ID. Only assets listed by a loaded manifest
+appear in the registry. Load each dependency manifest through `AssetServer`.
+A dependency is compatible when the available major matches and the available
+minor is at least the required minor. For major version zero, the minors must
+match. The patch has no effect on compatibility. A pack waits to register
+while a required manifest or its assets are loading. A missing or incompatible
+dependency, or a dependency cycle, keeps the affected packs out of the
+registry and logs an error when the problem first appears or changes.
+
+The `fixed_actors` example loads `assets/placement/placement.pack` at startup. Its
 palette lists blocks first, then actors, following the order in each list.
 Set `fixed` in an actor's definition to choose how the example places it.
 To migrate an old `.blocklist`, change its extension to `.pack` and write
-its `blocks` and `actors` fields inside `Pack(...)`.
+its `blocks` and `actors` fields as lists of content IDs inside `Pack(...)`.
+Add the pack name and a SemVer version.
 
 ---
 
 ## Actors (`.actor`)
 
-An `.actor` file is a RON definition with a relative Blockbench model path.
+An `.actor` file is a RON definition with a Blockbench model content ID.
 
 ```ron
 Actor(
     name: "Proto",
-    model: "proto.bbmodel",
+    model: "<model:placement:proto>",
     fixed: false,
     default_animation: "idle",
 )
@@ -203,11 +237,12 @@ Actor(
 | Field               | Description |
 | ------------------- | ----------- |
 | `name`              | Display name. Defaults to `<Unnamed Actor Asset>`. |
-| `model`             | Path to a `.bbmodel`, relative to the `.actor` file. Required. |
+| `model`             | Model content ID. Required. |
 | `fixed`             | `true` anchors the actor to the voxel grid when placed from a pack. `false` (the default) places an independent entity. |
 | `size`              | Three positive integers `[x, y, z]` in world voxels. Defaults to `[1, 1, 1]`. A fixed actor reserves this volume. |
 | `default_animation` | Clip that loops when the actor spawns. Optional. |
-| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, and `default_animation`. |
+| `variety` | Optional name of a [game-defined actor variety](actors.md#actor-varieties), for example `"npc"`. |
+| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, `variety`, and `default_animation`. |
 
 Read custom keys with `Actor::get_property(key)` or `Actor::properties()`.
 For example, Door uses `properties: { "interaction": "door" }` in the

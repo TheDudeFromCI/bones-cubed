@@ -66,11 +66,11 @@ impl Material for RainbowMaterial {
     // Our custom shader asset:
 
     fn vertex_shader() -> ShaderRef {
-        "shaders/rainbow.wesl".into()
+        "rainbow/shaders/rainbow.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "shaders/rainbow.wesl".into()
+        "rainbow/shaders/rainbow.wesl".into()
     }
 
     // Because tilesets use additional vertex attributes, the prepass shaders
@@ -154,7 +154,7 @@ fn setup(asset_server: Res<AssetServer>, mut meshes: ResMut<Assets<Mesh>>, mut c
     commands.spawn((
         Transform::default(),
         Mesh3d(meshes.add(terrain)),
-        UseTileset(asset_server.load("tilesets/rainbow/rainbow.tiles")),
+        UseTileset(asset_server.load("rainbow/tilesets/rainbow/rainbow.tiles")),
     ));
 }
 

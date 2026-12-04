@@ -7,13 +7,13 @@ animation state.
 
 ## Defining an actor
 
-Create a `.actor` file next to the `.bbmodel` (see
+Create a `.actor` file in the pack’s `actors/` folder (see
 [Asset Formats](assets.md#actors-actor)):
 
 ```ron
 Actor(
     name: "Proto",
-    model: "proto.bbmodel",
+    model: "<model:placement:proto>",
     fixed: false,
     default_animation: "idle",
 )
@@ -31,11 +31,16 @@ actors expose their size for gameplay systems to use.
 
 ## Spawning
 
+`ActorInstance` is available with or without `render`. Model assembly,
+appearance overrides, animation and the actor system sets require `render`.
+Actor properties, UUIDs, fixed footprints and [gameplay state](#persisting-gameplay-components)
+are available on headless servers.
+
 ```rust
 use bones_cubed::actor::scene::ActorInstance;
 
 commands.spawn((
-    ActorInstance(asset_server.load("actors/proto.actor")),
+    ActorInstance(asset_server.load("placement/actors/proto.actor")),
     Transform::from_xyz(0.0, 0.0, 0.0),
 ));
 ```
@@ -98,11 +103,11 @@ use bones_cubed::actor::scene::{
 ActorAppearance {
     overlays: vec![ActorTextureOverlay {
         texture_slot: 0,
-        image: asset_server.load("actors/proto-tattoo.png"),
+        image: asset_server.load("placement/textures/proto-tattoo.png"),
     }],
     bone_edits: vec![ActorBoneEdit {
         target: "head".into(),
-        model: asset_server.load("actors/proto-parts.bbmodel"),
+        model: asset_server.load("placement/models/proto-parts.bbmodel"),
         source_group: "hat".into(),
         mode: BoneEditMode::Extend,
         offset: Transform::IDENTITY,
@@ -138,6 +143,11 @@ crossfade between `idle` and `walk`.
 
 ## System sets
 
+Variety components are installed in `PreUpdate` after Bevy's
+`AssetTrackingSystems` and in `PostUpdate` for actors spawned during
+`Update`. SQLite restores apply variety components as part of restoring
+the actor.
+
 `ActorSystemSets` runs in `Update` in this order: `BuildActorModel` →
 `PrepareAnimPlayers` → `PlayAnimation`. `PrepareAnimPlayers` has no systems of
 its own. Use it to order your systems after the rig is built and before
@@ -155,3 +165,77 @@ rest-pose faces directly from project bytes. It returns positions in Bevy
 units, normals, normalized UVs, and the source texture slot for each face.
 See [Custom shapes](assets.md#custom-shapes) for how block assets use these
 faces with tileset textures.
+
+## Actor varieties
+
+Register varieties during game setup with
+`bones_cubed::actor::RegisterActorVarietyExt`. An actor definition selects
+one with its optional `variety` field. The field is a plain name such as
+`"npc"`. The game defines the corresponding Rust components.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
+
+#[derive(Clone, Component)]
+struct Wander {
+    radius: f32,
+}
+
+fn register(app: &mut App) {
+    app.register_actor_variety(ActorVariety::new("living"))
+        .register_actor_variety(
+            ActorVariety::new("npc")
+                .extends("living")
+                .with(Wander { radius: 8.0 }),
+        );
+}
+```
+
+The variety determines which components fixed and free actors spawn with.
+`with` clones a component per actor, and `with_factory` calls a factory per
+actor. Ancestors are installed first, so a child can replace a component
+provided by a parent.
+A definition with no variety spawns without variety components. An unknown
+variety, unknown parent, or inheritance cycle also spawns without variety
+components and logs an error once per actor definition.
+
+## Persisting gameplay components
+
+Every `ActorInstance` has an `ActorUuid` component. Spawn an actor with an
+explicit UUID to reuse an existing identity. Otherwise Bones³ generates one.
+
+The [SQLite world format](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)
+persists registered gameplay components on actors. Derive `ActorState`
+and give the component a stable name. Import the registration trait and
+call `app.register_actor_state::<Health>()` during setup.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::actor::{ActorState, RegisterActorStateExt};
+use serde::{Deserialize, Serialize};
+
+#[derive(Component, Default, Serialize, Deserialize, ActorState)]
+#[actor_state(name = "health")]
+struct Health {
+    current: u32,
+}
+
+fn register(app: &mut App) {
+    app.register_actor_state::<Health>();
+}
+```
+
+The name is required. Registering different types with the same name
+panics and identifies both types. Every registered state component present
+on the actor contributes one JSON field, including components added during
+play. On load, the variety provides the initial components, then every
+saved field with a registered name is restored as a component. Variety
+components without a saved value keep their defaults. Removing a registered
+component drops its field on the next save. Fields with unregistered names
+survive load and save.
+
+In a SQLite world, an actor's first actor save inserts its row. Later actor
+saves write changes to its transform or registered state. Despawning an actor
+deletes its row. Chunk unloading keeps the rows for unloaded actors.
+An actor restored from the file starts clean.
