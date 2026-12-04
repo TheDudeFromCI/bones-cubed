@@ -44,6 +44,7 @@ bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-tileset.workspace = true
 bones-cubed-world.workspace = true
+semver = { version = "1", optional = true }
 rusqlite = { version = "0.32", features = ["bundled", "backup"], optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
@@ -67,7 +68,7 @@ render = [
     "bones-cubed-tileset/render",
     "bones-cubed-world/render",
 ]
-sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-channel", "dep:uuid"]
+sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-channel", "dep:uuid", "dep:semver"]
 
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.

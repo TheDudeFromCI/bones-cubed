@@ -25,6 +25,8 @@ use bones_cubed::actor::{
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
     AutoSave,
+    PackLoadMode,
+    PackLoadOptions,
     SqliteWorld,
     SqliteWorldPlugin,
     Unsaved,
@@ -74,10 +76,23 @@ fn insert_asset_directory(root: &Dir, path: &Path) {
 }
 
 fn application(load_packs: bool) -> App {
+    application_with_packs(load_packs, "1.0.0", false)
+}
+
+fn application_with_packs(load_packs: bool, terrain_version: &str, omit_content: bool) -> App {
     let root = Dir::default();
     for pack in ["assets/terrain", "assets/placement"] {
         insert_asset_directory(&root, Path::new(pack));
     }
+    let mut terrain = include_str!("../assets/terrain/terrain.pack")
+        .replace("version: \"1.0.0\"", &format!("version: {terrain_version:?}"));
+    if omit_content {
+        terrain = terrain.replace("        \"<block:terrain:dirt>\",\n", "");
+        let placement = include_str!("../assets/placement/placement.pack")
+            .replace("        \"<actor:placement:proto>\",\n", "");
+        root.insert_asset_text(Path::new("placement/placement.pack"), &placement);
+    }
+    root.insert_asset_text(Path::new("terrain/terrain.pack"), &terrain);
     root.insert_asset_text(
         Path::new("placement/actors/proto.actor"),
         r#"Actor(model: "<model:placement:proto>", variety: "living")"#,
@@ -160,11 +175,21 @@ fn event(app: &mut App) -> WorldFileEvent {
 }
 
 fn open(app: &mut App, path: &Path, parent: Entity, air: Handle<Block>) {
-    app.insert_resource(SqliteWorld::open(path, parent, air).unwrap());
+    open_with_options(app, path, parent, air, PackLoadOptions::default()).unwrap();
+}
+
+fn open_with_options(
+    app: &mut App,
+    path: &Path,
+    parent: Entity,
+    air: Handle<Block>,
+    options: PackLoadOptions,
+) -> Result<(), WorldFileError> {
+    app.insert_resource(SqliteWorld::open_with_options(path, parent, air, options).unwrap());
     let WorldFileEvent::Opened(result) = event(app) else {
         panic!("expected open completion");
     };
-    result.unwrap();
+    result
 }
 
 fn save_result(app: &mut App, request: RequestId) -> Result<(), WorldFileError> {
@@ -308,11 +333,12 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
 
     let mut missing = application(false);
     let parent = missing.world_mut().spawn(BWorld::default()).id();
-    open(&mut missing, &copied, parent, Handle::default());
-    assert!(matches!(
-        load(&mut missing, lower),
-        Err(WorldFileError::MissingPack(_))
-    ));
+    let error = open_with_options(
+        &mut missing, &copied, parent, Handle::default(), PackLoadOptions::default(),
+    ).unwrap_err();
+    assert!(matches!(error, WorldFileError::Manifest(message)
+        if message.contains("missing pack \"terrain\"") && message.contains("missing pack \"placement\"")));
+
     drop(missing);
 
     let mut app = application(true);
@@ -522,6 +548,187 @@ fn auto_save_debounces_bounds_batches_and_flushes_on_unload() {
     assert_eq!(ecs.get::<BChunk>(reloaded).unwrap().get_block(cell), &dirt);
     let mut actors = ecs.query_filtered::<&Health, With<ActorInstance>>();
     assert_eq!(actors.single(ecs).unwrap().0, 55);
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn open_manifest(
+    path: &Path,
+    terrain_version: &str,
+    omit_content: bool,
+    options: PackLoadOptions,
+) -> Result<App, WorldFileError> {
+    let mut app = application_with_packs(true, terrain_version, omit_content);
+    let ecs = app.world_mut();
+    let air = ecs.resource::<AssetServer>().load("terrain/blocks/air.block");
+    let parent = ecs.spawn(BWorld::default()).id();
+    open_with_options(&mut app, path, parent, air, options)?;
+    Ok(app)
+}
+
+#[test]
+fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
+    use bevy::log::{tracing, tracing_subscriber};
+
+    #[derive(Clone, Default)]
+    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let capture = LogCapture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _logs = tracing::subscriber::set_default(subscriber);
+
+    let dir = std::env::temp_dir().join(format!("bones-cubed-manifest-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air = server.load("terrain/blocks/air.block");
+    let dirt = server.load("terrain/blocks/dirt.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    let pos = ChunkPos::default();
+    let cell = LocalPos::new(2, 3, 4);
+    let mut chunk = BChunk::new(pos, air.clone());
+    chunk.set_block_unchecked(cell, &dirt);
+    ecs.spawn((ChildOf(world), chunk));
+    ecs.spawn((ChildOf(world), ActorInstance(proto)));
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+    drop(app);
+
+    let legacy_path = dir.join("legacy.sqlite");
+    copy_world(&path, &legacy_path).unwrap();
+    let legacy = rusqlite::Connection::open(&legacy_path).unwrap();
+    legacy.execute_batch(
+        "DROP TABLE content_manifest;
+         DROP TABLE pack_manifest;
+         ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
+         UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
+         PRAGMA user_version = 1;",
+    ).unwrap();
+    let mut migrated = open_manifest(&legacy_path, "1.0.0", false, PackLoadOptions::default()).unwrap();
+    load(&mut migrated, pos).unwrap();
+    let migrated_version: i64 = legacy.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(migrated_version, 2);
+    let previous_version: Option<String> = legacy.query_row(
+        "SELECT version FROM pack_manifest WHERE name = 'terrain'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(previous_version, None);
+    let save = migrated.world_mut().resource_mut::<SqliteWorld>().save_chunks([pos]);
+    save_result(&mut migrated, save).unwrap();
+    let new_version: String = legacy.query_row(
+        "SELECT version FROM pack_manifest WHERE name = 'terrain'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(new_version, "1.0.0");
+    drop(legacy);
+    drop(migrated);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let terrain_version = || db.query_row(
+        "SELECT version FROM pack_manifest WHERE name = 'terrain'", [], |row| row.get::<_, String>(0),
+    ).unwrap();
+    let has_content = |id: &str| db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM content_manifest WHERE content_id = ?1)", [id],
+        |row| row.get::<_, bool>(0),
+    ).unwrap();
+    assert_eq!(terrain_version(), "1.0.0");
+    assert!(has_content("<block:terrain:grass>"));
+    assert!(has_content("<actor:placement:sign>"));
+
+    let mut early = application(false);
+    let ecs = early.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let terrain = server.load::<Pack>("terrain/terrain.pack");
+    let placement = server.load::<Pack>("placement/placement.pack");
+    let air = server.load("terrain/blocks/air.block");
+    let parent = ecs.spawn(BWorld::default()).id();
+    open_with_options(
+        &mut early, &path, parent, air,
+        PackLoadOptions::default().with_pack(terrain).with_pack(placement),
+    ).unwrap();
+    drop(early);
+
+    let force = || PackLoadOptions::default().with_default_mode(PackLoadMode::Force);
+    for (available, recorded) in [("2.0.0", "1.0.0"), ("1.0.0", "1.1.0")] {
+        db.execute("UPDATE pack_manifest SET version = ?1 WHERE name = 'terrain'", [recorded]).unwrap();
+        let result = open_manifest(&path, available, false, PackLoadOptions::default());
+        assert!(matches!(result, Err(WorldFileError::Manifest(ref message))
+            if message.contains("incompatible version") && message.contains(available)
+                && message.contains(recorded)));
+        assert!(open_manifest(&path, available, false, force()).is_ok());
+    }
+    db.execute("UPDATE pack_manifest SET version = '1.0.0' WHERE name = 'terrain'", []).unwrap();
+    for available in ["1.0.1", "1.1.0"] {
+        assert!(open_manifest(&path, available, false, PackLoadOptions::default()).is_ok());
+    }
+
+    db.execute("INSERT INTO pack_manifest VALUES ('absent', '1.0.0')", []).unwrap();
+    let result = open_manifest(&path, "2.0.0", true, PackLoadOptions::default());
+    assert!(matches!(result, Err(WorldFileError::Manifest(ref message))
+        if message.contains("missing pack \"absent\"")
+            && message.contains("incompatible version 2.0.0")
+            && message.contains("missing block <block:terrain:dirt>")
+            && message.contains("missing actor <actor:placement:proto>")));
+    assert!(open_manifest(&path, "2.0.0", true, force()).is_ok());
+
+    let mixed = || PackLoadOptions::default()
+        .with_mode("terrain", PackLoadMode::Force)
+        .with_mode("absent", PackLoadMode::Force);
+    let result = open_manifest(&path, "2.0.0", true, mixed());
+    assert!(matches!(result, Err(WorldFileError::Manifest(ref message))
+        if message.contains("missing actor <actor:placement:proto>")
+            && !message.contains("terrain") && !message.contains("absent")));
+    let options = mixed().with_mode("placement", PackLoadMode::Force);
+    let mut app = open_manifest(&path, "1.1.0", true, options).unwrap();
+    let chunk = load(&mut app, pos).unwrap();
+    let block = app.world().get::<BChunk>(chunk).unwrap().get_block(cell);
+    assert_eq!(block.path().unwrap().path(), Path::new("terrain/blocks/air.block"));
+    let count: u32 = db.query_row("SELECT count(*) FROM actors", [], |row| row.get(0)).unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(app.world_mut().query::<&ActorInstance>().iter(app.world()).count(), 0);
+
+    let ecs = app.world_mut();
+    let grass = ecs.resource::<AssetServer>().load("terrain/blocks/grass.block");
+    ecs.run_system_once(move |mut chunks: BChunkWriter| {
+        chunks.chunk_mut(chunk).unwrap().set_block(cell, &grass);
+    }).unwrap();
+    saved(&mut app);
+    assert_eq!(terrain_version(), "1.1.0");
+    assert!(has_content("<block:terrain:dirt>"));
+    assert!(has_content("<actor:placement:proto>"));
+
+    assert!(open_manifest(&path, "1.0.0", false, force()).is_ok());
+    let logs = capture.0.lock().unwrap();
+    let logs = std::str::from_utf8(&logs).unwrap();
+    for message in [
+        "missing pack \"absent\"",
+        "incompatible version 2.0.0",
+        "incompatible version 1.0.0, required 1.1.0",
+        "missing block <block:terrain:dirt>",
+        "missing actor <actor:placement:proto>",
+        "Replaced missing block <block:terrain:dirt> with air",
+        "Deleted missing actor <actor:placement:proto>",
+    ] {
+        assert!(logs.contains(message), "missing log {message:?} in {logs}");
+    }
     drop(db);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

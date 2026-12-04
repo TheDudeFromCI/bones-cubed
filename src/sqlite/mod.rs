@@ -6,16 +6,18 @@ mod storage;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
-use self::storage::{ActorRow, LoadBatch, SaveBatch, Storage};
+use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Storage};
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
+use crate::world::pack::Pack;
 use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
@@ -34,8 +36,12 @@ pub enum WorldFileError {
     Version(i64),
     #[error("invalid world data: {0}")]
     Invalid(&'static str),
-    #[error("world needs pack {0:?}, which is not loaded")]
-    MissingPack(String),
+    #[error("invalid pack version in world manifest: {0}")]
+    PackVersion(#[from] semver::Error),
+    #[error("world pack requirements failed:\n{0}")]
+    Manifest(String),
+    #[error("the SQLite world did not open successfully")]
+    NotOpen,
     #[error("no loaded pack provides {0}")]
     MissingContent(ContentId),
     #[error("asset {0:?} has no content ID from a loaded pack")]
@@ -96,12 +102,59 @@ pub enum WorldFileEvent {
     FixedActorFailed(RequestId, WorldFileError),
 }
 
+/// How to handle missing or incompatible content in a saved pack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PackLoadMode {
+    #[default]
+    Safe,
+    Force,
+}
+
+/// Overrides the default pack mode and names pack handles to wait for.
+#[derive(Default)]
+pub struct PackLoadOptions {
+    default_mode: PackLoadMode,
+    modes: HashMap<String, PackLoadMode>,
+    wait_for: Vec<Handle<Pack>>,
+}
+
+impl PackLoadOptions {
+    pub fn with_default_mode(mut self, mode: PackLoadMode) -> Self {
+        self.default_mode = mode;
+        self
+    }
+
+    pub fn with_mode(mut self, name: impl Into<String>, mode: PackLoadMode) -> Self {
+        self.modes.insert(name.into(), mode);
+        self
+    }
+
+    /// Also wait for a pack requested from a nonstandard path or asset source.
+    pub fn with_pack(mut self, pack: Handle<Pack>) -> Self {
+        self.wait_for.push(pack);
+        self
+    }
+
+    fn mode(&self, name: &str) -> PackLoadMode {
+        self.modes.get(name).copied().unwrap_or(self.default_mode)
+    }
+}
+
+enum OpenState {
+    Opening,
+    Validating(Manifest),
+    Ready(Arc<HashSet<ContentId>>),
+    Failed,
+}
+
 /// Connects one world entity to a SQLite file. Keep required pack handles alive
 /// and poll results from this resource.
 #[derive(Resource)]
 pub struct SqliteWorld {
     world: Entity,
     air: Handle<Block>,
+    open_state: OpenState,
+    pack_options: PackLoadOptions,
     jobs: Sender<Job>,
     replies: Receiver<Reply>,
     next_id: u64,
@@ -133,11 +186,11 @@ enum SaveSelection {
 
 enum Job {
     Save(RequestId, SaveBatch),
-    Load(RequestId, ChunkPos),
+    Load(RequestId, ChunkPos, Arc<HashSet<ContentId>>),
 }
 
 enum Reply {
-    Opened(Result<()>),
+    Opened(Result<Manifest>),
     Saved(RequestId, Result<()>),
     Loaded(RequestId, Result<LoadBatch>),
 }
@@ -146,6 +199,16 @@ impl SqliteWorld {
     /// Opens or creates a world on a worker thread. The air block is used
     /// when saving one-cell markers placed directly into a chunk.
     pub fn open(path: impl Into<PathBuf>, world: Entity, air: Handle<Block>) -> Result<Self> {
+        Self::open_with_options(path, world, air, PackLoadOptions::default())
+    }
+
+    /// Opens a world with explicit pack load options.
+    pub fn open_with_options(
+        path: impl Into<PathBuf>,
+        world: Entity,
+        air: Handle<Block>,
+        pack_options: PackLoadOptions,
+    ) -> Result<Self> {
         let (jobs, input) = unbounded();
         let (output, replies) = unbounded();
         let path = path.into();
@@ -159,13 +222,22 @@ impl SqliteWorld {
                         return;
                     }
                 };
-                if output.send(Reply::Opened(Ok(()))).is_err() {
+                let manifest = match storage.manifest() {
+                    Ok(manifest) => manifest,
+                    Err(error) => {
+                        let _ = output.send(Reply::Opened(Err(error)));
+                        return;
+                    }
+                };
+                if output.send(Reply::Opened(Ok(manifest))).is_err() {
                     return;
                 }
                 while let Ok(job) = input.recv() {
                     let reply = match job {
                         Job::Save(id, batch) => Reply::Saved(id, storage.save(batch)),
-                        Job::Load(id, pos) => Reply::Loaded(id, storage.load(pos)),
+                        Job::Load(id, pos, force_missing) => {
+                            Reply::Loaded(id, storage.load(pos, &force_missing))
+                        }
                     };
                     if output.send(reply).is_err() {
                         break;
@@ -175,6 +247,8 @@ impl SqliteWorld {
         Ok(Self {
             world,
             air,
+            open_state: OpenState::Opening,
+            pack_options,
             jobs,
             replies,
             next_id: 0,

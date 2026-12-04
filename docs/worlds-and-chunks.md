@@ -257,8 +257,7 @@ a warning.
 Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
 open, save, load and unload results and any fixed actor placement errors. Opening the
 database and committing transactions run on a worker thread. The ECS plugin
-takes save snapshots and applies loaded chunks in `Last`. Loading reports an
-error if a required pack is missing or a block ID has no registered handle.
+takes save snapshots and applies loaded chunks in `Last`.
 
 SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
@@ -277,3 +276,27 @@ from the first change. Both are measured with Bevy's `Time`. Set
 `max_batch_size` to a nonzero number of chunks and actors per scheduled
 transaction. An explicit unload flushes its modified entities together.
 See `examples/save_load.rs` for a configuration.
+
+
+### Pack compatibility and forced loading
+
+The SQLite manifest records the version of each pack used in a save and all
+block and actor IDs declared by that pack. Later saves add entries and keep
+the highest version recorded for each pack. A version 1 file is migrated
+automatically. Its pack versions are unknown until a save supplies them.
+
+The default `PackLoadMode::Safe` requires a compatible registered version
+and every recorded block and actor ID. Compatibility follows the
+[pack dependency rule](assets.md#packs-pack). An open failure reports all
+Safe pack problems together in `WorldFileEvent::Opened`.
+
+Use `SqliteWorld::open_with_options` and `PackLoadOptions` to allow a known
+incompatibility. Use `with_mode("terrain", PackLoadMode::Force)` for a named
+pack, or `with_default_mode(PackLoadMode::Force)` to change the default.
+`with_pack(handle)` lets opening wait for a pack requested under a custom
+filename or asset source. Keep the pack handles alive for the open world.
+
+Force mode logs a warning for an incompatible or missing pack and for each
+missing block or actor ID. As chunks load, missing blocks use the air
+handle passed when opening the world. Loading deletes missing actor rows
+from the file and logs each deletion.

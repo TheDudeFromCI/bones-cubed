@@ -273,6 +273,11 @@ impl ContentRegistry {
     pub fn pack_version(&self, name: &str) -> Option<&Version> {
         self.packs.get(name)
     }
+
+    /// The content IDs declared by a registered pack.
+    pub fn pack_content<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a ContentId> {
+        self.by_id.keys().filter(move |id| id.pack() == name)
+    }
 }
 
 pub(super) fn update_content_registry(
