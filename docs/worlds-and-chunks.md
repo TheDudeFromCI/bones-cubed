@@ -255,7 +255,9 @@ the missing chunks before their footprints are restored. The database keeps
 the actor rows. With auto-save enabled, unloading first commits modified
 chunks and actors that it will despawn. A failed write leaves them loaded.
 With auto-save disabled, unloading discards their unsaved changes and logs
-a warning.
+a warning. An unload waits for saves that include its chunk or its actors.
+Loads and saves for unrelated chunks continue, and requests for the same
+chunk run in order.
 
 Despawning a chunk directly logs a warning and also despawns its child actors
 and any fixed actors whose footprints touch it. SQLite treats those actors as
@@ -263,8 +265,10 @@ deleted and removes their rows on the next save.
 
 Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
 open, save, load and unload results and any fixed actor placement errors. Opening the
-database and committing transactions run on a worker thread. The ECS plugin
-takes save snapshots and applies loaded chunks in `Last`.
+database and committing transactions run on the SQLite writer thread. A
+separate reader can load unrelated chunks during a write. A forced load
+that needs to delete missing actor rows completes through the writer. The
+ECS plugin takes save snapshots and applies loaded chunks in `Last`.
 
 SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.

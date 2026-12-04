@@ -100,7 +100,11 @@ despawns. Chunk saves leave existing actor rows in place. Chunk unloading
 releases the live actor entities and preserves their saved rows. A despawn
 observer warns when a chunk of the open world is despawned directly. With
 auto-save enabled, unload waits for a successful write of modified entities.
-One worker connection uses WAL and a single transaction for each save request.
+A WAL writer commits one transaction per save request. A separate WAL reader
+serves loads while a write for another chunk is pending. Loads that delete
+missing actors in force mode complete on the writer. The ECS queue keeps
+requests for each chunk in order and accounts for actor rows moved between
+chunks and fixed actors shared by multiple chunks.
 When opening a world, the ECS validates its saved manifest against registered
 packs before it accepts chunk operations.
 

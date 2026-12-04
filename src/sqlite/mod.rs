@@ -157,6 +157,7 @@ pub struct SqliteWorld {
     open_state: OpenState,
     pack_options: PackLoadOptions,
     jobs: Sender<Job>,
+    reads: Sender<ReadJob>,
     replies: Receiver<Reply>,
     next_id: u64,
     requests: VecDeque<(RequestId, Request)>,
@@ -166,6 +167,7 @@ pub struct SqliteWorld {
     awaiting_footprint: Vec<runtime::PendingFixed>,
     live_actors: HashMap<Entity, runtime::LiveActor>,
     fixed_rows: HashMap<ActorUuid, ActorRow>,
+    saved_actor_chunks: HashMap<ActorUuid, ChunkPos>,
     pending_deletes: HashSet<ActorUuid>,
     saves: HashMap<RequestId, runtime::InFlightSave>,
     auto_save: Option<AutoSave>,
@@ -190,8 +192,10 @@ enum SaveSelection {
 
 enum Job {
     Save(RequestId, SaveBatch),
-    Load(RequestId, ChunkPos, Arc<HashSet<ContentId>>),
+    DeleteMissing(ReadJob),
 }
+
+struct ReadJob(RequestId, ChunkPos, Arc<HashSet<ContentId>>);
 
 enum Reply {
     Opened(Result<Manifest>),
@@ -215,6 +219,8 @@ impl SqliteWorld {
     ) -> Result<Self> {
         let (jobs, input) = unbounded();
         let (output, replies) = unbounded();
+        let (reads, read_input) = unbounded::<ReadJob>();
+        let writes = jobs.clone();
         let path = path.into();
         thread::Builder::new()
             .name("bones-cubed-sqlite".into())
@@ -233,14 +239,50 @@ impl SqliteWorld {
                         return;
                     }
                 };
+                let mut reader = match Storage::open_reader(&path) {
+                    Ok(reader) => reader,
+                    Err(error) => {
+                        let _ = output.send(Reply::Opened(Err(error)));
+                        return;
+                    }
+                };
+                let read_output = output.clone();
+                if let Err(error) = thread::Builder::new()
+                    .name("bones-cubed-sqlite-reader".into())
+                    .spawn(move || {
+                        while let Ok(ReadJob(id, pos, missing)) = read_input.recv() {
+                            let result = reader.load(pos, &missing, false);
+                            let reply = match result {
+                                Ok(batch) if !batch.deleted_actors.is_empty() => {
+                                    // Only the writer deletes rows. Re-read in
+                                    // its transaction before applying changes.
+                                    if writes
+                                        .send(Job::DeleteMissing(ReadJob(id, pos, missing)))
+                                        .is_ok()
+                                    {
+                                        continue;
+                                    }
+                                    Reply::Loaded(id, Err(WorldFileError::Disconnected))
+                                }
+                                result => Reply::Loaded(id, result),
+                            };
+                            if read_output.send(reply).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                {
+                    let _ = output.send(Reply::Opened(Err(error.into())));
+                    return;
+                }
                 if output.send(Reply::Opened(Ok(manifest))).is_err() {
                     return;
                 }
                 while let Ok(job) = input.recv() {
                     let reply = match job {
                         Job::Save(id, batch) => Reply::Saved(id, storage.save(batch)),
-                        Job::Load(id, pos, force_missing) => {
-                            Reply::Loaded(id, storage.load(pos, &force_missing))
+                        Job::DeleteMissing(ReadJob(id, pos, force_missing)) => {
+                            Reply::Loaded(id, storage.load(pos, &force_missing, true))
                         }
                     };
                     if output.send(reply).is_err() {
@@ -254,6 +296,7 @@ impl SqliteWorld {
             open_state: OpenState::Opening,
             pack_options,
             jobs,
+            reads,
             replies,
             next_id: 0,
             requests: VecDeque::new(),
@@ -263,6 +306,7 @@ impl SqliteWorld {
             awaiting_footprint: Vec::new(),
             live_actors: HashMap::new(),
             fixed_rows: HashMap::new(),
+            saved_actor_chunks: HashMap::new(),
             pending_deletes: HashSet::new(),
             saves: HashMap::new(),
             auto_save: None,

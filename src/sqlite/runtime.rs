@@ -14,6 +14,7 @@ use super::{
     Job,
     OpenState,
     PackLoadMode,
+    ReadJob,
     Reply,
     Request,
     RequestId,
@@ -67,6 +68,17 @@ pub(super) struct InFlightSave {
     deletes: HashSet<ActorUuid>,
     fixed_rows: Vec<ActorRow>,
     purpose: SavePurpose,
+    chunks: HashSet<ChunkPos>,
+    actor_chunks: HashMap<ActorUuid, ChunkPos>,
+}
+
+impl InFlightSave {
+    fn affects_unload(&self, pos: ChunkPos, plan: &UnloadPlan) -> bool {
+        self.chunks.contains(&pos)
+            || plan.actors.iter().any(|(_, uuid)| {
+                self.actor_chunks.contains_key(uuid) || self.deletes.contains(uuid)
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -145,7 +157,9 @@ pub(super) fn update(ecs: &mut World) {
                         } else {
                             for uuid in save.deletes {
                                 file.fixed_rows.remove(&uuid);
+                                file.saved_actor_chunks.remove(&uuid);
                             }
+                            file.saved_actor_chunks.extend(save.actor_chunks);
                             for row in save.fixed_rows {
                                 file.fixed_rows.insert(saved_uuid(&row), row);
                             }
@@ -210,6 +224,11 @@ pub(super) fn update(ecs: &mut World) {
             match prepare_chunk(ecs, &file, id, &batch) {
                 Ok(Some((chunk, actors, fixed))) => {
                     file.loading.remove(&id);
+                    for row in &batch.actors {
+                        file.saved_actor_chunks
+                            .entry(saved_uuid(row))
+                            .or_insert(row.chunk);
+                    }
                     let chunk = (ChildOf(world), chunk);
                     #[cfg(feature = "render")]
                     let chunk = (chunk, RenderedChunk::default());
@@ -256,25 +275,44 @@ pub(super) fn update(ecs: &mut World) {
             }
         }
 
-        while !file
-            .saves
-            .values()
-            .any(|save| matches!(save.purpose, SavePurpose::Unload(_)))
-        {
-            let Some((id, request)) = file.requests.pop_front() else {
-                break;
-            };
+        if !deletion_failed && !file.pending_deletes.is_empty() {
+            let id = file.next_request_id();
+            start_save(
+                ecs,
+                &mut file,
+                id,
+                &SaveSelection::Chunks(Vec::new()),
+                SavePurpose::Delete,
+            );
+        }
+
+        // Keep blocked requests queued, and prevent later requests for the
+        // same chunk from overtaking them.
+        let mut deferred = HashSet::new();
+        for _ in 0 .. file.requests.len() {
+            let (id, request) = file.requests.pop_front().unwrap();
             match request {
                 Request::Load(pos) => {
+                    if deferred.contains(&pos)
+                        || is_loading(&file, pos)
+                        || file.saves.values().any(|save| save.chunks.contains(&pos))
+                        || file
+                            .pending_deletes
+                            .iter()
+                            .any(|uuid| file.saved_actor_chunks.get(uuid) == Some(&pos))
+                    {
+                        deferred.insert(pos);
+                        file.requests.push_back((id, Request::Load(pos)));
+                        continue;
+                    }
                     let already_loaded = ecs
                         .get::<BWorld>(world)
-                        .is_some_and(|parent| parent.get_chunk(pos).is_some())
-                        || file.loading.values().any(|&loading| loading == pos);
+                        .is_some_and(|parent| parent.get_chunk(pos).is_some());
                     let result = if already_loaded {
                         Err(WorldFileError::AlreadyLoaded(pos))
                     } else {
-                        file.jobs
-                            .send(Job::Load(id, pos, Arc::clone(&force_missing)))
+                        file.reads
+                            .send(ReadJob(id, pos, Arc::clone(&force_missing)))
                             .map_err(|_| WorldFileError::Disconnected)
                     };
                     match result {
@@ -287,22 +325,36 @@ pub(super) fn update(ecs: &mut World) {
                     }
                 }
                 Request::Unload(pos) => {
-                    if !file.saves.is_empty()
-                        || file.loading.values().any(|&loading| loading == pos)
-                    {
-                        file.requests.push_front((id, Request::Unload(pos)));
-                        break;
+                    if deferred.contains(&pos) || is_loading(&file, pos) {
+                        deferred.insert(pos);
+                        file.requests.push_back((id, Request::Unload(pos)));
+                        continue;
                     }
                     match plan_unload(ecs, &file, pos) {
+                        Ok(plan)
+                            if file
+                                .saves
+                                .values()
+                                .any(|save| save.affects_unload(pos, &plan)) =>
+                        {
+                            deferred.insert(pos);
+                            file.requests.push_back((id, Request::Unload(pos)));
+                        }
                         Ok(plan) => {
                             if let Some(selection) =
                                 plan.unsaved(ecs, pos).filter(|_| file.auto_save.is_some())
                             {
-                                queue_save(ecs, &mut file, id, selection, SavePurpose::Unload(pos));
-                                break;
+                                start_save(
+                                    ecs,
+                                    &mut file,
+                                    id,
+                                    &selection,
+                                    SavePurpose::Unload(pos),
+                                );
+                            } else {
+                                let result = unload(ecs, &mut file, id, pos, plan);
+                                file.events.push_back(WorldFileEvent::Unloaded(id, result));
                             }
-                            let result = unload(ecs, &mut file, id, pos, plan);
-                            file.events.push_back(WorldFileEvent::Unloaded(id, result));
                         }
                         Err(error) => file
                             .events
@@ -310,28 +362,37 @@ pub(super) fn update(ecs: &mut World) {
                     }
                 }
                 Request::Save(selection) => {
-                    queue_save(ecs, &mut file, id, selection, SavePurpose::Report);
+                    let (chunks, actors) = select_save(ecs, &file, &selection);
+                    if chunks
+                        .iter()
+                        .any(|pos| save_blocked(&file, &deferred, *pos))
+                    {
+                        deferred.extend(chunks);
+                        file.requests.push_back((id, Request::Save(selection)));
+                        continue;
+                    }
+                    match prepare_save(ecs, &file, chunks, actors, &selection, SavePurpose::Report)
+                    {
+                        Ok(save)
+                            if save
+                                .chunks
+                                .iter()
+                                .any(|pos| save_blocked(&file, &deferred, *pos)) =>
+                        {
+                            deferred.extend(save.chunks);
+                            file.requests.push_back((id, Request::Save(selection)));
+                        }
+                        save => submit_save(ecs, &mut file, id, save, SavePurpose::Report),
+                    }
                 }
             }
         }
 
-        if file.requests.is_empty()
-            && file.saves.is_empty()
-            && let Some(settings) = file.auto_save
-            && let Some(selection) = auto_save_selection(ecs, &file, settings)
+        if let Some(settings) = file.auto_save
+            && let Some(selection) = auto_save_selection(ecs, &file, settings, &deferred)
         {
             let id = file.next_request_id();
-            queue_save(ecs, &mut file, id, selection, SavePurpose::Report);
-        }
-        if !deletion_failed && !file.pending_deletes.is_empty() {
-            let id = file.next_request_id();
-            queue_save(
-                ecs,
-                &mut file,
-                id,
-                SaveSelection::Chunks(Vec::new()),
-                SavePurpose::Delete,
-            );
+            start_save(ecs, &mut file, id, &selection, SavePurpose::Report);
         }
     });
 }
@@ -503,11 +564,22 @@ fn unload(
         }
         file.live_actors.remove(&entity);
         file.fixed_rows.remove(&uuid);
+        file.saved_actor_chunks.remove(&uuid);
         ecs.despawn(entity);
     }
-    file.awaiting_footprint
-        .retain(|fixed| fixed.anchor.chunk_pos() != pos);
-    file.awaiting_footprint.extend(pending);
+    file.awaiting_footprint.retain(|fixed| {
+        if fixed.anchor.chunk_pos() == pos {
+            file.saved_actor_chunks.remove(&saved_uuid(&fixed.row));
+            false
+        } else {
+            true
+        }
+    });
+    for fixed in pending {
+        file.saved_actor_chunks
+            .insert(saved_uuid(&fixed.row), fixed.row.chunk);
+        file.awaiting_footprint.push(fixed);
+    }
     ecs.despawn(chunk);
     Ok(())
 }
@@ -580,6 +652,18 @@ fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bool {
                 .is_some_and(|child| child.parent() == world))
 }
 
+fn is_loading(file: &SqliteWorld, pos: ChunkPos) -> bool {
+    file.loading.values().any(|&loading| loading == pos)
+}
+
+fn save_blocked(file: &SqliteWorld, deferred: &HashSet<ChunkPos>, pos: ChunkPos) -> bool {
+    deferred.contains(&pos)
+        || is_loading(file, pos)
+        || file.saves.values().any(|save| {
+            matches!(save.purpose, SavePurpose::Unload(_)) && save.chunks.contains(&pos)
+        })
+}
+
 #[derive(Clone, Copy)]
 enum DirtyItem {
     Chunk(ChunkPos),
@@ -590,6 +674,7 @@ fn auto_save_selection(
     ecs: &mut World,
     file: &SqliteWorld,
     settings: AutoSave,
+    deferred: &HashSet<ChunkPos>,
 ) -> Option<SaveSelection> {
     let time = ecs.resource::<Time>().elapsed();
     let is_due = |flag: &Unsaved| {
@@ -599,11 +684,18 @@ fn auto_save_selection(
     let mut query = ecs.query::<(&BChunk, &ChildOf, &Unsaved)>();
     let chunks = query
         .iter(ecs)
-        .filter(|(_, parent, flag)| parent.parent() == file.world && is_due(flag))
+        .filter(|(chunk, parent, flag)| {
+            parent.parent() == file.world
+                && is_due(flag)
+                && !save_blocked(file, deferred, chunk.pos())
+        })
         .map(|(chunk, _, flag)| (flag.first_modified, DirtyItem::Chunk(chunk.pos())));
-    let actors = file.live_actors.keys().filter_map(|&entity| {
+    let actors = file.live_actors.iter().filter_map(|(&entity, actor)| {
         let flag = ecs.get::<Unsaved>(entity).filter(|flag| is_due(flag))?;
-        Some((flag.first_modified, DirtyItem::Actor(entity)))
+        let blocked = actor_position(ecs, &ecs.entity(entity))
+            .is_ok_and(|(pos, _, _)| save_blocked(file, deferred, pos))
+            || saved_positions(file, actor.uuid).any(|pos| save_blocked(file, deferred, pos));
+        (!blocked).then_some((flag.first_modified, DirtyItem::Actor(entity)))
     });
     let mut due: Vec<(Duration, DirtyItem)> = chunks.chain(actors).collect();
     if due.is_empty() {
@@ -621,15 +713,12 @@ fn auto_save_selection(
     Some(SaveSelection::Entities { chunks, actors })
 }
 
-fn queue_save(
+fn select_save(
     ecs: &mut World,
-    file: &mut SqliteWorld,
-    id: RequestId,
-    selection: SaveSelection,
-    purpose: SavePurpose,
-) {
-    let expand_footprints = !matches!(selection, SaveSelection::Entities { .. });
-    let selected = match selection {
+    file: &SqliteWorld,
+    selection: &SaveSelection,
+) -> (Vec<ChunkPos>, Vec<Entity>) {
+    match selection {
         SaveSelection::World => {
             let mut chunks = ecs.query_filtered::<(&BChunk, &ChildOf), With<Unsaved>>();
             let positions = chunks
@@ -639,7 +728,7 @@ fn queue_save(
                 .collect();
             (positions, Vec::new())
         }
-        SaveSelection::Chunks(positions) => (positions, Vec::new()),
+        SaveSelection::Chunks(positions) => (positions.clone(), Vec::new()),
         SaveSelection::Actors => {
             let actors = file
                 .live_actors
@@ -649,20 +738,112 @@ fn queue_save(
                 .collect();
             (Vec::new(), actors)
         }
-        SaveSelection::Entities { chunks, actors } => (chunks, actors),
-    };
-    let result = snapshot(ecs, file, selected.0, selected.1, expand_footprints).and_then(
-        |(mut batch, entities)| {
-            batch.deleted_actors = file
-                .pending_deletes
-                .iter()
-                .map(|uuid| *uuid.0.as_bytes())
-                .collect();
+        SaveSelection::Entities { chunks, actors } => (chunks.clone(), actors.clone()),
+    }
+}
+
+struct PreparedSave {
+    batch: SaveBatch,
+    entities: Vec<Entity>,
+    chunks: HashSet<ChunkPos>,
+    actor_chunks: HashMap<ActorUuid, ChunkPos>,
+}
+
+fn saved_positions(
+    file: &SqliteWorld,
+    uuid: ActorUuid,
+) -> impl Iterator<Item = ChunkPos> + Clone + '_ {
+    file.saved_actor_chunks
+        .get(&uuid)
+        .copied()
+        .into_iter()
+        .chain(
+            file.saves
+                .values()
+                .filter_map(move |save| save.actor_chunks.get(&uuid).copied()),
+        )
+}
+
+fn prepare_save(
+    ecs: &World,
+    file: &SqliteWorld,
+    chunks: Vec<ChunkPos>,
+    actors: Vec<Entity>,
+    selection: &SaveSelection,
+    purpose: SavePurpose,
+) -> Result<PreparedSave> {
+    let expand_footprints = !matches!(selection, SaveSelection::Entities { .. });
+    let (mut batch, entities) = snapshot(ecs, file, chunks, actors, expand_footprints)?;
+    let actor_chunks: HashMap<_, _> = batch
+        .actors
+        .iter()
+        .map(|row| (saved_uuid(row), row.chunk))
+        .collect();
+    let mut chunks: HashSet<_> = batch.chunks.iter().map(|row| row.pos).collect();
+    // A moved actor affects both its old and new chunk's load results.
+    for (&uuid, &pos) in &actor_chunks {
+        chunks.insert(pos);
+        chunks.extend(saved_positions(file, uuid));
+    }
+    if let SavePurpose::Unload(pos) = purpose {
+        chunks.insert(pos);
+    }
+    if matches!(purpose, SavePurpose::Delete) {
+        for &uuid in &file.pending_deletes {
+            let positions = saved_positions(file, uuid);
+            if !positions.clone().any(|pos| is_loading(file, pos)) {
+                chunks.extend(positions);
+                batch.deleted_actors.push(*uuid.0.as_bytes());
+            }
+        }
+    }
+    Ok(PreparedSave {
+        batch,
+        entities,
+        chunks,
+        actor_chunks,
+    })
+}
+
+fn start_save(
+    ecs: &mut World,
+    file: &mut SqliteWorld,
+    id: RequestId,
+    selection: &SaveSelection,
+    purpose: SavePurpose,
+) {
+    let (chunks, actors) = select_save(ecs, file, selection);
+    let save = prepare_save(ecs, file, chunks, actors, selection, purpose);
+    submit_save(ecs, file, id, save, purpose);
+}
+
+fn submit_save(
+    ecs: &mut World,
+    file: &mut SqliteWorld,
+    id: RequestId,
+    save: Result<PreparedSave>,
+    purpose: SavePurpose,
+) {
+    let result = save.and_then(
+        |PreparedSave {
+             batch,
+             entities,
+             chunks,
+             actor_chunks,
+         }| {
+            if matches!(purpose, SavePurpose::Delete) && batch.deleted_actors.is_empty() {
+                return Ok(());
+            }
             let fixed_rows = batch
                 .actors
                 .iter()
                 .filter(|row| row.anchor.is_some())
                 .cloned()
+                .collect();
+            let deletes: HashSet<_> = batch
+                .deleted_actors
+                .iter()
+                .map(|bytes| ActorUuid(uuid::Uuid::from_bytes(*bytes)))
                 .collect();
             file.jobs
                 .send(Job::Save(id, batch))
@@ -675,7 +856,7 @@ fn queue_save(
                         .map(|flag| (entity, flag))
                 })
                 .collect();
-            let deletes = std::mem::take(&mut file.pending_deletes);
+            file.pending_deletes.retain(|uuid| !deletes.contains(uuid));
             file.saves.insert(
                 id,
                 InFlightSave {
@@ -683,6 +864,8 @@ fn queue_save(
                     deletes,
                     fixed_rows,
                     purpose,
+                    chunks,
+                    actor_chunks,
                 },
             );
             Ok(())

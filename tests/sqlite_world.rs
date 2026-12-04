@@ -739,6 +739,99 @@ fn auto_save_debounces_bounds_batches_and_flushes_on_unload() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn unload_save_allows_other_chunks_to_continue_and_orders_its_reload() {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air = server.load("terrain/blocks/air.block");
+    let dirt = server.load("terrain/blocks/dirt.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    let [a, b, c] = [
+        ChunkPos::default(),
+        ChunkPos::new(1, 0, 0),
+        ChunkPos::new(2, 0, 0),
+    ];
+    let [chunk_a, _, chunk_c] = [a, b, c].map(|pos| {
+        ecs.spawn((ChildOf(world), BChunk::new(pos, air.clone())))
+            .id()
+    });
+    let actor = ecs.spawn((ChildOf(world), ActorInstance(proto))).id();
+    let uuid = *ecs.get::<ActorUuid>(actor).unwrap();
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+    unload(&mut app, b);
+    app.world_mut()
+        .resource_mut::<SqliteWorld>()
+        .set_auto_save(Some(AutoSave {
+            delay: Duration::from_secs(60),
+            max_delay: Duration::from_secs(60),
+            max_batch_size: NonZeroUsize::new(1).unwrap(),
+        }));
+
+    // A reserved write lock lets WAL readers continue, but prevents the
+    // unload from committing until the test releases it.
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    app.world_mut().get_mut::<Health>(actor).unwrap().0 = 55;
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            chunks
+                .chunk_mut(chunk_c)
+                .unwrap()
+                .set_block(LocalPos::new(0, 0, 0), &dirt);
+        })
+        .unwrap();
+    let (unload_a, load_a, load_b, save_c) = {
+        let mut file = app.world_mut().resource_mut::<SqliteWorld>();
+        (
+            file.unload(a),
+            file.load(a),
+            file.load(b),
+            file.save_chunks([c]),
+        )
+    };
+    let first = event(&mut app);
+    assert!(
+        matches!(first, WorldFileEvent::Loaded(id, Ok(_)) if id == load_b),
+        "{first:?}"
+    );
+    assert!(app.world().get_entity(chunk_a).is_ok());
+    assert!(app.world().get_entity(actor).is_ok());
+    assert!(app.world().get::<Unsaved>(chunk_c).is_none());
+
+    db.execute_batch("COMMIT").unwrap();
+    let mut unloaded = false;
+    let mut loaded = false;
+    let mut saved = false;
+    while !loaded || !saved {
+        match event(&mut app) {
+            WorldFileEvent::Unloaded(id, Ok(())) if id == unload_a => unloaded = true,
+            WorldFileEvent::Loaded(id, Ok(entity)) if id == load_a => {
+                assert!(unloaded);
+                assert_ne!(entity, chunk_a);
+                loaded = true;
+            }
+            WorldFileEvent::Saved(id, Ok(())) if id == save_c => saved = true,
+            other => panic!("unexpected completion: {other:?}"),
+        }
+    }
+    let ecs = app.world_mut();
+    assert!(ecs.get_entity(actor).is_err());
+    let mut restored = ecs.query::<(&ActorUuid, &Health)>();
+    let (restored_uuid, health) = restored.single(ecs).unwrap();
+    assert_eq!(*restored_uuid, uuid);
+    assert_eq!(health.0, 55);
+
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn open_manifest(
     path: &Path,
     terrain_version: &str,

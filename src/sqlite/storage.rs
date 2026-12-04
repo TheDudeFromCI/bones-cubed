@@ -157,6 +157,13 @@ impl Storage {
         Ok(Self(connection))
     }
 
+    pub fn open_reader(path: &Path) -> Result<Self> {
+        Ok(Self(Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?))
+    }
+
     pub fn save(&mut self, batch: SaveBatch) -> Result<()> {
         let tx = self
             .0
@@ -210,8 +217,18 @@ impl Storage {
         Ok(manifest)
     }
 
-    pub fn load(&mut self, pos: ChunkPos, force_missing: &HashSet<ContentId>) -> Result<LoadBatch> {
-        let tx = self.0.transaction()?;
+    pub fn load(
+        &mut self,
+        pos: ChunkPos,
+        force_missing: &HashSet<ContentId>,
+        delete_missing: bool,
+    ) -> Result<LoadBatch> {
+        let behavior = if delete_missing {
+            rusqlite::TransactionBehavior::Immediate
+        } else {
+            rusqlite::TransactionBehavior::Deferred
+        };
+        let tx = self.0.transaction_with_behavior(behavior)?;
         let [x, y, z] = pos.to_array();
         let (palette, data): (Vec<u8>, Vec<u8>) = tx
             .query_row(
@@ -237,8 +254,10 @@ impl Storage {
                 }
             }
         }
-        for (uuid, _) in &deleted_actors {
-            tx.execute("DELETE FROM actors WHERE uuid = ?1", [uuid])?;
+        if delete_missing {
+            for (uuid, _) in &deleted_actors {
+                tx.execute("DELETE FROM actors WHERE uuid = ?1", [uuid])?;
+            }
         }
         tx.commit()?;
         Ok(LoadBatch {
