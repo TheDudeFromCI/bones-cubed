@@ -1,5 +1,5 @@
 use bevy::ecs::batching::BatchingStrategy;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::utils::Parallel;
 use bones_cubed_block::asset::Block;
@@ -9,6 +9,8 @@ use bones_cubed_tileset::material::{Tileset, UseTileset};
 
 use crate::chunk::{BChunk, BChunkCulling};
 use crate::picking::PickableChunk;
+use crate::pos::BlockFace;
+use crate::world::BWorld;
 
 /// A simple component that indicates that a chunk should be rendered.
 ///
@@ -27,6 +29,11 @@ pub struct RenderedChunk {
     /// used to keep track of the sub-meshes that are generated for each tileset
     /// during the remeshing process.
     child_sub_meshes: HashMap<Handle<Tileset>, Entity>,
+
+    // Remesh again when a block asset needed for border culling becomes
+    // available.
+    #[reflect(ignore)]
+    missing_neighbour_blocks: HashSet<AssetId<Block>>,
 }
 
 impl RenderedChunk {
@@ -35,6 +42,7 @@ impl RenderedChunk {
         Self {
             is_dirty: true,
             child_sub_meshes: HashMap::new(),
+            missing_neighbour_blocks: HashSet::new(),
         }
     }
 
@@ -43,6 +51,7 @@ impl RenderedChunk {
         Self {
             is_dirty: false,
             child_sub_meshes: HashMap::new(),
+            missing_neighbour_blocks: HashSet::new(),
         }
     }
 
@@ -79,12 +88,18 @@ pub(super) fn find_dirty_chunks(
     mut commands: Commands,
 ) {
     'chunk_loop: for (entity, chunk, mut rendered_chunk) in chunks.iter_mut() {
-        if rendered_chunk.is_dirty {
+        if rendered_chunk.is_dirty
+            || rendered_chunk
+                .missing_neighbour_blocks
+                .iter()
+                .any(|&id| blocks.contains(id))
+        {
             if chunk
                 .unique_block_types()
                 .any(|block_type| blocks.get(block_type).is_none())
             {
-                // Blocks are still loading. Wait until the next frame to check again.
+                // Blocks are still loading. Wait until the next frame to check
+                // again.
                 continue 'chunk_loop;
             }
 
@@ -105,9 +120,12 @@ pub(super) fn remesh_chunks(
             &mut BChunkCulling,
             &mut RenderedChunk,
             Has<PickableChunk>,
+            Option<&ChildOf>,
         ),
         With<NeedsRemesh>,
     >,
+    world_chunks: Query<&BChunk>,
+    worlds: Query<&BWorld>,
     par_commands: ParallelCommands,
     mut commands: Commands,
 ) {
@@ -115,7 +133,7 @@ pub(super) fn remesh_chunks(
         return;
     }
 
-    for (entity, _, _, _, _) in chunks.iter() {
+    for (entity, ..) in chunks.iter() {
         commands.entity(entity).remove::<NeedsRemesh>();
     }
 
@@ -126,8 +144,14 @@ pub(super) fn remesh_chunks(
         .batching_strategy(BatchingStrategy::fixed(1))
         .for_each_init(
             || queue.borrow_local_mut(),
-            |out, (entity, chunk, mut chunk_culling, mut rendered, is_pickable)| {
+            |out, (entity, chunk, mut chunk_culling, mut rendered, is_pickable, parent)| {
                 let mut meshes = TilesetMeshesMap::default();
+                let world = parent.and_then(|parent| worlds.get(parent.parent()).ok());
+                let neighbours = BlockFace::ALL.map(|face| {
+                    let entity = world?.get_neighbour(chunk.pos(), face)?;
+                    world_chunks.get(entity).ok()
+                });
+                rendered.missing_neighbour_blocks.clear();
 
                 for z in 0 .. 16 {
                     for y in 0 .. 16 {
@@ -146,7 +170,15 @@ pub(super) fn remesh_chunks(
 
                             let mut culling = chunk_culling.get_culling(pos);
                             if culling.contains(Culling::UNKNOWN) {
-                                chunk_culling.recalculate_culling_at(&blocks, chunk, pos);
+                                chunk_culling.recalculate_with_neighbours(
+                                    &blocks,
+                                    chunk,
+                                    pos,
+                                    |face| neighbours[face as usize],
+                                    |id| {
+                                        rendered.missing_neighbour_blocks.insert(id);
+                                    },
+                                );
                                 culling = chunk_culling.get_culling(pos);
                             }
 
@@ -229,5 +261,230 @@ impl TilesetMeshesMap {
         self.map
             .get_mut(tileset)
             .expect("tileset mesh must exist after insertion")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bones_cubed_block::models::BlockModel;
+    use bones_cubed_block::models::cube::CubeProperties;
+    use bones_cubed_block::models::face::FaceProperties;
+
+    use super::*;
+    use crate::param::BChunkWriter;
+    use crate::pos::{ChunkPos, LocalPos};
+    use crate::world::{chunk_despawned, chunk_spawned};
+
+    fn cube_model() -> BlockModel {
+        let face = FaceProperties {
+            texture_layer: 0,
+            rotation: default(),
+        };
+        BlockModel::Cube(CubeProperties {
+            tileset: Handle::default(),
+            top_face: face,
+            bottom_face: face,
+            north_face: face,
+            south_face: face,
+            east_face: face,
+            west_face: face,
+        })
+    }
+
+    fn setup() -> (App, Entity, Handle<Block>, Handle<Block>) {
+        let mut app = App::new();
+        let mut blocks = Assets::default();
+        let air = blocks.add(Block::new("Air", BlockModel::Empty));
+        let solid = blocks.add(Block::new("Solid", cube_model()));
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(blocks)
+            .init_resource::<Assets<Mesh>>()
+            .add_observer(chunk_spawned)
+            .add_observer(chunk_despawned)
+            .add_systems(Update, (find_dirty_chunks, remesh_chunks).chain());
+        let parent = app.world_mut().spawn(BWorld::default()).id();
+        (app, parent, air, solid)
+    }
+
+    fn spawn_chunk(
+        app: &mut App,
+        parent: Entity,
+        chunk_pos: ChunkPos,
+        local: LocalPos,
+        air: &Handle<Block>,
+        block: &Handle<Block>,
+    ) -> Entity {
+        let mut chunk = BChunk::new(chunk_pos, air.clone());
+        chunk.set_block_unchecked(local, block);
+        app.world_mut()
+            .spawn((chunk, RenderedChunk::default(), ChildOf(parent)))
+            .id()
+    }
+
+    fn face_count(app: &App, chunk: Entity) -> usize {
+        let world = app.world();
+        let sub_meshes = world
+            .get::<RenderedChunk>(chunk)
+            .unwrap()
+            .get_child_sub_meshes();
+        let Some(&sub_mesh) = sub_meshes.values().next() else {
+            return 0;
+        };
+        assert_eq!(sub_meshes.len(), 1);
+        let mesh = &world.get::<Mesh3d>(sub_mesh).unwrap().0;
+        world
+            .resource::<Assets<Mesh>>()
+            .get(mesh)
+            .unwrap()
+            .count_vertices()
+            / 4
+    }
+
+    fn culling(app: &App, chunk: Entity, pos: LocalPos) -> Culling {
+        app.world()
+            .get::<BChunkCulling>(chunk)
+            .unwrap()
+            .get_culling(pos)
+    }
+
+    #[test]
+    fn spawning_replacing_and_despawning_chunks_updates_shared_faces() {
+        let (mut app, parent, air, solid) = setup();
+        let left_pos = LocalPos::new(15, 7, 8);
+        let left = spawn_chunk(
+            &mut app,
+            parent,
+            ChunkPos::new(-1, 0, 0),
+            left_pos,
+            &air,
+            &solid,
+        );
+        app.update();
+        assert_eq!(face_count(&app, left), 6);
+        assert_eq!(culling(&app, left, left_pos), Culling::empty());
+
+        let right_pos = LocalPos::new(0, 7, 8);
+        let right = spawn_chunk(
+            &mut app,
+            parent,
+            ChunkPos::default(),
+            right_pos,
+            &air,
+            &solid,
+        );
+        assert_eq!(culling(&app, left, left_pos), Culling::UNKNOWN);
+        assert_eq!(culling(&app, left, LocalPos::new(14, 7, 8)), Culling::POS_X);
+        app.update();
+        assert_eq!(face_count(&app, left), 5);
+        assert_eq!(face_count(&app, right), 5);
+
+        let replacement = spawn_chunk(&mut app, parent, ChunkPos::default(), right_pos, &air, &air);
+        app.update();
+        assert!(app.world().get_entity(right).is_err());
+        assert_eq!(face_count(&app, left), 6);
+
+        let right = spawn_chunk(
+            &mut app,
+            parent,
+            ChunkPos::default(),
+            right_pos,
+            &air,
+            &solid,
+        );
+        app.update();
+        assert!(app.world().get_entity(replacement).is_err());
+        assert_eq!(face_count(&app, left), 5);
+        app.world_mut().despawn(right);
+        assert_eq!(culling(&app, left, left_pos), Culling::UNKNOWN);
+        app.update();
+        assert_eq!(face_count(&app, left), 6);
+    }
+
+    #[test]
+    fn editing_corner_blocks_updates_each_touching_chunk() {
+        let (mut app, parent, air, solid) = setup();
+        let chunk_pos = ChunkPos::new(-2, 3, 4);
+        let center = spawn_chunk(&mut app, parent, chunk_pos, LocalPos::default(), &air, &air);
+
+        let neighbours = [
+            (IVec3::Y, Culling::NEG_Y),
+            (-IVec3::Y, Culling::POS_Y),
+            (IVec3::Z, Culling::NEG_Z),
+            (-IVec3::Z, Culling::POS_Z),
+            (IVec3::X, Culling::NEG_X),
+            (-IVec3::X, Culling::POS_X),
+        ]
+        .map(|(direction, flag)| {
+            let corner: LocalPos = if direction.element_sum() > 0 {
+                LocalPos::new(15, 15, 15)
+            } else {
+                LocalPos::default()
+            };
+            let local = (IVec3::from(corner) + direction).into();
+            let chunk = spawn_chunk(
+                &mut app,
+                parent,
+                ChunkPos(chunk_pos.0 + direction),
+                local,
+                &air,
+                &solid,
+            );
+            (chunk, local, flag)
+        });
+        app.update();
+
+        for (block, placed) in [(solid, true), (air, false)] {
+            app.world_mut()
+                .run_system_once(move |mut writer: BChunkWriter| {
+                    let mut chunk = writer.chunk_mut(center).unwrap();
+                    chunk.set_block(LocalPos::default(), &block);
+                    chunk.set_block(LocalPos::new(15, 15, 15), &block);
+                })
+                .unwrap();
+
+            for (chunk, local, flag) in neighbours {
+                assert_eq!(
+                    culling(&app, chunk, local),
+                    if placed { flag } else { Culling::empty() }
+                );
+                assert!(app.world().get::<RenderedChunk>(chunk).unwrap().is_dirty);
+            }
+            app.update();
+            assert_eq!(face_count(&app, center), if placed { 6 } else { 0 });
+            for (chunk, _, _) in neighbours {
+                assert_eq!(face_count(&app, chunk), if placed { 5 } else { 6 });
+            }
+        }
+    }
+
+    #[test]
+    fn border_remeshes_when_an_unrendered_neighbours_block_loads() {
+        let (mut app, parent, air, solid) = setup();
+        let left_pos = LocalPos::new(15, 7, 8);
+        let left = spawn_chunk(
+            &mut app,
+            parent,
+            ChunkPos::default(),
+            left_pos,
+            &air,
+            &solid,
+        );
+        let pending = app.world().resource::<Assets<Block>>().reserve_handle();
+        let mut right = BChunk::new(ChunkPos::new(1, 0, 0), air);
+        right.set_block_unchecked(LocalPos::new(0, 7, 8), &pending);
+        app.world_mut().spawn((right, ChildOf(parent)));
+
+        app.update();
+        assert_eq!(face_count(&app, left), 6);
+        assert_eq!(culling(&app, left, left_pos), Culling::UNKNOWN);
+
+        app.world_mut()
+            .resource_mut::<Assets<Block>>()
+            .insert(pending.id(), Block::new("Loaded", cube_model()))
+            .unwrap();
+        app.update();
+        assert_eq!(face_count(&app, left), 5);
+        assert_eq!(culling(&app, left, left_pos), Culling::POS_X);
     }
 }

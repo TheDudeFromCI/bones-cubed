@@ -144,6 +144,26 @@ pub enum BlockFace {
 }
 
 impl BlockFace {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Top,
+        Self::Bottom,
+        Self::North,
+        Self::South,
+        Self::East,
+        Self::West,
+    ];
+
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+            Self::North => Self::South,
+            Self::South => Self::North,
+            Self::East => Self::West,
+            Self::West => Self::East,
+        }
+    }
+
     /// Returns the direction vector corresponding to this block face.
     #[inline(always)]
     pub fn direction_vector(&self) -> IVec3 {
