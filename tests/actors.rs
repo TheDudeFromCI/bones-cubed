@@ -57,23 +57,50 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             assets: ["<texture:test:extra>"],
         )"#,
     );
-    for (path, contents) in [
-        ("missing/missing.pack", r#"Pack()"#),
-        ("wrong/wrong.pack", r#"Pack(name: "other")"#),
-        ("bad:name/bad.pack", r#"Pack(name: "bad:name")"#),
+    let invalid_manifests = [
+        ("missing/missing.pack", r#"Pack()"#, "invalid pack"),
+        (
+            "wrong/wrong.pack",
+            r#"Pack(name: "other")"#,
+            "must be valid and match its folder",
+        ),
+        (
+            "nested/pack1/pack1.pack",
+            r#"Pack(name: "pack1")"#,
+            "must be valid and match its folder",
+        ),
+        (
+            "bad:name/bad.pack",
+            r#"Pack(name: "bad:name")"#,
+            "must be valid and match its folder",
+        ),
+        (
+            "bad<name/bad.pack",
+            r#"Pack(name: "bad<name")"#,
+            "must be valid and match its folder",
+        ),
+        (
+            "bad>name/bad.pack",
+            r#"Pack(name: "bad>name")"#,
+            "must be valid and match its folder",
+        ),
         (
             "foreign/foreign.pack",
             r#"Pack(name: "foreign", blocks: ["<block:test:air>"])"#,
+            "pack lists an asset outside its own folder: <block:test:air>",
         ),
         (
             "legacy/legacy.pack",
             r#"Pack(name: "legacy", assets: ["textures/extra.jpg"])"#,
+            "malformed content ID",
         ),
         (
             "kind/kind.pack",
-            r#"Pack(name: "kind", blocks: ["<texture:kind:extra>"])"#,
+            r#"Pack(name: "kind", blocks: ["<tileset:kind:extra>"])"#,
+            "expected a block content ID, got <tileset:kind:extra>",
         ),
-    ] {
+    ];
+    for (path, contents, _) in invalid_manifests {
         root.insert_asset_text(Path::new(path), contents);
     }
     root.insert_asset_text(
@@ -153,17 +180,11 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let invalid: Handle<Actor> = server.load("test/actors/invalid.actor");
     let zero_size: Handle<Actor> = server.load("test/actors/zero-size.actor");
     let short_size: Handle<Actor> = server.load("test/actors/short-size.actor");
-    let invalid_packs: Vec<Handle<Pack>> = [
-        "missing/missing.pack",
-        "wrong/wrong.pack",
-        "bad:name/bad.pack",
-        "foreign/foreign.pack",
-        "legacy/legacy.pack",
-        "kind/kind.pack",
-    ]
-    .into_iter()
-    .map(|path| server.load(path))
-    .collect();
+    let invalid_packs: Vec<_> = invalid_manifests
+        .into_iter()
+        .map(|(path, _, expected)| (server.load::<Pack>(path), path, expected))
+        .collect();
+    assert!(!app.world().resource::<ContentRegistry>().contains_pack("test"));
     let unlisted: Handle<BlockbenchModel> = server.load("test/models/proto.bbmodel");
     let start = Instant::now();
     let mut checked_first_loaded_frame = false;
@@ -191,7 +212,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
                 .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
             && invalid_packs
                 .iter()
-                .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
+                .all(|(handle, _, _)| server.load_state(handle.id()).is_failed())
         {
             break;
         }
@@ -202,6 +223,14 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             server.load_state(invalid.id()),
         );
         thread::sleep(Duration::from_millis(2));
+    }
+
+    let server = app.world().resource::<AssetServer>();
+    for (handle, path, expected) in invalid_packs {
+        let LoadState::Failed(error) = server.load_state(handle.id()) else {
+            panic!("{path} should have failed");
+        };
+        assert!(error.to_string().contains(expected), "{path}: {error}");
     }
 
     let choices = app
