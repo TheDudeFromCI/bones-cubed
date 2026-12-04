@@ -166,10 +166,26 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     .collect();
     let unlisted: Handle<BlockbenchModel> = server.load("test/models/proto.bbmodel");
     let start = Instant::now();
+    let mut checked_first_loaded_frame = false;
     loop {
         app.update();
         let server = app.world().resource::<AssetServer>();
-        if server.is_loaded_with_dependencies(pack.id())
+        let pack_loaded = server.is_loaded_with_dependencies(pack.id());
+        if pack_loaded && !checked_first_loaded_frame {
+            let registry = app.world().resource::<ContentRegistry>();
+            for id in [
+                "<block:test:air>",
+                "<actor:test:fixed>",
+                "<actor:test:dynamic>",
+                "<actor:test:default>",
+                "<tileset:test:test>",
+                "<texture:test:extra>",
+            ] {
+                assert!(registry.handle(&id.parse().unwrap()).is_some(), "{id}");
+            }
+            checked_first_loaded_frame = true;
+        }
+        if pack_loaded
             && [&invalid, &zero_size, &short_size]
                 .into_iter()
                 .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))

@@ -26,7 +26,10 @@ impl Plugin for WorldPlugin {
         app_.init_asset::<pack::Pack>()
             .init_asset_loader::<pack::PackAssetLoader>()
             .init_resource::<pack::ContentRegistry>()
-            .add_systems(PreUpdate, pack::update_content_registry)
+            .add_systems(
+                PreUpdate,
+                pack::update_content_registry.after(bevy::asset::AssetTrackingSystems),
+            )
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()

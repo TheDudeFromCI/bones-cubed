@@ -204,6 +204,9 @@ The `gizmos-all` feature turns all of them on by default.
 
 ## System sets
 
+The content registry refreshes in `PreUpdate` after Bevy's
+`AssetTrackingSystems`.
+
 `SyncFixedActors` also runs in headless worlds. The remeshing and hover
 sets require `render`.
 
