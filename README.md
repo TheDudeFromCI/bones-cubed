@@ -57,7 +57,8 @@ worlds at runtime, and build worlds in an editor.
 - [x] Tilesets as texture arrays, with custom materials and shaders.
 - [x] Custom block shapes: a `.block` file can point at a `.bbmodel`, whose
       geometry is baked into the chunk mesh.
-- [x] Editing blocks with `BChunkWriter`, and preloading blocks with
+- [x] Reading and editing blocks by `BlockPos` across the whole world with
+      `BChunkReader` and `BChunkWriter`, and preloading blocks with
       `BlockList`.
 - [x] Picking the block, face and fixed actor under the cursor.
 - [x] Blockbench actors: skinned meshes, animations with crossfades, and
@@ -73,8 +74,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Worlds of any size**
 
-- [ ] **High:** Get and set any block by `BlockPos` across the whole world.
-      Only `BChunkWriter::try_place_block` takes a world position today.
 - [ ] **High:** Cull faces across chunk borders.
 - [ ] **Mid:** Load and unload chunks around a point, with a hook for chunk
       generation.
@@ -110,18 +109,22 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **High:** One folder per asset pack under `assets/`, named after the
       pack and holding its `.pack` manifest with `blocks/`, `actors/`,
       `tilesets/`, `textures/` and `shaders/` subfolders. The pack's name is
-      required and matches its folder.
-- [ ] **High:** String IDs that stay the same between runs:
-      `<block:pack:path>` for blocks and `<actor:pack:path>` for actors. The
-      first part marks the asset type, `pack` is the pack's name and `path` is
-      the file's path inside the pack's `blocks/` or `actors/` folder, without
-      its extension. `pack1/blocks/dirt.block` is `<block:pack1:dirt>`, and
+      required and matches its folder. Each asset must sit in the folder for
+      its type.
+- [ ] **High:** String IDs that stay the same between runs, of the form
+      `<type:pack:path>`, for every asset type in a pack: `block`, `actor`,
+      `tileset`, `texture` and `shader`. `pack` is the pack's name and `path`
+      is the file's path inside the folder for its type, without its
+      extension. `pack1/blocks/dirt.block` is `<block:pack1:dirt>`, and
       `pack1/blocks/stone/granite.block` is `<block:pack1:stone/granite>`.
       Today `BlockID` is a runtime index.
-- [ ] **High:** A world file format for chunks, and loading and saving it at
-      runtime.
-- [ ] **High:** Saving fixed actors with their chunk, by actor ID and anchor
-      position.
+- [ ] **High:** World files stored as SQLite databases. A chunk table keyed by
+      chunk position holds each chunk's block palette and compressed block
+      data. An actor table keyed by UUID holds each actor's state and the
+      chunk it is in, indexed so that loading one chunk's actors does not scan
+      every actor.
+- [ ] **High:** Saving and loading worlds at runtime, including fixed actors
+      and their footprints.
 
 **World editor**
 
