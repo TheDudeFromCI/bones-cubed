@@ -53,8 +53,9 @@ All run in `Update` unless noted otherwise.
 
 ## Data flow: from a block edit to pixels
 
-1. `BChunkWriter::set_block` stores the new handle, recalculates the `Culling`
-   bits of the block and its six neighbours, and sets `RenderedChunk::is_dirty`.
+1. `BChunkWriterInner::set_block` stores the new handle and recalculates culling
+   for the block and its six neighbours. It uses the parent `BWorld` to find
+   neighbours across chunk borders and marks affected rendered chunks dirty.
 2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
    then marks the chunk with `NeedsRemesh`.
 3. `remesh_chunks` rebuilds marked chunks in parallel. Each block's model
@@ -68,5 +69,4 @@ All run in `Update` unless noted otherwise.
 ## Known limitations
 
 - Custom block geometry is static and skips per-face culling.
-- Face culling does not look across chunk borders.
 - There is no greedy meshing. Each visible cube face contributes one quad.

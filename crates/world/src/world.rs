@@ -1,8 +1,9 @@
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
-use crate::chunk::BChunk;
-use crate::pos::ChunkPos;
+use crate::chunk::{BChunk, BChunkCulling};
+use crate::pos::{BlockFace, ChunkPos};
+use crate::remesh::RenderedChunk;
 
 /// This component acts as the root of a world, containing chunk references as
 /// its children.
@@ -38,6 +39,34 @@ impl BWorld {
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<Entity> {
         self.chunks.remove(&pos)
     }
+
+    pub(crate) fn get_neighbour(&self, pos: ChunkPos, face: BlockFace) -> Option<Entity> {
+        let direction = face.direction_vector();
+        self.get_chunk(ChunkPos::new(
+            pos.x.checked_add(direction.x)?,
+            pos.y.checked_add(direction.y)?,
+            pos.z.checked_add(direction.z)?,
+        ))
+    }
+
+    fn invalidate_neighbour_edges(
+        &self,
+        pos: ChunkPos,
+        edges: &mut Query<(Option<&mut BChunkCulling>, Option<&mut RenderedChunk>)>,
+    ) {
+        for face in BlockFace::ALL {
+            if let Some(entity) = self.get_neighbour(pos, face)
+                && let Ok((culling, rendered)) = edges.get_mut(entity)
+            {
+                if let Some(mut culling) = culling {
+                    culling.invalidate_edge(face.opposite());
+                }
+                if let Some(mut rendered) = rendered {
+                    rendered.is_dirty = true;
+                }
+            }
+        }
+    }
 }
 
 /// Observer that listens for chunks being spawned, and adds them to their
@@ -46,6 +75,7 @@ pub(super) fn chunk_spawned(
     trigger: On<Add<BChunk>>,
     chunks: Query<(Entity, &BChunk, &ChildOf)>,
     mut worlds: Query<&mut BWorld>,
+    mut edges: Query<(Option<&mut BChunkCulling>, Option<&mut RenderedChunk>)>,
     mut commands: Commands,
 ) {
     let Ok((chunk_entity, chunk, ChildOf(world_entity))) = chunks.get(trigger.entity) else {
@@ -73,6 +103,7 @@ pub(super) fn chunk_spawned(
         );
         commands.entity(old_chunk).despawn();
     }
+    world.invalidate_neighbour_edges(chunk.pos(), &mut edges);
 }
 
 /// Observer that listens for chunks being despawned, and removes them from
@@ -81,6 +112,7 @@ pub(super) fn chunk_despawned(
     trigger: On<Remove<BChunk>>,
     chunks: Query<(&BChunk, &ChildOf)>,
     mut worlds: Query<&mut BWorld>,
+    mut edges: Query<(Option<&mut BChunkCulling>, Option<&mut RenderedChunk>)>,
 ) {
     let Ok((chunk, ChildOf(world_entity))) = chunks.get(trigger.entity) else {
         return;
@@ -96,5 +128,6 @@ pub(super) fn chunk_despawned(
 
     if world.get_chunk(chunk.pos()) == Some(trigger.entity) {
         world.remove_chunk(chunk.pos());
+        world.invalidate_neighbour_edges(chunk.pos(), &mut edges);
     }
 }
