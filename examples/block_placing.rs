@@ -45,11 +45,12 @@ fn setup(
     ));
 
     // keep the blocks loaded
-    block_list.add_folder(asset_server.load_folder("blocks"));
+    block_list.add_folder(asset_server.load_folder("terrain/blocks"));
+    block_list.add_folder(asset_server.load_folder("placement/blocks"));
 
-    let air = asset_server.load("blocks/air.block");
-    let dirt = asset_server.load("blocks/dirt.block");
-    let grass = asset_server.load("blocks/grass.block");
+    let air = asset_server.load("terrain/blocks/air.block");
+    let dirt = asset_server.load("terrain/blocks/dirt.block");
+    let grass = asset_server.load("terrain/blocks/grass.block");
 
     let world = commands
         .spawn((
@@ -59,11 +60,11 @@ fn setup(
         ))
         .id();
 
-    for cx in -1 ..= 1 {
-        for cz in -1 ..= 1 {
+    for cx in -1..=1 {
+        for cz in -1..=1 {
             let mut chunk = BChunk::new(ChunkPos::new(cx, 0, cz), air.clone());
-            for x in 0 .. 16 {
-                for z in 0 .. 16 {
+            for x in 0..16 {
+                for z in 0..16 {
                     chunk.set_block_unchecked(LocalPos::new(x, 0, z), &dirt);
                     chunk.set_block_unchecked(LocalPos::new(x, 1, z), &grass);
                 }
@@ -96,7 +97,7 @@ fn place_block(
 
         let pos = hovered.pos.shift(hovered.face);
 
-        let debug = asset_server.load("blocks/debug.block");
+        let debug = asset_server.load("placement/blocks/debug.block");
         let _ = chunk_editor.set_block(world, pos, &debug);
     }
 }
@@ -116,7 +117,7 @@ fn destroy_block(
             continue;
         };
 
-        let air = asset_server.load("blocks/air.block");
+        let air = asset_server.load("terrain/blocks/air.block");
         let _ = chunk_editor.set_block(world, hovered.pos, &air);
     }
 }

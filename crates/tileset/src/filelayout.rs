@@ -1,3 +1,5 @@
+use bones_cubed_common::ContentId;
+
 use bevy::material::AlphaMode;
 use serde::{Deserialize, Serialize};
 
@@ -56,14 +58,13 @@ impl From<AlphaModeLayout> for AlphaMode {
 }
 
 /// The file layout for a tile definition.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TileLayout {
     /// The name of the tile.
     pub name: String,
 
-    /// The texture of the tile, which is a path to the tile's texture relative
-    /// to the tileset file.
+    /// The content ID of the tile's PNG texture.
     ///
     /// Texture must be the same size as the tileset.
-    pub texture: String,
+    pub texture: ContentId,
 }

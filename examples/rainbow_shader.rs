@@ -3,19 +3,14 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup,
-    RenderPipelineDescriptor,
-    SpecializedMeshPipelineError,
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::tileset::RegisterTilesetMaterialExt;
 use bones_cubed::tileset::material::{
-    ATTRIBUTE_UV_LAYER,
-    DefaultTilesetMaterial,
-    TilesetMaterial,
-    TilesetMaterialSettings,
+    ATTRIBUTE_UV_LAYER, DefaultTilesetMaterial, TilesetMaterial, TilesetMaterialSettings,
     UseTileset,
 };
 use bones_cubed::world::mesh::{TerrainMesh, TerrainQuad, TerrainVertex};
@@ -66,11 +61,11 @@ impl Material for RainbowMaterial {
     // Our custom shader asset:
 
     fn vertex_shader() -> ShaderRef {
-        "shaders/rainbow.wesl".into()
+        "rainbow/shaders/rainbow.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "shaders/rainbow.wesl".into()
+        "rainbow/shaders/rainbow.wesl".into()
     }
 
     // Because tilesets use additional vertex attributes, the prepass shaders
@@ -154,7 +149,7 @@ fn setup(asset_server: Res<AssetServer>, mut meshes: ResMut<Assets<Mesh>>, mut c
     commands.spawn((
         Transform::default(),
         Mesh3d(meshes.add(terrain)),
-        UseTileset(asset_server.load("tilesets/rainbow/rainbow.tiles")),
+        UseTileset(asset_server.load("rainbow/tilesets/rainbow/rainbow.tiles")),
     ));
 }
 

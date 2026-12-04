@@ -7,3 +7,7 @@ license.workspace = true
 [dependencies]
 bevy = { workspace = true, features = ["bevy_asset", "bevy_color", "bevy_mesh"] }
 thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+ron.workspace = true

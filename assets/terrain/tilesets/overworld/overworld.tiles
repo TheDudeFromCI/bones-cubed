@@ -5,19 +5,19 @@ Tileset(
     tiles: [
         (
             name: "grass",
-            texture: "textures/grass.png"
+            texture: "<texture:terrain:overworld/grass>"
         ),
         (
             name: "grass_side",
-            texture: "textures/grass_side.png"
+            texture: "<texture:terrain:overworld/grass_side>"
         ),
         (
             name: "dirt",
-            texture: "textures/dirt.png"
+            texture: "<texture:terrain:overworld/dirt>"
         ),
         (
             name: "vase",
-            texture: "textures/vase.png"
+            texture: "<texture:terrain:overworld/vase>"
         ),
     ]
 )

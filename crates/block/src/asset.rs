@@ -3,7 +3,7 @@ use bevy::asset::{AssetLoader, LoadContext, LoadDirectError, ReadAssetBytesError
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed_blockbench::BlockbenchError;
-use bones_cubed_common::asset::RelativePathError;
+use bones_cubed_common::ContentIdError;
 use ron::extensions::Extensions;
 
 use crate::filelayout::{BlockFileLayout, BlockModelLayout};
@@ -146,7 +146,7 @@ pub enum BlockLoaderError {
         tileset: String,
     },
 
-    /// An error occurred while resolving a relative path from the block file.
+    /// An error occurred while resolving a content ID from the block file.
     #[error("Relative path error: {0}")]
-    PathError(#[from] RelativePathError),
+    PathError(#[from] ContentIdError),
 }

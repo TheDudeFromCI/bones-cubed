@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bevy::asset::{Handle, LoadContext};
 use bevy::prelude::{Color, Transform, Vec2};
 use bones_cubed_blockbench::{StaticVertex, read_static_faces};
-use bones_cubed_common::asset::ContextRelativePathEtx;
+use bones_cubed_common::ContentKind;
 use bones_cubed_common::mesh::{TerrainMesh, TerrainQuad, TerrainTriangle, TerrainVertex};
 use bones_cubed_tileset::material::Tileset;
 
@@ -30,7 +30,7 @@ pub(crate) async fn load(
     properties: CustomPropertiesLayout,
     ctx: &mut LoadContext<'_>,
 ) -> Result<BlockModel, BlockLoaderError> {
-    let path = ctx.get_relative_path(&properties.model)?;
+    let path = properties.model.resolve(ctx, ContentKind::Model)?;
     let faces = read_static_faces(&ctx.read_asset_bytes(path).await?)?;
     let tileset = LoadedBlockTileset::load(ctx, &properties.tileset).await?;
     let layers = properties

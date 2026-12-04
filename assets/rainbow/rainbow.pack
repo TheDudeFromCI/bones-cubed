@@ -1,0 +1,5 @@
+Pack(
+    name: "rainbow",
+    tilesets: ["<tileset:rainbow:rainbow/rainbow>"],
+    assets: ["<texture:rainbow:rainbow/white>", "<shader:rainbow:rainbow>"],
+)

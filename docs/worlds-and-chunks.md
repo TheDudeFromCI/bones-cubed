@@ -98,7 +98,7 @@ fn place_debug_block(
     mut writer: BChunkWriter,
 ) {
     let pos = BlockPos::new(3, 2, -7);
-    let debug = asset_server.load("blocks/debug.block");
+    let debug = asset_server.load("placement/blocks/debug.block");
 
     for world in &worlds {
         let _ = writer.set_block(world, pos, &debug);
@@ -119,7 +119,7 @@ referred to by a compact `BlockID`.
 ```rust
 fn setup(asset_server: Res<AssetServer>, mut blocks: ResMut<BlockList>) {
     blocks.add_folder(asset_server.load_folder("blocks"));
-    let id = blocks.add(asset_server.load("blocks/special.block"));
+    let id = blocks.add(asset_server.load("placement/blocks/special.block"));
 }
 
 fn wait(blocks: Res<BlockList>) {

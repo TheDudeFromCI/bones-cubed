@@ -7,13 +7,13 @@ animation state.
 
 ## Defining an actor
 
-Create a `.actor` file next to the `.bbmodel` (see
+Create a `.actor` file in the pack’s `actors/` folder (see
 [Asset Formats](assets.md#actors-actor)):
 
 ```ron
 Actor(
     name: "Proto",
-    model: "proto.bbmodel",
+    model: "<model:placement:proto>",
     fixed: false,
     default_animation: "idle",
 )
@@ -35,7 +35,7 @@ actors expose their size for gameplay systems to use.
 use bones_cubed::actor::scene::ActorInstance;
 
 commands.spawn((
-    ActorInstance(asset_server.load("actors/proto.actor")),
+    ActorInstance(asset_server.load("placement/actors/proto.actor")),
     Transform::from_xyz(0.0, 0.0, 0.0),
 ));
 ```
@@ -98,11 +98,11 @@ use bones_cubed::actor::scene::{
 ActorAppearance {
     overlays: vec![ActorTextureOverlay {
         texture_slot: 0,
-        image: asset_server.load("actors/proto-tattoo.png"),
+        image: asset_server.load("placement/textures/proto-tattoo.png"),
     }],
     bone_edits: vec![ActorBoneEdit {
         target: "head".into(),
-        model: asset_server.load("actors/proto-parts.bbmodel"),
+        model: asset_server.load("placement/models/proto-parts.bbmodel"),
         source_group: "hat".into(),
         mode: BoneEditMode::Extend,
         offset: Transform::IDENTITY,

@@ -1,5 +1,5 @@
 use bevy::asset::{Handle, LoadContext};
-use bones_cubed_common::asset::ContextRelativePathEtx;
+use bones_cubed_common::{ContentId, ContentKind};
 use bones_cubed_tileset::asset::TilesetLoaderSettings;
 use bones_cubed_tileset::material::Tileset;
 
@@ -16,9 +16,9 @@ impl LoadedBlockTileset {
     /// tileset for block models.
     pub(super) async fn load(
         ctx: &mut LoadContext<'_>,
-        relative_path: &str,
+        id: &ContentId,
     ) -> Result<Self, BlockLoaderError> {
-        let tileset_path = ctx.get_relative_path(relative_path)?;
+        let tileset_path = id.resolve(ctx, ContentKind::Tileset)?;
 
         // Because immediate loading bypasses the asset_server, we have to load
         // the tileset manually here to get access to its tile names. Sadly, this means

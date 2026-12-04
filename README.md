@@ -58,7 +58,7 @@ fn main() {
 
 fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     let world = commands.spawn((BWorld::default(), Visibility::default())).id();
-    let dirt = asset_server.load("blocks/dirt.block");
+    let dirt = asset_server.load("terrain/blocks/dirt.block");
     commands.spawn((ChildOf(world), BChunk::new(ChunkPos::new(0, 0, 0), dirt), RenderedChunk::default()));
     // ...plus a camera and a light
 }

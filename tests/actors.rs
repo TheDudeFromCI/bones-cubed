@@ -21,10 +21,11 @@ use bones_cubed::actor::scene::{
     ActorAppearance, ActorBoneEdit, ActorInstance, ActorTextureOverlay, BoneEditMode,
 };
 use bones_cubed::block::asset::Block;
+use bones_cubed::common::ContentId;
 use bones_cubed::tileset::material::Tileset;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
-use bones_cubed::world::pack::{Pack, PlacementEntry};
+use bones_cubed::world::pack::{ContentRegistry, Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::LocalPos;
 use bones_cubed::world::world::BWorld;
@@ -33,27 +34,46 @@ use bones_cubed::world::world::BWorld;
 fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let root = Dir::default();
     root.insert_asset_text(
-        Path::new("packs/test.pack"),
+        Path::new("test/test.pack"),
         r#"Pack(
-            name: "Test Pack",
+            name: "test",
             version: "1.2.3",
             description: "Pack loading fixture",
-            blocks: ["../air.block"],
-            actors: ["../fixed.actor", "../dynamic.actor", "../default.actor"],
-            tilesets: ["../test.tiles"],
-            assets: ["../extra.png"],
+            blocks: ["<block:test:air>"],
+            actors: ["<actor:test:fixed>", "<actor:test:dynamic>", "<actor:test:default>"],
+            tilesets: ["<tileset:test:test>"],
+            assets: ["<texture:test:extra>"],
         )"#,
     );
+    for (path, contents) in [
+        ("missing/missing.pack", r#"Pack()"#),
+        ("wrong/wrong.pack", r#"Pack(name: "other")"#),
+        ("bad:name/bad.pack", r#"Pack(name: "bad:name")"#),
+        (
+            "foreign/foreign.pack",
+            r#"Pack(name: "foreign", blocks: ["<block:test:air>"])"#,
+        ),
+        (
+            "legacy/legacy.pack",
+            r#"Pack(name: "legacy", assets: ["textures/extra.jpg"])"#,
+        ),
+        (
+            "kind/kind.pack",
+            r#"Pack(name: "kind", blocks: ["<texture:kind:extra>"])"#,
+        ),
+    ] {
+        root.insert_asset_text(Path::new(path), contents);
+    }
     root.insert_asset_text(
-        Path::new("air.block"),
+        Path::new("test/blocks/air.block"),
         r#"Block(name: "Air", model: Empty)"#,
     );
     for (path, definition) in [
         (
-            "fixed.actor",
+            "test/actors/fixed.actor",
             r#"Actor(
                 name: "Fixed",
-                model: "proto.bbmodel",
+                model: "<model:test:proto>",
                 default_animation: "idle",
                 fixed: true,
                 size: [1, 2, 1],
@@ -61,36 +81,39 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
             )"#,
         ),
         (
-            "dynamic.actor",
-            r#"Actor(model: "proto.bbmodel", fixed: false, size: [2, 1, 3])"#,
-        ),
-        ("default.actor", r#"Actor(model: "proto.bbmodel")"#),
-        (
-            "invalid.actor",
-            r#"Actor(model: "proto.bbmodel", fixed: "true")"#,
+            "test/actors/dynamic.actor",
+            r#"Actor(model: "<model:test:proto>", fixed: false, size: [2, 1, 3])"#,
         ),
         (
-            "zero-size.actor",
-            r#"Actor(model: "proto.bbmodel", size: [1, 0, 1])"#,
+            "test/actors/default.actor",
+            r#"Actor(model: "<model:test:proto>")"#,
         ),
         (
-            "short-size.actor",
-            r#"Actor(model: "proto.bbmodel", size: [1, 2])"#,
+            "test/actors/invalid.actor",
+            r#"Actor(model: "<model:test:proto>", fixed: "true")"#,
+        ),
+        (
+            "test/actors/zero-size.actor",
+            r#"Actor(model: "<model:test:proto>", size: [1, 0, 1])"#,
+        ),
+        (
+            "test/actors/short-size.actor",
+            r#"Actor(model: "<model:test:proto>", size: [1, 2])"#,
         ),
     ] {
         root.insert_asset_text(Path::new(path), definition);
     }
     root.insert_asset(
-        Path::new("proto.bbmodel"),
-        include_bytes!("../assets/actors/proto.bbmodel").as_slice(),
+        Path::new("test/models/proto.bbmodel"),
+        include_bytes!("../assets/placement/models/proto.bbmodel").as_slice(),
     );
     root.insert_asset_text(
-        Path::new("test.tiles"),
-        r#"Tileset(name: "Test Tiles", size: 16, tiles: [(name: "dirt", texture: "extra.png")])"#,
+        Path::new("test/tilesets/test.tiles"),
+        r#"Tileset(name: "Test Tiles", size: 16, tiles: [(name: "dirt", texture: "<texture:test:extra>")])"#,
     );
     root.insert_asset(
-        Path::new("extra.png"),
-        include_bytes!("../assets/tilesets/overworld/textures/dirt.png").as_slice(),
+        Path::new("test/textures/extra.png"),
+        include_bytes!("../assets/terrain/textures/overworld/dirt.png").as_slice(),
     );
 
     let mut app = App::new();
@@ -111,10 +134,22 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     .add_message::<PointerHits>();
 
     let server = app.world().resource::<AssetServer>();
-    let pack: Handle<Pack> = server.load("packs/test.pack");
-    let invalid: Handle<Actor> = server.load("invalid.actor");
-    let zero_size: Handle<Actor> = server.load("zero-size.actor");
-    let short_size: Handle<Actor> = server.load("short-size.actor");
+    let pack: Handle<Pack> = server.load("test/test.pack");
+    let invalid: Handle<Actor> = server.load("test/actors/invalid.actor");
+    let zero_size: Handle<Actor> = server.load("test/actors/zero-size.actor");
+    let short_size: Handle<Actor> = server.load("test/actors/short-size.actor");
+    let invalid_packs: Vec<Handle<Pack>> = [
+        "missing/missing.pack",
+        "wrong/wrong.pack",
+        "bad:name/bad.pack",
+        "foreign/foreign.pack",
+        "legacy/legacy.pack",
+        "kind/kind.pack",
+    ]
+    .into_iter()
+    .map(|path| server.load(path))
+    .collect();
+    let unlisted: Handle<BlockbenchModel> = server.load("test/models/proto.bbmodel");
     let start = Instant::now();
     loop {
         app.update();
@@ -122,6 +157,9 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         if server.is_loaded_with_dependencies(pack.id())
             && [&invalid, &zero_size, &short_size]
                 .into_iter()
+                .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
+            && invalid_packs
+                .iter()
                 .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
         {
             break;
@@ -155,7 +193,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     };
     let world = app.world();
     let pack = world.resource::<Assets<Pack>>().get(&pack).unwrap();
-    assert_eq!(pack.name(), Some("Test Pack"));
+    assert_eq!(pack.name(), "test");
     assert_eq!(pack.version(), Some("1.2.3"));
     assert_eq!(pack.description(), Some("Pack loading fixture"));
     let [tileset] = pack.tilesets() else {
@@ -181,6 +219,21 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .try_typed::<Image>()
         .unwrap();
     assert!(world.resource::<Assets<Image>>().contains(&image));
+    let registry = world.resource::<ContentRegistry>();
+    assert!(registry.contains_pack("test"));
+    assert!(!registry.contains_pack("wrong"));
+    for (value, asset) in [
+        ("<block:test:air>", block.id().untyped()),
+        ("<actor:test:dynamic>", dynamic_actor.id().untyped()),
+        ("<tileset:test:test>", tileset.id().untyped()),
+        ("<texture:test:extra>", image.id().untyped()),
+    ] {
+        let id: ContentId = value.parse().unwrap();
+        assert_eq!(registry.handle(&id).unwrap().id(), asset);
+        assert_eq!(registry.id(asset), Some(&id));
+    }
+    assert!(registry.id(unlisted.id()).is_none());
+
     let blocks = world.resource::<Assets<Block>>();
     assert_eq!(blocks.get(block).unwrap().name(), "Air");
     assert_eq!(blocks.get(marker).unwrap().name(), "Fixed");
@@ -192,7 +245,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     assert!(fixed_definition.is_fixed());
     assert_eq!(fixed_definition.size(), UVec3::new(1, 2, 1));
     assert_eq!(types.size(marker), Some(fixed_definition.size()));
-    assert_eq!(fixed_definition.model_path(), Some("proto.bbmodel"));
+    assert_eq!(fixed_definition.model_path(), Some("<model:test:proto>"));
     assert_eq!(fixed_definition.get_default_animation(), Some("idle"));
     assert_eq!(fixed_definition.get_property("interaction"), Some("toggle"));
     assert_eq!(fixed_definition.get_property("fixed"), Some("true"));
@@ -263,11 +316,11 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
     )));
     let world = app.world_mut();
     let server = world.resource::<AssetServer>();
-    let proto = server.load("actors/proto.actor");
-    let parts = server.load("actors/proto-parts.bbmodel");
+    let proto = server.load("placement/actors/proto.actor");
+    let parts = server.load("placement/models/proto-parts.bbmodel");
     let overlay = ActorTextureOverlay {
         texture_slot: 0,
-        image: server.load("actors/proto-tattoo.png"),
+        image: server.load("placement/textures/proto-tattoo.png"),
     };
     let base = world.spawn(ActorInstance(proto.clone())).id();
     let tattoo = world

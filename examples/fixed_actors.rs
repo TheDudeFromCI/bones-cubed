@@ -73,7 +73,7 @@ fn setup(assets: Res<AssetServer>, mut commands: Commands) {
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, FRAC_PI_4, -FRAC_PI_4, 0.0)),
     ));
-    commands.insert_resource(PendingPalette(assets.load("placement.pack")));
+    commands.insert_resource(PendingPalette(assets.load("placement/placement.pack")));
 }
 
 fn load_palette(
@@ -98,8 +98,8 @@ fn load_palette(
         return;
     };
     commands.remove_resource::<PendingPalette>();
-    let air = assets.load("blocks/air.block");
-    let grass = assets.load("blocks/grass.block");
+    let air = assets.load("terrain/blocks/air.block");
+    let grass = assets.load("terrain/blocks/grass.block");
 
     let world = commands
         .spawn((

@@ -1,3 +1,5 @@
+use bones_cubed_common::ContentId;
+
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -6,7 +8,7 @@ use serde::Deserialize;
 #[serde(rename = "Actor", deny_unknown_fields)]
 pub(super) struct ActorFileLayout {
     pub name: Option<Box<str>>,
-    pub model: Box<str>,
+    pub model: ContentId,
     pub default_animation: Option<Box<str>>,
     pub fixed: Option<bool>,
     pub size: Option<Vec<u32>>,

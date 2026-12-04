@@ -31,5 +31,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, FRAC_PI_4, -FRAC_PI_4)),
     ));
 
-    commands.spawn(RenderedBlock(asset_server.load("blocks/debug.block")));
+    commands.spawn(RenderedBlock(
+        asset_server.load("placement/blocks/debug.block"),
+    ));
 }

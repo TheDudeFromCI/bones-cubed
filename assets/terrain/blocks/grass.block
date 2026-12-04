@@ -2,7 +2,7 @@ Block(
     name: "Grass",
     properties: { "surface": "grass" },
     model: Cube(
-        tileset: "../tilesets/overworld/overworld.tiles",
+        tileset: "<tileset:terrain:overworld/overworld>",
 
         top: (
             tile: "grass",

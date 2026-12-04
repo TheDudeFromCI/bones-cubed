@@ -5,7 +5,7 @@ the tile's layer of the texture array and multiplies it by the vertex colour.
 To use your own shader, write a material and name it in the tileset file.
 
 A complete working version is in `examples/rainbow_shader.rs` and
-`assets/shaders/rainbow.wesl`.
+`assets/rainbow/shaders/rainbow.wesl`.
 
 ## 1. Define the material
 
@@ -50,8 +50,8 @@ built-in prepass shaders as well:
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, DefaultTilesetMaterial};
 
 impl Material for RainbowMaterial {
-    fn vertex_shader() -> ShaderRef { "shaders/rainbow.wesl".into() }
-    fn fragment_shader() -> ShaderRef { "shaders/rainbow.wesl".into() }
+    fn vertex_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
+    fn fragment_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
 
     fn prepass_vertex_shader() -> ShaderRef {
         DefaultTilesetMaterial::prepass_vertex_shader()
@@ -117,7 +117,7 @@ Tileset(
     name: "Rainbow",
     size: 16,
     material: "rainbow",
-    tiles: [(name: "rainbow", texture: "textures/white.png")],
+    tiles: [(name: "rainbow", texture: "<texture:rainbow:rainbow/white>")],
 )
 ```
 

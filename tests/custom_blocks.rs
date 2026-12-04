@@ -24,7 +24,7 @@ use bones_cubed::world::world::BWorld;
 fn block_loader_reads_custom_properties_and_solidity_override() {
     let root = Dir::default();
     root.insert_asset_text(
-        Path::new("barrier.block"),
+        Path::new("test/blocks/barrier.block"),
         r#"Block(
             name: "Invisible Barrier",
             model: Empty,
@@ -42,7 +42,10 @@ fn block_loader_reads_custom_properties_and_solidity_override() {
     .init_asset::<Block>()
     .init_asset_loader::<BlockAssetLoader>();
 
-    let handle: Handle<Block> = app.world().resource::<AssetServer>().load("barrier.block");
+    let handle: Handle<Block> = app
+        .world()
+        .resource::<AssetServer>()
+        .load("test/blocks/barrier.block");
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         app.update();
@@ -84,9 +87,9 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
 
     let world = app.world_mut();
     let server = world.resource::<AssetServer>();
-    let air: Handle<Block> = server.load("blocks/air.block");
-    let dirt: Handle<Block> = server.load("blocks/dirt.block");
-    let vase: Handle<Block> = server.load("blocks/vase.block");
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let vase: Handle<Block> = server.load("terrain/blocks/vase.block");
     let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
     chunk.set_block_unchecked(LocalPos::new(4, 3, 5), &dirt);
     chunk.set_block_unchecked(LocalPos::new(4, 4, 5), &vase);
@@ -116,7 +119,10 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
             assert_eq!(sub_meshes.len(), 1);
             break (tileset.clone(), sub_mesh);
         }
-        assert!(start.elapsed() < Duration::from_secs(5), "chunk mesh did not load");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "chunk mesh did not load"
+        );
         thread::sleep(Duration::from_millis(2));
     };
 
@@ -158,7 +164,7 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
         positions
             .iter()
             .zip(layers)
-            .filter(move |(p, layer)| **layer == vase_layer && (x .. x + 1.0).contains(&p[0]))
+            .filter(move |(p, layer)| **layer == vase_layer && (x..x + 1.0).contains(&p[0]))
             .map(|(p, _)| Vec3::from_array(*p))
             .collect::<Vec<_>>()
     };
@@ -167,7 +173,7 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     assert!(!first.is_empty());
     assert_eq!(first.len(), second.len());
     for (a, b) in first.into_iter().zip(second) {
-        assert!((4.0 .. 5.0).contains(&a.y) && (5.0 .. 6.0).contains(&a.z));
+        assert!((4.0..5.0).contains(&a.y) && (5.0..6.0).contains(&a.z));
         assert!((a + 3.0 * Vec3::X).abs_diff_eq(b, 1e-5));
     }
     let indices = mesh.indices().unwrap();

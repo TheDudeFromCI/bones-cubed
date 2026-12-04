@@ -1,7 +1,7 @@
 Block(
     name: "Debug",
     model: Cube(
-        tileset: "../tilesets/debug/debug.tiles",
+        tileset: "<tileset:placement:debug/debug>",
 
         top: (
             tile: "top",

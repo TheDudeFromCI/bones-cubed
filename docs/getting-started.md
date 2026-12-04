@@ -45,35 +45,37 @@ fn main() {
 ## 3. Create assets
 
 Bones³ needs a tileset (textures) and some blocks (which reference tiles).
-Assets go in your app's `assets/` folder.
+Put these assets in a pack folder under your app's `assets/` directory.
+The sample uses the `terrain` pack. Its PNG files are under
+`assets/terrain/textures/overworld/`.
 
-`assets/tilesets/overworld/overworld.tiles`:
+`assets/terrain/tilesets/overworld/overworld.tiles`:
 
 ```ron
 Tileset(
     name: "Overworld",
     size: 16,
     tiles: [
-        (name: "grass",      texture: "textures/grass.png"),
-        (name: "grass_side", texture: "textures/grass_side.png"),
-        (name: "dirt",       texture: "textures/dirt.png"),
+        (name: "grass",      texture: "<texture:terrain:overworld/grass>"),
+        (name: "grass_side", texture: "<texture:terrain:overworld/grass_side>"),
+        (name: "dirt",       texture: "<texture:terrain:overworld/dirt>"),
     ]
 )
 ```
 
-`assets/blocks/air.block`:
+`assets/terrain/blocks/air.block`:
 
 ```ron
 Block(name: "Air", model: Empty)
 ```
 
-`assets/blocks/grass.block`:
+`assets/terrain/blocks/grass.block`:
 
 ```ron
 Block(
     name: "Grass",
     model: Cube(
-        tileset: "../tilesets/overworld/overworld.tiles",
+        tileset: "<tileset:terrain:overworld/overworld>",
         top:    (tile: "grass"),
         bottom: (tile: "dirt"),
         north:  (tile: "grass_side"),
@@ -101,8 +103,8 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     ));
     commands.spawn((DirectionalLight::default(), Transform::from_xyz(1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y)));
 
-    let air = asset_server.load("blocks/air.block");
-    let grass = asset_server.load("blocks/grass.block");
+    let air = asset_server.load("terrain/blocks/air.block");
+    let grass = asset_server.load("terrain/blocks/grass.block");
 
     // A chunk is 16x16x16 blocks, created filled with one block type.
     let mut chunk = BChunk::new(ChunkPos::new(0, 0, 0), air);

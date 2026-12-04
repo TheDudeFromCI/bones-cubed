@@ -1,9 +1,0 @@
-Pack(
-    name: "Placement Example",
-    version: "1.0.0",
-    description: "Sample blocks, tilesets, and Blockbench actors",
-    blocks: ["blocks/debug.block"],
-    actors: ["actors/door.actor", "actors/sign.actor", "actors/proto.actor"],
-    tilesets: ["tilesets/debug/debug.tiles"],
-    assets: ["actors/proto-tattoo.png"],
-)

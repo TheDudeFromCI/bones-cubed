@@ -1,3 +1,5 @@
+use bones_cubed_common::ContentId;
+
 use std::collections::HashMap;
 
 use serde::Deserialize;
@@ -36,16 +38,15 @@ pub enum BlockModelLayout {
 
 #[derive(Debug, Deserialize)]
 pub struct CustomPropertiesLayout {
-    pub model: String,
-    pub tileset: String,
+    pub model: ContentId,
+    pub tileset: ContentId,
     pub tiles: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct CubePropertiesLayout {
-    /// The path to the tileset to use for this block type, relative to the
-    /// block asset file.
-    pub tileset: String,
+    /// The content ID of the tileset used by this block.
+    pub tileset: ContentId,
 
     /// The layout of the top face of the cube.
     pub top: BlockTextureLayout,

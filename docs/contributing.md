@@ -19,7 +19,7 @@ Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
 | `rainbow_shader` | `cargo run --example rainbow_shader`      | A custom `TilesetMaterial`. |
 | `actors`         | `cargo run --example actors`              | Blockbench actors with appearance edits. **Space** switches animation. |
-| `fixed_actors`   | `cargo run --example fixed_actors`        | Placement palette from `assets/placement.pack`. **1–3** select the first three items, **Tab** cycles through all items, **F** places, **Q** removes a block or fixed actor, and **E** interacts. |
+| `fixed_actors`   | `cargo run --example fixed_actors`        | Placement palette from `assets/placement/placement.pack`. **1–3** select the first three items, **Tab** cycles through all items, **F** places, **Q** removes a block or fixed actor, and **E** interacts. |
 
 Add `--features gizmos-all` to any example to see chunk borders and the hovered
 block outline.

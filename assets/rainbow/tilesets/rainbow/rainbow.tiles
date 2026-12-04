@@ -6,7 +6,7 @@ Tileset(
     tiles: [
         (
             name: "rainbow",
-            texture: "textures/white.png"
+            texture: "<texture:rainbow:rainbow/white>"
         ),
     ]
 )

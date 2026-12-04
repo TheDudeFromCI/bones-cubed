@@ -45,9 +45,9 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, FRAC_PI_4, -FRAC_PI_4)),
     ));
 
-    let air = asset_server.load("blocks/air.block");
-    let grass = asset_server.load("blocks/grass.block");
-    let dirt = asset_server.load("blocks/dirt.block");
+    let air = asset_server.load("terrain/blocks/air.block");
+    let grass = asset_server.load("terrain/blocks/grass.block");
+    let dirt = asset_server.load("terrain/blocks/dirt.block");
 
     let chunk = commands
         .spawn((
@@ -70,9 +70,9 @@ fn update(time: Res<Time>, block_list: Res<BlockList>, mut chunk_editor: BChunkW
 
     let mut editor = chunk_editor.chunk_mut(block_list.chunk).unwrap();
 
-    for x in 0 .. 16 {
-        for y in 0 .. 16 {
-            for z in 0 .. 16 {
+    for x in 0..16 {
+        for y in 0..16 {
+            for z in 0..16 {
                 let a = (x as f32 * 0.5 + t).sin() * 0.5;
                 let b = (z as f32 * 0.5 + t * PI).cos() * 0.5;
                 let c = a + b + 3.0;
