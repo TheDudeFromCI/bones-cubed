@@ -246,8 +246,13 @@ reports as loaded once its blocks and free actors are ready. Its footprint
 is restored when every occupied chunk has loaded. While a fixed actor waits
 for another chunk, saving writes the chunk cells and preserves the actor row.
 
-Save and load methods return a request ID. Poll `SqliteWorld::poll()` to receive the
-open, save and load results and any fixed actor placement errors. Opening the
+Call `SqliteWorld::unload(pos)` to unload a chunk, free actors in that
+chunk, and fixed actors whose footprints touch it. Fixed actors wait for
+the missing chunks before their footprints are restored. The database keeps
+the actor rows. Unloading discards unsaved changes and logs a warning.
+
+Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
+open, save, load and unload results and any fixed actor placement errors. Opening the
 database and committing transactions run on a worker thread. The ECS plugin
 takes save snapshots and applies loaded chunks in `Last`. Loading reports an
 error if a required pack is missing or a block ID has no registered handle.

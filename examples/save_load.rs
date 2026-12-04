@@ -70,7 +70,6 @@ fn finish_setup(
 }
 
 fn control_world(
-    mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
     demo: Option<Res<DemoWorld>>,
     file: Option<ResMut<SqliteWorld>>,
@@ -84,8 +83,8 @@ fn control_world(
         file.save_world();
         file.save_actors();
     } else if keys.just_pressed(KeyCode::KeyL) {
-        if let Some(chunk) = worlds.get(demo.0).unwrap().get_chunk(pos) {
-            commands.entity(chunk).despawn();
+        if worlds.get(demo.0).unwrap().get_chunk(pos).is_some() {
+            file.unload(pos);
         }
         file.load(pos);
     }
@@ -99,6 +98,7 @@ fn report_events(file: Option<ResMut<SqliteWorld>>) {
         match event {
             WorldFileEvent::Opened(result) => info!("Open result: {result:?}"),
             WorldFileEvent::Saved(_, result) => info!("Save result: {result:?}"),
+            WorldFileEvent::Unloaded(_, result) => result.expect("unload chunk"),
             WorldFileEvent::Loaded(_, result) => info!("Load result: {result:?}"),
             WorldFileEvent::FixedActorFailed(_, error) => error!("{error}"),
         }

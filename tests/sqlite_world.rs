@@ -187,6 +187,14 @@ fn load(app: &mut App, pos: ChunkPos) -> Result<Entity, WorldFileError> {
     }
 }
 
+fn unload(app: &mut App, pos: ChunkPos) {
+    let request = app.world_mut().resource_mut::<SqliteWorld>().unload(pos);
+    match event(app) {
+        WorldFileEvent::Unloaded(id, result) if id == request => result.unwrap(),
+        other => panic!("unexpected unload event: {other:?}"),
+    }
+}
+
 #[test]
 fn world_round_trip_with_cross_chunk_fixed_actor() {
     let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
@@ -383,6 +391,29 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     db.execute_batch("DROP TRIGGER fail_actor_update;").unwrap();
     saved(&mut app);
     assert!(app.world().get::<Unsaved>(restored).is_none());
+
+    assert!(matches!(load(&mut app, upper), Err(WorldFileError::AlreadyLoaded(pos)) if pos == upper));
+    app.world_mut().get_mut::<Health>(fixed).unwrap().0 = 88;
+    app.world_mut().get_mut::<Health>(restored).unwrap().0 = 89;
+    unload(&mut app, upper);
+    assert!(app.world().get_entity(top).is_err());
+    assert!(app.world().get_entity(restored).is_err());
+    assert!(app.world().get_entity(fixed).is_err());
+    assert!(
+        app.world().get::<BChunk>(base_entity).unwrap()
+            .get_fixed_actor(anchor.local_pos()).is_none()
+    );
+    let reloaded_top = load(&mut app, upper).unwrap();
+    let ecs = app.world_mut();
+    let fixed = ecs.get::<BChunk>(reloaded_top).unwrap().get_fixed_actor(border).unwrap();
+    assert_eq!(ecs.get::<ActorUuid>(fixed), Some(&fixed_uuid));
+    assert_eq!(ecs.get::<Health>(fixed).unwrap().0, 43);
+    let mut actors = ecs.query_filtered::<(Entity, &ActorUuid), With<ActorInstance>>();
+    let live: Vec<_> = actors.iter(ecs).map(|(entity, uuid)| (entity, *uuid)).collect();
+    assert_eq!(live.len(), 2);
+    let restored = live.iter().find(|(_, uuid)| *uuid == moving_uuid).unwrap().0;
+    assert_eq!(ecs.get::<Health>(restored).unwrap().0, 12);
+    saved(&mut app);
 
     app.world_mut().despawn(restored);
     let start = Instant::now();

@@ -235,4 +235,5 @@ variety. Saved fields without a matching component survive load and save.
 
 In a SQLite world, an actor's first actor save inserts its row. Later actor
 saves write changes to its transform or registered state. Despawning an actor
-deletes its row. An actor restored from the file starts clean.
+deletes its row. Chunk unloading keeps the rows for unloaded actors.
+An actor restored from the file starts clean.

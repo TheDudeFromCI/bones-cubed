@@ -11,7 +11,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
-use self::storage::{LoadBatch, SaveBatch, Storage};
+use self::storage::{ActorRow, LoadBatch, SaveBatch, Storage};
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
@@ -79,6 +79,7 @@ pub enum WorldFileEvent {
     Opened(Result<()>),
     Saved(RequestId, Result<()>),
     Loaded(RequestId, Result<Entity>),
+    Unloaded(RequestId, Result<()>),
     /// The actor's footprint could not be restored when its chunks loaded.
     FixedActorFailed(RequestId, WorldFileError),
 }
@@ -94,9 +95,11 @@ pub struct SqliteWorld {
     next_id: u64,
     requests: VecDeque<(RequestId, Request)>,
     events: VecDeque<WorldFileEvent>,
+    loading: HashMap<RequestId, ChunkPos>,
     awaiting_assets: Vec<(RequestId, LoadBatch)>,
     awaiting_footprint: Vec<runtime::PendingFixed>,
     live_actors: HashMap<Entity, ActorUuid>,
+    fixed_rows: HashMap<ActorUuid, ActorRow>,
     pending_deletes: HashSet<ActorUuid>,
     saves: HashMap<RequestId, runtime::InFlightSave>,
 }
@@ -104,6 +107,7 @@ pub struct SqliteWorld {
 enum Request {
     Save(SaveSelection),
     Load(ChunkPos),
+    Unload(ChunkPos),
 }
 
 enum SaveSelection {
@@ -161,9 +165,11 @@ impl SqliteWorld {
             next_id: 0,
             requests: VecDeque::new(),
             events: VecDeque::new(),
+            loading: HashMap::new(),
             awaiting_assets: Vec::new(),
             awaiting_footprint: Vec::new(),
             live_actors: HashMap::new(),
+            fixed_rows: HashMap::new(),
             pending_deletes: HashSet::new(),
             saves: HashMap::new(),
         })
@@ -187,6 +193,11 @@ impl SqliteWorld {
     /// Queues loading a chunk and the actors anchored in it.
     pub fn load(&mut self, chunk: ChunkPos) -> RequestId {
         self.request(Request::Load(chunk))
+    }
+
+    /// Unloads a chunk and its actors while keeping their saved rows.
+    pub fn unload(&mut self, chunk: ChunkPos) -> RequestId {
+        self.request(Request::Unload(chunk))
     }
 
     /// Returns the next completed operation, if any.
