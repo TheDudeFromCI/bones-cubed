@@ -246,13 +246,18 @@ reports as loaded once its blocks and free actors are ready. Its footprint
 is restored when every occupied chunk has loaded. While a fixed actor waits
 for another chunk, saving writes the chunk cells and preserves the actor row.
 
-Call `SqliteWorld::unload(pos)` to unload a chunk, free actors in that
-chunk, and fixed actors whose footprints touch it. Fixed actors wait for
+Always use `SqliteWorld::unload(pos)` to unload chunks of a world with an open
+`SqliteWorld`. It unloads the chunk, free actors in that chunk, and fixed actors
+whose footprints touch it. Fixed actors wait for
 the missing chunks before their footprints are restored. The database keeps
 the actor rows. With auto-save enabled, unloading first commits modified
 chunks and actors that it will despawn. A failed write leaves them loaded.
 With auto-save disabled, unloading discards their unsaved changes and logs
 a warning.
+
+Despawning a chunk directly logs a warning and also despawns its child actors
+and any fixed actors whose footprints touch it. SQLite treats those actors as
+deleted and removes their rows on the next save.
 
 Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
 open, save, load and unload results and any fixed actor placement errors. Opening the

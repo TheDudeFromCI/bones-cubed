@@ -88,6 +88,8 @@ With `render` enabled, a block edit follows this path.
 
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
+- In an open SQLite world, despawning a chunk directly deletes the saved rows
+  for actors despawned with it. Use `SqliteWorld::unload` to preserve their rows.
 
 ## SQLite world files
 
@@ -95,7 +97,8 @@ The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
 The ECS side tracks chunk and actor changes, takes save snapshots, and applies
 worker results in `Last`. It sends actor row deletions by UUID when an actor
 despawns. Chunk saves leave existing actor rows in place. Chunk unloading
-releases the live actor entities and preserves their saved rows. With
+releases the live actor entities and preserves their saved rows. A despawn
+observer warns when a chunk of the open world is despawned directly. With
 auto-save enabled, unload waits for a successful write of modified entities.
 One worker connection uses WAL and a single transaction for each save request.
 When opening a world, the ECS validates its saved manifest against registered

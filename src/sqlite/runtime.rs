@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use bevy::asset::{LoadState, UntypedAssetId};
 use bevy::ecs::archetype::ArchetypeId;
+use bevy::ecs::lifecycle::Despawn;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
@@ -89,6 +90,35 @@ fn save_completed(file: &mut SqliteWorld, purpose: SavePurpose, id: RequestId, r
         }
         SavePurpose::Delete => {}
     }
+}
+
+pub(super) fn warn_on_chunk_despawn(
+    trigger: On<Despawn<BChunk>>,
+    file: Option<Res<SqliteWorld>>,
+    chunks: Query<(&BChunk, &ChildOf, Option<&Children>)>,
+    actors: Query<(), With<ActorInstance>>,
+) {
+    // The SQLite runtime scopes the resource out while it unloads a chunk.
+    let Some(file) = file else {
+        return;
+    };
+    let Ok((chunk, parent, children)) = chunks.get(trigger.entity) else {
+        return;
+    };
+    if parent.parent() != file.world {
+        return;
+    }
+    let removed: HashSet<_> = chunk
+        .blocks()
+        .filter_map(|(pos, _)| chunk.get_fixed_actor(pos))
+        .chain(children.into_iter().flat_map(|children| children.iter()))
+        .filter(|&entity| actors.contains(entity))
+        .collect();
+    warn!(
+        "SQLite chunk {} despawned without SqliteWorld::unload. This will delete {} actor(s).",
+        chunk.pos(),
+        removed.len()
+    );
 }
 
 pub(super) fn update(ecs: &mut World) {

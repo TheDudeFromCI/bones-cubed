@@ -11,6 +11,7 @@ use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::ecs::system::RunSystemOnce;
 #[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
+use bevy::log::{tracing, tracing_subscriber};
 #[cfg(feature = "render")]
 use bevy::mesh::MeshPlugin;
 #[cfg(feature = "render")]
@@ -517,6 +518,64 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[derive(Clone, Default)]
+struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn capture_warnings() -> (LogCapture, tracing::subscriber::DefaultGuard) {
+    let capture = LogCapture::default();
+    let writer = capture.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (capture, tracing::subscriber::set_default(subscriber))
+}
+
+#[test]
+fn directly_despawning_a_chunk_warns_about_deleted_actors() {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air = server.load("terrain/blocks/air.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let pos = ChunkPos::new(1, 2, 3);
+    let world = ecs.spawn(BWorld::default()).id();
+    let chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(pos, air.clone())))
+        .id();
+    ecs.spawn((ChildOf(chunk), ActorInstance(proto)));
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+
+    let (capture, _logs) = capture_warnings();
+    app.world_mut().despawn(chunk);
+    let bytes = capture.0.lock().unwrap();
+    let messages = String::from_utf8_lossy(&bytes);
+    assert!(
+        messages.contains(&format!(
+            "SQLite chunk {pos} despawned without SqliteWorld::unload. This will delete 1 actor(s)."
+        )),
+        "{messages}"
+    );
+
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn advance(app: &mut App, millis: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         millis,
@@ -645,30 +704,7 @@ fn open_manifest(
 
 #[test]
 fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
-    use bevy::log::{tracing, tracing_subscriber};
-
-    #[derive(Clone, Default)]
-    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let capture = LogCapture::default();
-    let writer = capture.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::WARN)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _logs = tracing::subscriber::set_default(subscriber);
+    let (capture, _logs) = capture_warnings();
 
     let dir = std::env::temp_dir().join(format!("bones-cubed-manifest-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();

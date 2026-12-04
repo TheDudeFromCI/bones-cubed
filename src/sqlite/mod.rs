@@ -83,7 +83,8 @@ pub struct SqliteWorldPlugin;
 
 impl Plugin for SqliteWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Last, runtime::update);
+        app.add_systems(Last, runtime::update)
+            .add_observer(runtime::warn_on_chunk_despawn);
     }
 }
 
@@ -298,6 +299,11 @@ impl SqliteWorld {
     }
 
     /// Unloads a chunk and its actors while keeping their saved rows.
+    ///
+    /// Use this method to unload chunks of the open world. Despawning a
+    /// chunk directly also despawns its child actors and fixed actors whose
+    /// footprints touch it. SQLite treats those actors as deleted and
+    /// removes their saved rows.
     pub fn unload(&mut self, chunk: ChunkPos) -> RequestId {
         self.request(Request::Unload(chunk))
     }
