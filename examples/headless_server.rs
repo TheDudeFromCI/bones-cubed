@@ -118,7 +118,7 @@ mod server {
         chunks
             .set_block(worlds.get(edit.world).unwrap(), position, &edit.dirt)
             .unwrap();
-        file.save([position.chunk_pos()]);
+        file.save_world();
         commands.remove_resource::<Edit>();
     }
 

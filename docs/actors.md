@@ -231,3 +231,8 @@ present on the actor contributes one JSON field. On load, the variety
 provides the initial components. Saved values replace matching registered
 components. Components without a saved value keep the value from the
 variety. Saved fields without a matching component survive load and save.
+
+
+In a SQLite world, an actor's first actor save inserts its row. Later actor
+saves write changes to its transform or registered state. Despawning an actor
+deletes its row. An actor restored from the file starts clean.

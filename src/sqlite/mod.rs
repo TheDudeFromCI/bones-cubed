@@ -3,14 +3,16 @@
 mod runtime;
 mod storage;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::thread;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 use self::storage::{LoadBatch, SaveBatch, Storage};
+use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
 use crate::world::pos::{BlockPos, ChunkPos};
@@ -47,10 +49,15 @@ pub enum WorldFileError {
     MissingWorld(Entity),
     #[error("fixed actor cannot be restored at {0}")]
     Footprint(BlockPos),
-    #[error("load the remaining chunks in the fixed actor footprint before saving {0}")]
-    PendingFootprint(ChunkPos),
     #[error("the SQLite worker disconnected")]
     Disconnected,
+}
+
+/// A chunk or actor with changes that have yet to be saved.
+#[derive(Clone, Copy, Debug, Component)]
+pub struct Unsaved {
+    first_modified: Duration,
+    last_modified: Duration,
 }
 
 /// Installs the ECS side of the asynchronous SQLite API.
@@ -89,11 +96,20 @@ pub struct SqliteWorld {
     events: VecDeque<WorldFileEvent>,
     awaiting_assets: Vec<(RequestId, LoadBatch)>,
     awaiting_footprint: Vec<runtime::PendingFixed>,
+    live_actors: HashMap<Entity, ActorUuid>,
+    pending_deletes: HashSet<ActorUuid>,
+    saves: HashMap<RequestId, runtime::InFlightSave>,
 }
 
 enum Request {
-    Save(Vec<ChunkPos>),
+    Save(SaveSelection),
     Load(ChunkPos),
+}
+
+enum SaveSelection {
+    World,
+    Chunks(Vec<ChunkPos>),
+    Actors,
 }
 
 enum Job {
@@ -147,12 +163,25 @@ impl SqliteWorld {
             events: VecDeque::new(),
             awaiting_assets: Vec::new(),
             awaiting_footprint: Vec::new(),
+            live_actors: HashMap::new(),
+            pending_deletes: HashSet::new(),
+            saves: HashMap::new(),
         })
     }
 
-    /// Queues a transaction for the requested chunks and their actors.
-    pub fn save(&mut self, chunks: impl IntoIterator<Item = ChunkPos>) -> RequestId {
-        self.request(Request::Save(chunks.into_iter().collect()))
+    /// Queues dirty chunks and any chunks sharing their fixed actor footprints.
+    pub fn save_world(&mut self) -> RequestId {
+        self.request(Request::Save(SaveSelection::World))
+    }
+
+    /// Queues the requested chunks and any chunks sharing their fixed actor footprints.
+    pub fn save_chunks(&mut self, chunks: impl IntoIterator<Item = ChunkPos>) -> RequestId {
+        self.request(Request::Save(SaveSelection::Chunks(chunks.into_iter().collect())))
+    }
+
+    /// Queues new and modified actors for persistence.
+    pub fn save_actors(&mut self) -> RequestId {
+        self.request(Request::Save(SaveSelection::Actors))
     }
 
     /// Queues loading a chunk and the actors anchored in it.
@@ -166,12 +195,17 @@ impl SqliteWorld {
     }
 
     fn request(&mut self, request: Request) -> RequestId {
+        let id = self.next_request_id();
+        self.requests.push_back((id, request));
+        id
+    }
+
+    fn next_request_id(&mut self) -> RequestId {
         let id = RequestId(self.next_id);
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("too many SQLite world requests");
-        self.requests.push_back((id, request));
         id
     }
 }

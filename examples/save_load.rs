@@ -81,7 +81,8 @@ fn control_world(
     };
     let pos = ChunkPos::default();
     if keys.just_pressed(KeyCode::KeyS) {
-        file.save([pos]);
+        file.save_world();
+        file.save_actors();
     } else if keys.just_pressed(KeyCode::KeyL) {
         if let Some(chunk) = worlds.get(demo.0).unwrap().get_chunk(pos) {
             commands.entity(chunk).despawn();

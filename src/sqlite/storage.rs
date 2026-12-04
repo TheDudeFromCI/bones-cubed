@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
@@ -78,12 +78,8 @@ impl Catalog {
 
 pub(super) struct SaveBatch {
     pub chunks: Vec<ChunkRow>,
-    pub actors: HashMap<[u8; 16], ActorCandidate>,
-}
-
-pub(super) struct ActorCandidate {
-    pub chunk: ChunkPos,
-    pub row: Result<ActorRow>,
+    pub actors: Vec<ActorRow>,
+    pub deleted_actors: Vec<[u8; 16]>,
 }
 
 pub(super) struct ChunkRow {
@@ -151,24 +147,14 @@ impl Storage {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut packs = required_packs(&tx)?;
-        let mut previous = HashSet::new();
         for chunk in &batch.chunks {
-            let [x, y, z] = chunk.pos.to_array();
-            let mut statement = tx.prepare_cached(CHUNK_ACTORS)?;
-            let old = statement.query_map([x, y, z], |row| row.get::<_, [u8; 16]>(0))?;
-            for uuid in old {
-                previous.insert(uuid?);
-            }
             write_chunk(&tx, chunk, &mut packs)?;
         }
-        let positions: HashSet<_> = batch.chunks.iter().map(|chunk| chunk.pos).collect();
-        for (uuid, candidate) in batch.actors {
-            if previous.remove(&uuid) || positions.contains(&candidate.chunk) {
-                write_actor(&tx, candidate.row?, &mut packs)?;
-            }
+        for uuid in batch.deleted_actors {
+            tx.execute("DELETE FROM actors WHERE uuid = ?1", [uuid])?;
         }
-        for removed in previous {
-            tx.execute("DELETE FROM actors WHERE uuid = ?1", [removed])?;
+        for actor in batch.actors {
+            write_actor(&tx, actor, &mut packs)?;
         }
         let packs = serde_json::to_string(&packs)?;
         tx.execute(

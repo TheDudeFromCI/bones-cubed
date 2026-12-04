@@ -24,8 +24,10 @@ use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
     SqliteWorld,
     SqliteWorldPlugin,
+    Unsaved,
     WorldFileError,
     WorldFileEvent,
+    RequestId,
     copy_world,
 };
 use bones_cubed::world::chunk::BChunk;
@@ -77,6 +79,10 @@ fn application(load_packs: bool) -> App {
         Path::new("placement/actors/proto.actor"),
         r#"Actor(model: "<model:placement:proto>", variety: "living")"#,
     );
+    root.insert_asset_text(
+        Path::new("placement/actors/door.actor"),
+        r#"Actor(model: "<model:placement:door1>", variety: "door", fixed: true, size: [1, 2, 1])"#,
+    );
     let mut app = App::new();
     app.register_asset_source(
         AssetSourceId::Default,
@@ -98,7 +104,8 @@ fn application(load_packs: bool) -> App {
         .init_resource::<RayMap>()
         .add_message::<PointerHits>();
     app.register_actor_state::<Health>()
-        .register_actor_variety(ActorVariety::new("living").with(Health(100)));
+        .register_actor_variety(ActorVariety::new("living").with(Health(100)))
+        .register_actor_variety(ActorVariety::new("door").with(Health(200)));
 
     if load_packs {
         let server = app.world().resource::<AssetServer>();
@@ -157,15 +164,19 @@ fn open(app: &mut App, path: &Path, parent: Entity, air: Handle<Block>) {
     result.unwrap();
 }
 
-fn saved(app: &mut App, positions: impl IntoIterator<Item = ChunkPos>) {
-    let request = app
-        .world_mut()
-        .resource_mut::<SqliteWorld>()
-        .save(positions);
+fn save_result(app: &mut App, request: RequestId) -> Result<(), WorldFileError> {
     match event(app) {
-        WorldFileEvent::Saved(id, result) if id == request => result.unwrap(),
+        WorldFileEvent::Saved(id, result) if id == request => result,
         other => panic!("unexpected save event: {other:?}"),
     }
+}
+
+fn saved(app: &mut App) {
+    let mut file = app.world_mut().resource_mut::<SqliteWorld>();
+    let world = file.save_world();
+    let actors = file.save_actors();
+    save_result(app, world).unwrap();
+    save_result(app, actors).unwrap();
 }
 
 fn load(app: &mut App, pos: ChunkPos) -> Result<Entity, WorldFileError> {
@@ -250,14 +261,15 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let moving_uuid = *ecs.get::<ActorUuid>(moving).unwrap();
     open(&mut app, &path, parent, air);
     app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
-    saved(&mut app, [lower]);
+    app.world_mut().get_mut::<Health>(fixed).unwrap().0 = 43;
+    saved(&mut app);
 
     app.world_mut()
         .get_mut::<Transform>(moving)
         .unwrap()
         .translation
         .y = 17.5;
-    saved(&mut app, [lower]);
+    saved(&mut app);
 
     let db = rusqlite::Connection::open(&path).unwrap();
     let count: i64 = db
@@ -276,7 +288,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         CREATE TRIGGER no_chunk_updates BEFORE UPDATE ON chunks BEGIN SELECT RAISE(ABORT, 'unchanged chunk'); END;
         CREATE TRIGGER no_actor_updates BEFORE UPDATE ON actors BEGIN SELECT RAISE(ABORT, 'unchanged actor'); END;
     ").unwrap();
-    saved(&mut app, [lower, upper]);
+    saved(&mut app);
     db.execute_batch("DROP TRIGGER no_chunk_updates; DROP TRIGGER no_actor_updates;")
         .unwrap();
     copy_world(&path, &copied).unwrap();
@@ -314,9 +326,12 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
             .get_fixed_actor(anchor.local_pos())
             .is_none()
     );
+    let request = app.world_mut().resource_mut::<SqliteWorld>().save_chunks([lower]);
+    save_result(&mut app, request).unwrap();
     let top = load(&mut app, upper).unwrap();
     let ecs = app.world_mut();
-    let base = ecs.get::<BChunk>(base).unwrap();
+    let base_entity = base;
+    let base = ecs.get::<BChunk>(base_entity).unwrap();
     assert_eq!(
         base.get_block(sample).path().unwrap().path().to_str(),
         Some("terrain/blocks/dirt.block")
@@ -339,8 +354,13 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let mut actors = ecs.query::<(Entity, &ActorUuid)>();
     let (restored, _) = actors.iter(ecs).find(|(_, id)| **id == uuid).unwrap();
     assert!(ecs.get::<Legacy>(restored).is_none());
-    assert!(ecs.get::<Health>(fixed).is_none());
-    saved(&mut app, [upper]);
+    assert_eq!(ecs.get::<Health>(fixed).unwrap().0, 43);
+    assert!(ecs.get::<Unsaved>(base_entity).is_none());
+    assert!(ecs.get::<Unsaved>(top).is_none());
+    assert!(ecs.get::<Unsaved>(fixed).is_none());
+    assert!(ecs.get::<Unsaved>(restored).is_none());
+    ecs.get_mut::<Energy>(restored).unwrap().0 = 78;
+    saved(&mut app);
 
     let db = rusqlite::Connection::open(&copied).unwrap();
     let state: String = db
@@ -352,8 +372,29 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         .unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&state).unwrap(),
-        serde_json::json!({"health": 42, "legacy": 7, "energy": 77})
+        serde_json::json!({"health": 42, "legacy": 7, "energy": 78})
     );
+    db.execute_batch("CREATE TRIGGER fail_actor_update BEFORE UPDATE ON actors
+        BEGIN SELECT RAISE(ABORT, 'save failed'); END;").unwrap();
+    app.world_mut().get_mut::<Health>(restored).unwrap().0 = 12;
+    let request = app.world_mut().resource_mut::<SqliteWorld>().save_actors();
+    assert!(save_result(&mut app, request).is_err());
+    assert!(app.world().get::<Unsaved>(restored).is_some());
+    db.execute_batch("DROP TRIGGER fail_actor_update;").unwrap();
+    saved(&mut app);
+    assert!(app.world().get::<Unsaved>(restored).is_none());
+
+    app.world_mut().despawn(restored);
+    let start = Instant::now();
+    loop {
+        app.update();
+        let count: i64 = db.query_row("SELECT count(*) FROM actors", [], |row| row.get(0)).unwrap();
+        if count == 1 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "despawned actor row was not deleted");
+        thread::sleep(Duration::from_millis(2));
+    }
     drop(db);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

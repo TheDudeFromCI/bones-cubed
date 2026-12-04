@@ -229,20 +229,24 @@ insert the returned resource. The air block must come from a loaded pack.
 It is used when saving one-cell markers that were placed directly into
 chunk data.
 
-Use `SqliteWorld::save([pos, ...])` to save a group of chunks in one
-transaction. The worker writes changed rows, updates moved actors and
-removes saved actors that no longer occupy the selected chunks. A free actor
-should be a direct child of the world or one of its chunks. When saving part
-of a fixed footprint, the save includes its other chunks. The saved block
-palette stores the replacement blocks underneath the footprint.
+Call `SqliteWorld::save_world()` to queue all modified chunks in one
+transaction. The save includes any chunks reached by a fixed actor's live
+footprint. Use `save_chunks([pos, ...])` to select chunks explicitly. The
+saved palette contains the replacement blocks underneath the footprint.
+
+Call `SqliteWorld::save_actors()` to queue new and modified actors. A free
+actor should be a direct child of the world or one of its chunks. Transform
+edits update the saved position and chunk. A chunk or actor carries
+`bones_cubed::sqlite::Unsaved` after it changes. Taking a save snapshot clears
+the marker. A failed write restores the marker so the next save can retry.
 
 Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
 world. Its actors are read by chunk position. A fixed actor's anchor chunk
 reports as loaded once its blocks and free actors are ready. Its footprint
-is restored when every occupied chunk has loaded. Load all chunks in that
-footprint before saving them again.
+is restored when every occupied chunk has loaded. While a fixed actor waits
+for another chunk, saving writes the chunk cells and preserves the actor row.
 
-Both methods return a request ID. Poll `SqliteWorld::poll()` to receive the
+Save and load methods return a request ID. Poll `SqliteWorld::poll()` to receive the
 open, save and load results and any fixed actor placement errors. Opening the
 database and committing transactions run on a worker thread. The ECS plugin
 takes save snapshots and applies loaded chunks in `Last`. Loading reports an

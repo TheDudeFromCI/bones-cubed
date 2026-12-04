@@ -91,8 +91,9 @@ With `render` enabled, a block edit follows this path.
 ## SQLite world files
 
 The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
-The ECS side snapshots selected chunks in `Last` and applies results returned
-through channels. One worker connection uses WAL and a single transaction for
+The ECS side tracks chunk and actor changes, takes save snapshots, and applies
+worker results in `Last`. It sends actor row deletions by UUID when an actor
+despawns. Chunk saves leave existing actor rows in place. One worker connection uses WAL and a single transaction for
 each save request.
 
 | Table | Stored data |

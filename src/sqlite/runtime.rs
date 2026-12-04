@@ -4,8 +4,11 @@ use bevy::asset::LoadState;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
-use super::storage::{ActorCandidate, ActorRow, ChunkRow, LoadBatch, SaveBatch};
-use super::{Job, Reply, Request, RequestId, Result, SqliteWorld, WorldFileError, WorldFileEvent};
+use super::storage::{ActorRow, ChunkRow, LoadBatch, SaveBatch};
+use super::{
+    Job, Reply, Request, RequestId, Result, SaveSelection, SqliteWorld, Unsaved,
+    WorldFileError, WorldFileEvent,
+};
 use crate::actor::asset::Actor;
 use crate::actor::scene::ActorInstance;
 use crate::actor::{ActorStateRegistry, ActorUuid, ActorVarieties, PreparedActorState};
@@ -30,16 +33,34 @@ pub(super) struct PendingFixed {
     reported_error: bool,
 }
 
+pub(super) struct InFlightSave {
+    flags: Vec<(Entity, Unsaved)>,
+    deletes: HashSet<ActorUuid>,
+    report: bool,
+}
+
 pub(super) fn update(ecs: &mut World) {
     if !ecs.contains_resource::<SqliteWorld>() {
         return;
     }
     ecs.resource_scope(|ecs, mut file: Mut<SqliteWorld>| {
+        track_changes(ecs, &mut file);
+        let mut deletion_failed = false;
         while let Ok(reply) = file.replies.try_recv() {
             match reply {
                 Reply::Opened(result) => file.events.push_back(WorldFileEvent::Opened(result)),
                 Reply::Saved(id, result) => {
-                    file.events.push_back(WorldFileEvent::Saved(id, result))
+                    if let Some(save) = file.saves.remove(&id) {
+                        if let Err(error) = &result {
+                            error!("SQLite save {id:?} failed: {error}");
+                            deletion_failed |= !save.deletes.is_empty();
+                            restore_flags(ecs, save.flags);
+                            file.pending_deletes.extend(save.deletes);
+                        }
+                        if save.report || result.is_err() {
+                            file.events.push_back(WorldFileEvent::Saved(id, result));
+                        }
+                    }
                 }
                 Reply::Loaded(id, Err(error)) => {
                     file.events
@@ -64,6 +85,7 @@ pub(super) fn update(ecs: &mut World) {
                             saved_uuid(&row),
                         ));
                         insert_state(&mut entity, &row, state);
+                        file.live_actors.insert(entity.id(), saved_uuid(&row));
                     }
                     file.awaiting_footprint.extend(fixed);
                     file.events
@@ -78,8 +100,10 @@ pub(super) fn update(ecs: &mut World) {
 
         for mut fixed in std::mem::take(&mut file.awaiting_footprint) {
             match restore_fixed(ecs, world, &fixed) {
-                Ok(true) => {}
-                Ok(false) => file.awaiting_footprint.push(fixed),
+                Ok(Some(entity)) => {
+                    file.live_actors.insert(entity, saved_uuid(&fixed.row));
+                }
+                Ok(None) => file.awaiting_footprint.push(fixed),
                 Err(error) => {
                     if !fixed.reported_error {
                         file.events
@@ -101,38 +125,131 @@ pub(super) fn update(ecs: &mut World) {
                         ));
                     }
                 }
-                Request::Save(positions) => {
-                    let batch =
-                        snapshot(ecs, world, &file.air, positions, &file.awaiting_footprint);
-                    let result = batch.and_then(|batch| {
-                        file.jobs
-                            .send(Job::Save(id, batch))
-                            .map_err(|_| WorldFileError::Disconnected)
-                    });
-                    if let Err(error) = result {
-                        file.events.push_back(WorldFileEvent::Saved(id, Err(error)));
-                    }
+                Request::Save(selection) => {
+                    queue_save(ecs, &mut file, id, selection, true);
                 }
             }
+        }
+
+        if !deletion_failed && !file.pending_deletes.is_empty() {
+            let id = file.next_request_id();
+            queue_save(ecs, &mut file, id, SaveSelection::Chunks(Vec::new()), false);
         }
     });
 }
 
-fn snapshot(
+fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
+    let last = ecs.last_change_tick();
+    let now = ecs.read_change_tick();
+    let time = ecs.resource::<Time>().elapsed();
+    let mut chunks = ecs.query::<(Entity, Ref<BChunk>, &ChildOf)>();
+    let mut dirty: Vec<_> = chunks
+        .iter(ecs)
+        .filter(|(_, chunk, child)| child.parent() == file.world && chunk.is_changed())
+        .map(|(entity, _, _)| entity)
+        .collect();
+
+    let mut actors = ecs.query_filtered::<(Entity, &ActorUuid, &ChildOf), With<ActorInstance>>();
+    let states = ecs.resource::<ActorStateRegistry>();
+    let live: HashMap<_, _> = actors
+        .iter(ecs)
+        .filter(|(_, _, child)| belongs_to_world(ecs, child.parent(), file.world))
+        .map(|(entity, &uuid, _)| {
+            let actor = ecs.entity(entity);
+            let changed = file.live_actors.get(&entity) != Some(&uuid)
+                || actor.get_change_ticks::<Transform>().is_some_and(|ticks| ticks.is_changed(last, now))
+                || actor.get_change_ticks::<ChildOf>().is_some_and(|ticks| ticks.is_changed(last, now))
+                || states.changed_since(&actor, last, now);
+            if changed {
+                dirty.push(entity);
+            }
+            (entity, uuid)
+        })
+        .collect();
+    let live_uuids: HashSet<_> = live.values().copied().collect();
+    file.pending_deletes.retain(|uuid| !live_uuids.contains(uuid));
+    file.pending_deletes.extend(
+        file.live_actors.values().filter(|uuid| !live_uuids.contains(uuid)).copied(),
+    );
+    file.live_actors = live;
+
+    for entity in dirty {
+        if let Some(mut flag) = ecs.get_mut::<Unsaved>(entity) {
+            flag.last_modified = time;
+        } else {
+            ecs.entity_mut(entity).insert(Unsaved {
+                first_modified: time,
+                last_modified: time,
+            });
+        }
+    }
+}
+
+fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bool {
+    parent == world || (ecs.get::<BChunk>(parent).is_some()
+        && ecs.get::<ChildOf>(parent).is_some_and(|child| child.parent() == world))
+}
+
+fn queue_save(
     ecs: &mut World,
-    world: Entity,
-    air: &Handle<Block>,
+    file: &mut SqliteWorld,
+    id: RequestId,
+    selection: SaveSelection,
+    report: bool,
+) {
+    let selected = match selection {
+        SaveSelection::World => {
+            let mut chunks = ecs.query_filtered::<(&BChunk, &ChildOf), With<Unsaved>>();
+            let positions = chunks.iter(ecs)
+                .filter(|(_, parent)| parent.parent() == file.world)
+                .map(|(chunk, _)| chunk.pos())
+                .collect();
+            (positions, Vec::new())
+        }
+        SaveSelection::Chunks(positions) => (positions, Vec::new()),
+        SaveSelection::Actors => {
+            let actors = file.live_actors.keys().copied()
+                .filter(|entity| ecs.get::<Unsaved>(*entity).is_some())
+                .collect();
+            (Vec::new(), actors)
+        }
+    };
+    let result = snapshot(ecs, file, selected.0, selected.1).and_then(|(mut batch, entities)| {
+        batch.deleted_actors = file.pending_deletes.iter().map(|uuid| *uuid.0.as_bytes()).collect();
+        file.jobs.send(Job::Save(id, batch)).map_err(|_| WorldFileError::Disconnected)?;
+        let flags = entities.into_iter().filter_map(|entity| {
+            ecs.entity_mut(entity).take::<Unsaved>().map(|flag| (entity, flag))
+        }).collect();
+        let deletes = std::mem::take(&mut file.pending_deletes);
+        file.saves.insert(id, InFlightSave { flags, deletes, report });
+        Ok(())
+    });
+    if let Err(error) = result {
+        error!("SQLite save {id:?} failed: {error}");
+        file.events.push_back(WorldFileEvent::Saved(id, Err(error)));
+    }
+}
+
+fn restore_flags(ecs: &mut World, flags: Vec<(Entity, Unsaved)>) {
+    for (entity, old) in flags {
+        if let Ok(mut entity) = ecs.get_entity_mut(entity) {
+            if let Some(mut flag) = entity.get_mut::<Unsaved>() {
+                flag.first_modified = flag.first_modified.min(old.first_modified);
+            } else {
+                entity.insert(old);
+            }
+        }
+    }
+}
+
+fn snapshot(
+    ecs: &World,
+    file: &SqliteWorld,
     positions: Vec<ChunkPos>,
-    pending: &[PendingFixed],
-) -> Result<SaveBatch> {
-    let mut query = ecs.query::<(
-        Entity,
-        &ActorUuid,
-        &ActorInstance,
-        &Transform,
-        &ChildOf,
-        Option<&FixedActor>,
-    )>();
+    actors: Vec<Entity>,
+) -> Result<(SaveBatch, Vec<Entity>)> {
+    let world = file.world;
+    let air = &file.air;
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
@@ -142,14 +259,10 @@ fn snapshot(
     let mut selected = HashSet::new();
     let mut queue = positions;
     let mut chunks = Vec::new();
+    let mut entities = Vec::new();
     while let Some(pos) = queue.pop() {
         if !selected.insert(pos) {
             continue;
-        }
-        for fixed in pending {
-            if footprint_chunks(fixed.anchor, fixed.size)?.any(|p| p == pos) {
-                return Err(WorldFileError::PendingFootprint(pos));
-            }
         }
         let entity = parent
             .get_chunk(pos)
@@ -157,6 +270,7 @@ fn snapshot(
         let chunk = ecs
             .get::<BChunk>(entity)
             .ok_or(WorldFileError::MissingChunk(pos))?;
+        entities.push(entity);
         let mut fixed_actors = HashSet::new();
         let mut palette = Vec::new();
         let mut keys = HashMap::new();
@@ -194,51 +308,58 @@ fn snapshot(
         });
     }
 
-    let mut actors = HashMap::new();
-    for (entity, uuid, actor, transform, child, fixed) in query.iter(ecs) {
-        let parent = child.parent();
-        let parent_chunk = ecs.get::<BChunk>(parent).filter(|_| {
-            ecs.get::<ChildOf>(parent)
-                .is_some_and(|p| p.parent() == world)
-        });
-        if parent != world && parent_chunk.is_none() {
-            continue;
-        }
-        let fixed_data = fixed
-            .map(|fixed| {
-                let (anchor, _) = fixed_anchor(ecs, entity)?;
-                Ok::<_, WorldFileError>((anchor, fixed.replacement_block().unwrap_or(air)))
-            })
-            .transpose()?;
-        let mut transform = *transform;
-        let chunk = if let Some((anchor, _)) = fixed_data {
-            anchor.chunk_pos()
-        } else {
-            if let Some(parent) = parent_chunk {
-                transform.translation += parent.pos().as_vec3() * 16.0;
-            }
-            BlockPos::from(transform.translation.floor().as_ivec3()).chunk_pos()
-        };
-        let uuid = *uuid.0.as_bytes();
-        let row = (|| {
-            let pose = pose(transform)?;
-            let anchor = fixed_data
-                .map(|(pos, air)| Ok::<_, WorldFileError>((pos, content_id(registry, air)?)))
-                .transpose()?;
-            Ok(ActorRow {
-                uuid,
-                chunk,
-                pose,
-                anchor,
-                id: content_id(registry, &actor.0)?,
-                state: states.encode(&ecs.entity(entity))?,
-            })
-        })();
-        if actors.insert(uuid, ActorCandidate { chunk, row }).is_some() {
+    let mut rows = Vec::with_capacity(actors.len());
+    let mut uuids = HashSet::new();
+    for entity in actors {
+        let uuid = file.live_actors[&entity];
+        if !uuids.insert(uuid) {
             return Err(WorldFileError::Invalid("multiple live actors share a UUID"));
         }
+        rows.push(snapshot_actor(ecs, entity, uuid, air, registry, states)?);
+        entities.push(entity);
     }
-    Ok(SaveBatch { chunks, actors })
+    Ok((SaveBatch { chunks, actors: rows, deleted_actors: Vec::new() }, entities))
+}
+
+fn snapshot_actor(
+    ecs: &World,
+    entity: Entity,
+    uuid: ActorUuid,
+    air: &Handle<Block>,
+    registry: &ContentRegistry,
+    states: &ActorStateRegistry,
+) -> Result<ActorRow> {
+    let actor = ecs.entity(entity);
+    let (chunk, transform, fixed) = actor_position(ecs, &actor)?;
+    let anchor = fixed
+        .map(|(pos, fixed)| {
+            content_id(registry, fixed.replacement_block().unwrap_or(air)).map(|id| (pos, id))
+        })
+        .transpose()?;
+    Ok(ActorRow {
+        uuid: *uuid.0.as_bytes(),
+        chunk,
+        pose: pose(transform)?,
+        anchor,
+        id: content_id(registry, &actor.get::<ActorInstance>().unwrap().0)?,
+        state: states.encode(&actor)?,
+    })
+}
+
+fn actor_position<'a>(
+    ecs: &'a World,
+    actor: &EntityRef<'_>,
+) -> Result<(ChunkPos, Transform, Option<(BlockPos, &'a FixedActor)>)> {
+    let mut transform = *actor.get::<Transform>().unwrap();
+    if actor.contains::<FixedActor>() {
+        let (anchor, fixed) = fixed_anchor(ecs, actor.id())?;
+        return Ok((anchor.chunk_pos(), transform, Some((anchor, fixed))));
+    }
+    if let Some(parent) = ecs.get::<BChunk>(actor.get::<ChildOf>().unwrap().parent()) {
+        transform.translation += parent.pos().as_vec3() * 16.0;
+    }
+    let chunk = BlockPos::from(transform.translation.floor().as_ivec3()).chunk_pos();
+    Ok((chunk, transform, None))
 }
 
 fn content_id<A: Asset>(registry: &ContentRegistry, handle: &Handle<A>) -> Result<ContentId> {
@@ -389,12 +510,12 @@ fn asset_ready<A: Asset>(ecs: &World, id: &ContentId, handle: &Handle<A>) -> Res
     Ok(false)
 }
 
-fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result<bool> {
+fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result<Option<Entity>> {
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
     if !footprint_chunks(fixed.anchor, fixed.size)?.all(|pos| parent.get_chunk(pos).is_some()) {
-        return Ok(false);
+        return Ok(None);
     }
     let definitions = ecs.resource::<Assets<Actor>>();
     let definition = definitions
@@ -427,7 +548,7 @@ fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result
         .map_err(|_| WorldFileError::MissingWorld(world))?;
     let entity = spawned.ok_or(WorldFileError::Footprint(fixed.anchor))?;
     insert_state(&mut ecs.entity_mut(entity), &fixed.row, state);
-    Ok(true)
+    Ok(Some(entity))
 }
 
 fn place_fixed(

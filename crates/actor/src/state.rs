@@ -1,6 +1,7 @@
 use std::any::{TypeId, type_name};
 use std::collections::BTreeMap;
 
+use bevy::ecs::change_detection::Tick;
 use bevy::ecs::world::{EntityRef, EntityWorldMut};
 use bevy::prelude::*;
 use serde::Serialize;
@@ -51,6 +52,7 @@ struct Codec {
     type_name: &'static str,
     encode: fn(&EntityRef<'_>) -> serde_json::Result<Option<Value>>,
     decode: DecodeState,
+    changed: fn(&EntityRef<'_>, Tick, Tick) -> bool,
 }
 
 /// All state components registered for save and load.
@@ -78,6 +80,9 @@ impl ActorStateRegistry {
                 type_id,
                 type_name,
                 encode: |entity| entity.get::<T>().map(serde_json::to_value).transpose(),
+                changed: |entity, last, now| {
+                    entity.get_change_ticks::<T>().is_some_and(|ticks| ticks.is_changed(last, now))
+                },
                 decode: |value| {
                     let value = serde_json::from_value::<T>(value)?;
                     Ok(Box::new(move |entity| {
@@ -86,6 +91,11 @@ impl ActorStateRegistry {
                 },
             },
         );
+    }
+
+    /// Reports whether any registered state component changed since a Bevy tick.
+    pub fn changed_since(&self, entity: &EntityRef<'_>, last: Tick, now: Tick) -> bool {
+        self.0.values().any(|codec| (codec.changed)(entity, last, now))
     }
 
     /// Serializes the actor's components together with preserved unknown
