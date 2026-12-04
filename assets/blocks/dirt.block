@@ -1,5 +1,6 @@
 Block(
     name: "Dirt",
+    properties: { "surface": "soil" },
     model: Cube(
         tileset: "../tilesets/overworld/overworld.tiles",
 
