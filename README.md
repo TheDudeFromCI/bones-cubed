@@ -38,6 +38,8 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   between clips.
 - **Fixed actors** occupy one or more voxel cells and can be placed, removed, and
   interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
+- **Headless servers**: turn off the default `render` feature to load, edit
+  and save worlds without rendering.
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
   (`gizmos` feature).
 
@@ -68,6 +70,23 @@ worlds at runtime, and build worlds in an editor.
       per-instance appearance (part swaps, attachments, texture overlays).
 - [x] Fixed actors declared in the `.actor` file (`fixed`, `size`), with
       footprints of one or more cells that can cross chunk borders.
+- [x] Asset packs: one folder per pack under `assets/`, with a required name
+      and semver version, dependencies on other packs, and one subfolder per
+      asset type.
+- [x] Content IDs (`ContentId`) of the form `<type:pack:path>`, such as
+      `<block:terrain:dirt>`, that stay the same between runs. Asset files
+      refer to each other only by content ID.
+- [x] SQLite world files (`sqlite` feature): chunks stored by position with a
+      compressed block palette, and actors stored by UUID with an index on
+      their chunk.
+- [x] Saving and loading at runtime: change tracking, `save_world()` and
+      `save_actors()`, opt-in auto-save, and loading and unloading single
+      chunks with their actors.
+- [x] Actor state saved as JSON from `#[derive(ActorState)]` components, and
+      actor varieties: game-defined component sets that `.actor` files name.
+- [x] A world manifest of pack versions and content, checked when a world
+      opens, with Safe and Force load modes per pack.
+- [x] Headless servers: a default `render` feature that can be turned off.
 - [x] Debug gizmos (`gizmos` feature).
 - [x] Workspace split into crates, on Bevy 0.20.
 
@@ -77,8 +96,9 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Worlds of any size**
 
-- [ ] **Mid:** Load and unload chunks around a point, with a hook for chunk
-      generation.
+- [ ] **Mid:** Chunk streaming: load and unload chunks around a point, built
+      on `SqliteWorld::load` and `unload`, with a hook for generating chunks
+      that are not in the world file yet.
 - [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
 
 **Content without code changes**
@@ -98,42 +118,17 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 - [ ] **Mid:** Ray casts against the block grid that do not need a camera or
       rendered meshes.
+- [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
+      cells a fixed actor occupies. Today those cells are never solid, so
+      collision and pathfinding would pass through closed doors.
 - [ ] **Mid:** Collision between free-moving actors and blocks.
 - [ ] **Mid:** Pathfinding for actors across the block grid.
 - [ ] **Mid:** Actor-to-actor interactions, where two actors perform an
       action together, often a pair of synchronised animations. For example,
       an NPC opening a door.
 
-**Packs and content IDs**
-
-- [ ] **High:** One folder per asset pack under `assets/`, named after the
-      pack and holding its `.pack` manifest with `blocks/`, `actors/`,
-      `models/`, `tilesets/`, `textures/` and `shaders/` subfolders. The
-      pack's name is required and matches its folder. Each asset must sit in
-      the folder for its type. Every texture is a `.png` file and every
-      shader a `.wesl` file.
-- [ ] **High:** Content IDs (`ContentId`): string IDs that stay the same
-      between runs, of the form `<type:pack:path>`, for every asset type in a
-      pack: `block`, `actor`, `model`, `tileset`, `texture` and `shader`.
-      `pack` is the pack's name and `path` is the file's path inside the
-      folder for its type, without its extension. `pack1/blocks/dirt.block` is
-      `<block:pack1:dirt>`, and `pack1/blocks/stone/granite.block` is
-      `<block:pack1:stone/granite>`. Today `BlockID` is a runtime index.
-- [ ] **High:** Asset files (`.pack`, `.block`, `.actor`, `.tiles`) refer to
-      other assets by content ID only, never by relative file path.
-
 **Saving and loading**
 
-- [ ] **High:** SQLite world files as the standard, editable world format,
-      used by the editor and by games with dynamic worlds. A chunk table keyed
-      by chunk position holds each chunk's block palette and compressed block
-      data. An actor table keyed by UUID holds each actor's state and the
-      chunk it is in, indexed so that loading one chunk's actors does not scan
-      every actor.
-- [ ] **High:** Saving and loading worlds at runtime, including fixed actors
-      and their footprints. Components marked with
-      `#[derive(ActorState)]` are saved with `serde`, as one JSON object per
-      actor keyed by each component's name.
 - [ ] **Mid:** World conversion: a slower, offline pass over a whole world
       file that rewrites every chunk and actor. It allows moving to a new
       major version of a pack, removing missing blocks and actors from every
@@ -142,12 +137,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       example embedded in the executable), grouping regions of chunks with
       compression and splitting large worlds over several files. Actors in a
       baked world need their changed state saved separately during play.
-
-**Headless servers**
-
-- [ ] **Mid:** A Cargo feature that gates rendering (meshing, materials,
-      shaders, actor models and picking), so a headless server can run and
-      edit a world.
 
 **World editor**
 
