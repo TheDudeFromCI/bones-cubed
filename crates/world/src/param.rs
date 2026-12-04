@@ -27,6 +27,15 @@ pub struct BChunkReader<'w, 's> {
 }
 
 impl<'w, 's> BChunkReader<'w, 's> {
+    /// Gets the block handle at a world position.
+    ///
+    /// Returns `None` if the chunk containing the position is not loaded.
+    pub fn get_block(&self, world: &BWorld, pos: BlockPos) -> Option<&Handle<Block>> {
+        let entity = world.get_chunk(pos.chunk_pos())?;
+        let (chunk, _, _) = self.chunks.get(entity).ok()?;
+        Some(chunk.get_block(pos.local_pos()))
+    }
+
     /// Gets a reader for the specified chunk entity.
     ///
     /// This will return an error if the chunk entity does not exist in the
@@ -132,6 +141,28 @@ pub struct BChunkWriter<'w, 's> {
 }
 
 impl<'w, 's> BChunkWriter<'w, 's> {
+    /// Sets the block at a world position, updating culling and marking a
+    /// rendered chunk dirty when the block changes.
+    ///
+    /// Returns `None` if the chunk containing the position is not loaded and
+    /// `Some(())` if the position was accessible, including unchanged blocks.
+    ///
+    /// Replacing a cell occupied by a fixed actor triggers cleanup of the
+    /// entire footprint during fixed actor sync, including in other chunks.
+    /// Use [`Self::try_place_block`] to place a multi-cell fixed actor.
+    pub fn set_block(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+    ) -> Option<()> {
+        let entity = world.get_chunk(pos.chunk_pos())?;
+        self.chunk_mut(entity)
+            .ok()?
+            .set_block(pos.local_pos(), block);
+        Some(())
+    }
+
     /// Places a block or a full fixed actor footprint in the given world.
     /// Returns `false` if a required chunk is missing or a cell is occupied.
     /// The position is the minimum corner of the footprint along X, Y and Z.

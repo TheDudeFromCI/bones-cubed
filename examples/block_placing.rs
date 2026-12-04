@@ -96,19 +96,8 @@ fn place_block(
 
         let pos = hovered.pos.shift(hovered.face);
 
-        let chunk_pos: ChunkPos = pos.into();
-        let Some(chunk_entity) = world.get_chunk(chunk_pos) else {
-            continue;
-        };
-
-        let Ok(mut chunk) = chunk_editor.chunk_mut(chunk_entity) else {
-            continue;
-        };
-
         let debug = asset_server.load("blocks/debug.block");
-
-        let local_pos = pos.local_pos();
-        chunk.set_block(local_pos, &debug);
+        let _ = chunk_editor.set_block(world, pos, &debug);
     }
 }
 
@@ -127,18 +116,7 @@ fn destroy_block(
             continue;
         };
 
-        let chunk_pos = hovered.pos.chunk_pos();
-        let Some(chunk_entity) = world.get_chunk(chunk_pos) else {
-            continue;
-        };
-
-        let Ok(mut chunk) = chunk_editor.chunk_mut(chunk_entity) else {
-            continue;
-        };
-
         let air = asset_server.load("blocks/air.block");
-
-        let local_pos = hovered.pos.local_pos();
-        chunk.set_block(local_pos, &air);
+        let _ = chunk_editor.set_block(world, hovered.pos, &air);
     }
 }
