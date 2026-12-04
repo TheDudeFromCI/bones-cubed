@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::asset::{LoadState, UntypedAssetId};
+use bevy::ecs::archetype::ArchetypeId;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
@@ -35,6 +36,20 @@ use crate::world::pos::{BlockPos, ChunkPos, LocalPos};
 #[cfg(feature = "render")]
 use crate::world::remesh::RenderedChunk;
 use crate::world::world::BWorld;
+
+pub(super) struct LiveActor {
+    uuid: ActorUuid,
+    archetype: ArchetypeId,
+}
+
+impl LiveActor {
+    fn new(entity: &EntityRef<'_>, uuid: ActorUuid) -> Self {
+        Self {
+            uuid,
+            archetype: entity.archetype().id(),
+        }
+    }
+}
 
 pub(super) struct PendingFixed {
     request: RequestId,
@@ -173,7 +188,10 @@ pub(super) fn update(ecs: &mut World) {
                         let mut entity =
                             ecs.spawn((ChildOf(world), ActorInstance(actor), saved_uuid(&row)));
                         insert_state(&mut entity, &row, state);
-                        file.live_actors.insert(entity.id(), saved_uuid(&row));
+                        file.live_actors.insert(
+                            entity.id(),
+                            LiveActor::new(&entity.as_readonly(), saved_uuid(&row)),
+                        );
                     }
                     file.awaiting_footprint.extend(fixed);
                     file.events
@@ -192,7 +210,8 @@ pub(super) fn update(ecs: &mut World) {
             match restore_fixed(ecs, world, &fixed) {
                 Ok(Some(entity)) => {
                     let uuid = saved_uuid(&fixed.row);
-                    file.live_actors.insert(entity, uuid);
+                    file.live_actors
+                        .insert(entity, LiveActor::new(&ecs.entity(entity), uuid));
                     file.fixed_rows.insert(uuid, fixed.row);
                 }
                 Ok(None) => file.awaiting_footprint.push(fixed),
@@ -384,7 +403,7 @@ fn plan_unload(ecs: &World, file: &SqliteWorld, pos: ChunkPos) -> Result<UnloadP
         .ok_or(WorldFileError::MissingChunk(pos))?;
     let mut actors = Vec::new();
     let mut reparent = Vec::new();
-    for (&entity, &uuid) in &file.live_actors {
+    for (&entity, live) in &file.live_actors {
         let actor = ecs.entity(entity);
         let (actor_chunk, transform, fixed) = actor_position(ecs, &actor)?;
         let unload_actor = match fixed {
@@ -394,7 +413,7 @@ fn plan_unload(ecs: &World, file: &SqliteWorld, pos: ChunkPos) -> Result<UnloadP
             None => actor_chunk == pos,
         };
         if unload_actor {
-            actors.push((entity, uuid));
+            actors.push((entity, live.uuid));
         } else if actor.get::<ChildOf>().unwrap().parent() == chunk {
             reparent.push((entity, transform));
         }
@@ -483,10 +502,12 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
         .filter(|(_, _, child)| belongs_to_world(ecs, child.parent(), file.world))
         .map(|(entity, &uuid, _)| {
             let actor = ecs.entity(entity);
-            let changed = file.live_actors.get(&entity) != Some(&uuid)
-                || actor
-                    .get_change_ticks::<Transform>()
-                    .is_some_and(|ticks| ticks.is_changed(last, now))
+            let changed = file.live_actors.get(&entity).is_none_or(|prior| {
+                prior.uuid != uuid
+                    || states.has_removed_state(&actor, &ecs.archetypes()[prior.archetype])
+            }) || actor
+                .get_change_ticks::<Transform>()
+                .is_some_and(|ticks| ticks.is_changed(last, now))
                 || actor
                     .get_change_ticks::<ChildOf>()
                     .is_some_and(|ticks| ticks.is_changed(last, now))
@@ -494,17 +515,17 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
             if changed {
                 dirty.push(entity);
             }
-            (entity, uuid)
+            (entity, LiveActor::new(&actor, uuid))
         })
         .collect();
-    let live_uuids: HashSet<_> = live.values().copied().collect();
+    let live_uuids: HashSet<_> = live.values().map(|actor| actor.uuid).collect();
     file.pending_deletes
         .retain(|uuid| !live_uuids.contains(uuid));
     file.pending_deletes.extend(
         file.live_actors
             .values()
-            .filter(|uuid| !live_uuids.contains(uuid))
-            .copied(),
+            .map(|actor| actor.uuid)
+            .filter(|uuid| !live_uuids.contains(uuid)),
     );
     file.live_actors = live;
     file.tracked_changes = true;
@@ -725,7 +746,7 @@ fn snapshot(
     let mut rows = Vec::with_capacity(actors.len());
     let mut uuids = HashSet::new();
     for entity in actors {
-        let uuid = file.live_actors[&entity];
+        let uuid = file.live_actors[&entity].uuid;
         if !uuids.insert(uuid) {
             return Err(WorldFileError::Invalid("multiple live actors share a UUID"));
         }
@@ -910,7 +931,7 @@ fn prepare_chunk(
     let existing: HashSet<_> = file
         .live_actors
         .values()
-        .copied()
+        .map(|actor| actor.uuid)
         .chain(
             file.awaiting_footprint
                 .iter()

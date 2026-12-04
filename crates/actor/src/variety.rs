@@ -1,4 +1,3 @@
-use std::any::TypeId;
 use std::sync::{Arc, Mutex};
 
 use bevy::ecs::world::EntityWorldMut;
@@ -14,7 +13,7 @@ type ComponentFactory = Arc<dyn Fn(&mut EntityWorldMut<'_>) + Send + Sync>;
 pub struct ActorVariety {
     name: Box<str>,
     parent: Option<Box<str>>,
-    factories: Vec<(TypeId, ComponentFactory)>,
+    factories: Vec<ComponentFactory>,
 }
 
 impl ActorVariety {
@@ -41,12 +40,9 @@ impl ActorVariety {
         mut self,
         factory: impl Fn() -> C + Send + Sync + 'static,
     ) -> Self {
-        self.factories.push((
-            TypeId::of::<C>(),
-            Arc::new(move |entity| {
-                entity.insert(factory());
-            }),
-        ));
+        self.factories.push(Arc::new(move |entity| {
+            entity.insert(factory());
+        }));
         self
     }
 }
@@ -132,16 +128,12 @@ pub(super) struct VarietyApplied;
 
 /// Component factories resolved from one actor definition.
 #[derive(Default)]
-pub struct PreparedActorVariety(Vec<(TypeId, ComponentFactory)>);
+pub struct PreparedActorVariety(Vec<ComponentFactory>);
 
 impl PreparedActorVariety {
-    pub(super) fn contains(&self, id: TypeId) -> bool {
-        self.0.iter().any(|(type_id, _)| *type_id == id)
-    }
-
     /// Installs the components and marks the instance as initialized.
     pub fn insert(self, entity: &mut EntityWorldMut<'_>) {
-        for (_, factory) in self.0 {
+        for factory in self.0 {
             factory(entity);
         }
         entity.insert(VarietyApplied);

@@ -1,7 +1,9 @@
 use std::any::{TypeId, type_name};
 use std::collections::BTreeMap;
 
+use bevy::ecs::archetype::Archetype;
 use bevy::ecs::change_detection::Tick;
+use bevy::ecs::component::ComponentId;
 use bevy::ecs::world::{EntityRef, EntityWorldMut};
 use bevy::prelude::*;
 use serde::Serialize;
@@ -34,9 +36,11 @@ pub trait RegisterActorStateExt {
 impl RegisterActorStateExt for App {
     fn register_actor_state<T: ActorState>(&mut self) -> &mut Self {
         self.init_resource::<ActorStateRegistry>();
-        self.world_mut()
+        let world = self.world_mut();
+        let component = world.register_component::<T>();
+        world
             .resource_mut::<ActorStateRegistry>()
-            .register::<T>();
+            .register::<T>(component);
         self
     }
 }
@@ -49,6 +53,7 @@ type DecodeState = fn(Value) -> serde_json::Result<InsertState>;
 
 struct Codec {
     type_id: TypeId,
+    component: ComponentId,
     type_name: &'static str,
     encode: fn(&EntityRef<'_>) -> serde_json::Result<Option<Value>>,
     decode: DecodeState,
@@ -60,7 +65,7 @@ struct Codec {
 pub struct ActorStateRegistry(BTreeMap<&'static str, Codec>);
 
 impl ActorStateRegistry {
-    fn register<T: ActorState>(&mut self) {
+    fn register<T: ActorState>(&mut self, component: ComponentId) {
         let type_id = TypeId::of::<T>();
         let type_name = type_name::<T>();
         if let Some(existing) = self.0.get(T::NAME) {
@@ -78,6 +83,7 @@ impl ActorStateRegistry {
             T::NAME,
             Codec {
                 type_id,
+                component,
                 type_name,
                 encode: |entity| entity.get::<T>().map(serde_json::to_value).transpose(),
                 changed: |entity, last, now| {
@@ -103,6 +109,15 @@ impl ActorStateRegistry {
             .any(|codec| (codec.changed)(entity, last, now))
     }
 
+    /// Reports whether a registered component from the prior archetype is
+    /// absent.
+    pub fn has_removed_state(&self, entity: &EntityRef<'_>, prior: &Archetype) -> bool {
+        prior.id() != entity.archetype().id()
+            && self.0.values().any(|codec| {
+                prior.contains(codec.component) && !entity.contains_id(codec.component)
+            })
+    }
+
     /// Serializes the actor's components together with preserved unknown
     /// fields.
     pub fn encode(&self, entity: &EntityRef<'_>) -> serde_json::Result<Map<String, Value>> {
@@ -110,6 +125,7 @@ impl ActorStateRegistry {
             .get::<UnknownActorState>()
             .map(|state| state.0.clone())
             .unwrap_or_default();
+        fields.retain(|name, _| !self.0.contains_key(name.as_str()));
         for (&name, codec) in &self.0 {
             if let Some(value) = (codec.encode)(entity)? {
                 fields.insert(name.to_owned(), value);
@@ -118,7 +134,7 @@ impl ActorStateRegistry {
         Ok(fields)
     }
 
-    /// Decodes saved fields for the variety's registered state components.
+    /// Decodes all saved fields that match registered state components.
     pub fn decode(
         &self,
         mut fields: Map<String, Value>,
@@ -126,9 +142,7 @@ impl ActorStateRegistry {
     ) -> serde_json::Result<PreparedActorState> {
         let mut inserts = Vec::new();
         for (&name, codec) in &self.0 {
-            if variety.contains(codec.type_id)
-                && let Some(value) = fields.remove(name)
-            {
+            if let Some(value) = fields.remove(name) {
                 inserts.push((codec.decode)(value)?);
             }
         }

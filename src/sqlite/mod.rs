@@ -163,7 +163,7 @@ pub struct SqliteWorld {
     loading: HashMap<RequestId, ChunkPos>,
     awaiting_assets: Vec<(RequestId, LoadBatch)>,
     awaiting_footprint: Vec<runtime::PendingFixed>,
-    live_actors: HashMap<Entity, ActorUuid>,
+    live_actors: HashMap<Entity, runtime::LiveActor>,
     fixed_rows: HashMap<ActorUuid, ActorRow>,
     pending_deletes: HashSet<ActorUuid>,
     saves: HashMap<RequestId, runtime::InFlightSave>,

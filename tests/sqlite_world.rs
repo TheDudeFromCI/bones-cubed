@@ -300,11 +300,11 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
             ChildOf(parent),
             ActorInstance(proto),
             Transform::from_xyz(3.0, 2.0, 4.0),
-            Legacy(7),
         ))
         .id();
     let moving_uuid = *ecs.get::<ActorUuid>(moving).unwrap();
     open(&mut app, &path, parent, air);
+    app.world_mut().entity_mut(moving).insert(Legacy(7));
     app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
     app.world_mut().get_mut::<Health>(fixed).unwrap().0 = 43;
     saved(&mut app);
@@ -339,6 +339,13 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     copy_world(&path, &copied).unwrap();
     drop(db);
     drop(app);
+    rusqlite::Connection::open(&copied)
+        .unwrap()
+        .execute(
+            "UPDATE actors SET state = json_set(state, '$.unregistered', 25) WHERE uuid = ?1",
+            [*moving_uuid.0.as_bytes()],
+        )
+        .unwrap();
 
     let mut missing = application(false);
     let parent = missing.world_mut().spawn(BWorld::default()).id();
@@ -407,7 +414,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let uuid = *uuid;
     let mut actors = ecs.query::<(Entity, &ActorUuid)>();
     let (restored, _) = actors.iter(ecs).find(|(_, id)| **id == uuid).unwrap();
-    assert!(ecs.get::<Legacy>(restored).is_none());
+    assert_eq!(ecs.get::<Legacy>(restored).unwrap().0, 7);
     assert_eq!(ecs.get::<Health>(fixed).unwrap().0, 43);
     assert!(ecs.get::<Unsaved>(base_entity).is_none());
     assert!(ecs.get::<Unsaved>(top).is_none());
@@ -417,16 +424,25 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     saved(&mut app);
 
     let db = rusqlite::Connection::open(&copied).unwrap();
-    let state: String = db
-        .query_row(
-            "SELECT state FROM actors WHERE uuid = ?1",
-            [*moving_uuid.0.as_bytes()],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let read_state = || {
+        let state: String = db
+            .query_row(
+                "SELECT state FROM actors WHERE uuid = ?1",
+                [*moving_uuid.0.as_bytes()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&state).unwrap()
+    };
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&state).unwrap(),
-        serde_json::json!({"health": 42, "legacy": 7, "energy": 78})
+        read_state(),
+        serde_json::json!({"health": 42, "legacy": 7, "energy": 78, "unregistered": 25})
+    );
+    app.world_mut().entity_mut(restored).remove::<Legacy>();
+    saved(&mut app);
+    assert_eq!(
+        read_state(),
+        serde_json::json!({"health": 42, "energy": 78, "unregistered": 25})
     );
     db.execute_batch(
         "CREATE TRIGGER fail_actor_update BEFORE UPDATE ON actors

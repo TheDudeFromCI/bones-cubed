@@ -192,9 +192,10 @@ fn register(app: &mut App) {
 }
 ```
 
-Both fixed and free actors get these components. `with` clones a component
-per actor, and `with_factory` calls a factory per actor. Ancestors are
-installed first, so a child can replace a component provided by a parent.
+The variety determines which components fixed and free actors spawn with.
+`with` clones a component per actor, and `with_factory` calls a factory per
+actor. Ancestors are installed first, so a child can replace a component
+provided by a parent.
 A definition with no variety spawns without variety components. An unknown
 variety, unknown parent, or inheritance cycle also spawns without variety
 components and logs an error once per actor definition.
@@ -226,12 +227,13 @@ fn register(app: &mut App) {
 ```
 
 The name is required. Registering different types with the same name
-panics and identifies both types. On save, each registered component
-present on the actor contributes one JSON field. On load, the variety
-provides the initial components. Saved values replace matching registered
-components. Components without a saved value keep the value from the
-variety. Saved fields without a matching component survive load and save.
-
+panics and identifies both types. Every registered state component present
+on the actor contributes one JSON field, including components added during
+play. On load, the variety provides the initial components, then every
+saved field with a registered name is restored as a component. Variety
+components without a saved value keep their defaults. Removing a registered
+component drops its field on the next save. Fields with unregistered names
+survive load and save.
 
 In a SQLite world, an actor's first actor save inserts its row. Later actor
 saves write changes to its transform or registered state. Despawning an actor
