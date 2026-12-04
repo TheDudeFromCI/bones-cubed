@@ -95,8 +95,9 @@ worlds at runtime, and build worlds in an editor.
       meshes.
 - [ ] Collision between free-moving actors and blocks.
 - [ ] Pathfinding for actors across the block grid.
-- [ ] Interactions between actors, such as detecting when actors meet or
-      letting one actor act on another.
+- [ ] Actor-to-actor interactions, where two actors perform an action together,
+      often a pair of synchronised animations. For example, an NPC opening a
+      door.
 
 **Saving and loading**
 
