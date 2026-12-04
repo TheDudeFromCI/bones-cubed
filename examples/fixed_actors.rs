@@ -1,12 +1,14 @@
 //! Place blocks and actors from an asset-defined palette.
 
-use std::{f32::consts::FRAC_PI_4, time::Duration};
+use std::f32::consts::FRAC_PI_4;
+use std::time::Duration;
 
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::asset::Actor;
-use bones_cubed::actor::{anim::ActorAnimation, scene::ActorInstance};
+use bones_cubed::actor::scene::ActorInstance;
 use bones_cubed::block::asset::Block;
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::chunk::BChunk;
@@ -109,8 +111,8 @@ fn load_palette(
         ))
         .id();
     let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
-    for z in 0..16 {
-        for x in 0..16 {
+    for z in 0 .. 16 {
+        for x in 0 .. 16 {
             chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
         }
     }

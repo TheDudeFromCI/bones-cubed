@@ -380,7 +380,7 @@ fn mesh_faces(element: &Element, project: &Project) -> Result<Vec<Face>, Blockbe
             let [pa, pb, pc, pd] = [a.1.position, b.1.position, c.1.position, d.1.position];
             let normal = (pb - pa).cross(pc - pa);
             if (pc - pb).cross(pd - pb).dot(normal) < 0.0 {
-                vertices[..3].rotate_right(1);
+                vertices[.. 3].rotate_right(1);
             } else if (pb - pa).cross(pd - pa).dot(normal) < 0.0 {
                 vertices.swap(1, 2);
             }

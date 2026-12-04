@@ -17,6 +17,7 @@ Optional features:
 
 | Feature      | Effect                                                                                   |
 | ------------ | ---------------------------------------------------------------------------------------- |
+| `render` (default) | Terrain and actor rendering, animation, picking, and material support. |
 | `sqlite` | Editable SQLite world files and asynchronous chunk and actor save/load. |
 | `gizmos`     | Adds `B3GizmosPlugin` (debug wireframes). Every gizmo is off until enabled in `B3GizmosSettings`. |
 | `gizmos-all` | Same as `gizmos`, with every gizmo on by default.                                        |
@@ -42,6 +43,28 @@ fn main() {
 > If you use [custom tileset materials](custom-materials.md), call
 > `register_tileset_material::<M>()` **before** adding `BonesCubedPlugin`.
 > Registering afterwards panics.
+
+### Headless servers
+
+Disable the default features and enable `sqlite` to run a server that
+loads packs, edits chunks and saves worlds.
+
+```toml
+[dependencies]
+bevy = { version = "0.20", default-features = false, features = ["std", "bevy_asset"] }
+bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git", default-features = false, features = ["sqlite"] }
+```
+
+Add Bevy's `MinimalPlugins` and `AssetPlugin`, then `BonesCubedPlugin` and
+`SqliteWorldPlugin`. `BonesCubedPlugin` registers the headless loaders and
+world systems automatically. Block properties, solidity, actor footprints,
+fixed actor synchronization and content IDs are available on the server.
+
+From this repository, run the headless save example.
+
+```sh
+cargo run --no-default-features --features sqlite --example headless_server
+```
 
 ## 3. Create assets
 

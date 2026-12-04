@@ -6,19 +6,31 @@ use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState, LoadedUntypedAsset};
 use bevy::ecs::system::RunSystemOnce;
+#[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader};
+#[cfg(feature = "render")]
 use bevy::mesh::skinning::SkinnedMesh;
+#[cfg(feature = "render")]
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
+#[cfg(feature = "render")]
 use bevy::picking::{backend::PointerHits, backend::ray::RayMap};
 use bevy::prelude::*;
+#[cfg(feature = "render")]
 use bevy::time::TimeUpdateStrategy;
 use bones_cubed::BonesCubedPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::actor::ActorPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::actor::blockbench::BlockbenchModel;
+use bones_cubed::actor::scene::ActorInstance;
+#[cfg(feature = "render")]
 use bones_cubed::actor::scene::{
-    ActorAppearance, ActorBoneEdit, ActorInstance, ActorTextureOverlay, BoneEditMode,
+    ActorAppearance,
+    ActorBoneEdit,
+    ActorTextureOverlay,
+    BoneEditMode,
 };
 use bones_cubed::block::asset::Block;
 use bones_cubed::common::ContentId;
@@ -124,14 +136,17 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     .add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
+        #[cfg(feature = "render")]
         ImagePlugin::default(),
+        #[cfg(feature = "render")]
         MeshPlugin,
         BonesCubedPlugin,
-    ))
-    .init_asset::<StandardMaterial>()
-    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
-    .init_resource::<RayMap>()
-    .add_message::<PointerHits>();
+    ));
+    #[cfg(feature = "render")]
+    app.init_asset::<StandardMaterial>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+        .init_resource::<RayMap>()
+        .add_message::<PointerHits>();
 
     let server = app.world().resource::<AssetServer>();
     let pack: Handle<Pack> = server.load("test/test.pack");
@@ -211,14 +226,12 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         panic!("expected one additional asset");
     };
     let extras = world.resource::<Assets<LoadedUntypedAsset>>();
-    let image = extras
-        .get(extra)
-        .unwrap()
-        .handle
-        .clone()
-        .try_typed::<Image>()
-        .unwrap();
-    assert!(world.resource::<Assets<Image>>().contains(&image));
+    let texture = &extras.get(extra).unwrap().handle;
+    #[cfg(feature = "render")]
+    {
+        let image = texture.clone().try_typed::<Image>().unwrap();
+        assert!(world.resource::<Assets<Image>>().contains(&image));
+    }
     let registry = world.resource::<ContentRegistry>();
     assert!(registry.contains_pack("test"));
     assert!(!registry.contains_pack("wrong"));
@@ -226,7 +239,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         ("<block:test:air>", block.id().untyped()),
         ("<actor:test:dynamic>", dynamic_actor.id().untyped()),
         ("<tileset:test:test>", tileset.id().untyped()),
-        ("<texture:test:extra>", image.id().untyped()),
+        ("<texture:test:extra>", texture.id()),
     ] {
         let id: ContentId = value.parse().unwrap();
         assert_eq!(registry.handle(&id).unwrap().id(), asset);
@@ -296,6 +309,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     assert!(world.get::<FixedActor>(dynamic).is_none());
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn proto_shares_assets_and_blends_through_instance_edits() {
     let mut app = App::new();
@@ -519,6 +533,7 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
     );
 }
 
+#[cfg(feature = "render")]
 fn render_root(world: &World, actor: Entity) -> Option<Entity> {
     let mut renderers = world
         .get::<Children>(actor)?
@@ -532,6 +547,7 @@ fn render_root(world: &World, actor: Entity) -> Option<Entity> {
     Some(root)
 }
 
+#[cfg(feature = "render")]
 fn named_joint(world: &World, root: Entity, name: &str) -> Entity {
     world
         .get::<SkinnedMesh>(root)

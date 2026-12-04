@@ -60,11 +60,11 @@ fn setup(
         ))
         .id();
 
-    for cx in -1..=1 {
-        for cz in -1..=1 {
+    for cx in -1 ..= 1 {
+        for cz in -1 ..= 1 {
             let mut chunk = BChunk::new(ChunkPos::new(cx, 0, cz), air.clone());
-            for x in 0..16 {
-                for z in 0..16 {
+            for x in 0 .. 16 {
+                for z in 0 .. 16 {
                     chunk.set_block_unchecked(LocalPos::new(x, 0, z), &dirt);
                     chunk.set_block_unchecked(LocalPos::new(x, 1, z), &grass);
                 }

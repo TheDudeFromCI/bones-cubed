@@ -37,6 +37,10 @@ block and tileset loaders also enable `unwrap_newtypes` and
 
 ---
 
+Headless packs load block and actor definitions and expose the same listed
+content IDs. Tilesets retain their tile names, Blockbench assets retain their
+project names, and PNG and WESL files are represented by lightweight handles.
+
 ## Tilesets (`.tiles`)
 
 A tileset is a set of equally sized square textures. At load time they are

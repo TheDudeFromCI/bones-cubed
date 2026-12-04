@@ -1,4 +1,5 @@
-use std::{fmt, str::FromStr};
+use std::fmt;
+use std::str::FromStr;
 
 use bevy::asset::{AssetPath, LoadContext};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

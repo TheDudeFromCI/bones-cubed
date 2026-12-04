@@ -1,7 +1,6 @@
 //! The core plugin for Bones Cubed.
 
 use bevy::prelude::*;
-
 pub use bones_cubed_actor as actor;
 pub use bones_cubed_block as block;
 pub use bones_cubed_common as common;

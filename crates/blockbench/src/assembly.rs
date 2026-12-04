@@ -21,7 +21,8 @@ pub struct Joint {
     pub name: String,
     pub parent: Option<usize>,
     pub rest: Transform,
-    /// Index into the base model's animation pose, when this joint is driven by it.
+    /// Index into the base model's animation pose, when this joint is driven by
+    /// it.
     pub animation_bone: Option<usize>,
 }
 
@@ -65,10 +66,11 @@ impl BlockbenchModel {
             .map(|atlas| atlas.into_image())
     }
 
-    /// Builds a single skinned mesh for this model and the supplied group edits.
-    /// Group selectors accept UUIDs or unique names. Replacing a group hides all
-    /// base geometry beneath it and preserves its animation. Matching child
-    /// groups in the source also follow the corresponding base animations.
+    /// Builds a single skinned mesh for this model and the supplied group
+    /// edits. Group selectors accept UUIDs or unique names. Replacing a group
+    /// hides all base geometry beneath it and preserves its animation. Matching
+    /// child groups in the source also follow the corresponding base
+    /// animations.
     pub fn build_variant(
         &self,
         overlays: &[TextureOverlay<'_>],
@@ -86,7 +88,7 @@ impl BlockbenchModel {
         let mut hidden = vec![false; self.bones.len()];
         for (edit, target, _) in &edits {
             if edit.mode == BoneEditMode::Replace {
-                let replaced = &mut hidden[*target..self.bones[*target].end];
+                let replaced = &mut hidden[*target .. self.bones[*target].end];
                 if replaced.iter().any(|hidden| *hidden) {
                     return Err(invalid(format!(
                         "replacement overlaps another replacement at {:?}",
@@ -190,7 +192,7 @@ impl<'a> Assembly<'a> {
                 self.sources.len() - 1
             });
 
-        let range = source..bones[source].end;
+        let range = source .. bones[source].end;
         let mut attached = Vec::with_capacity(range.len());
         let attach_root = if edit.offset == Transform::IDENTITY {
             target
@@ -200,7 +202,7 @@ impl<'a> Assembly<'a> {
         attached.push((attach_root, Some(target)));
         self.add_section(attach_root, texture_source, &bones[source].faces);
 
-        for bone in &bones[source + 1..range.end] {
+        for bone in &bones[source + 1 .. range.end] {
             let parent = bone.parent.expect("a descendant has a parent");
             let (parent, parent_driver) = attached[parent - source];
             let driver = parent_driver.and_then(|driver| matching_child(base, driver, &bone.name));
@@ -387,7 +389,7 @@ impl<'a> Assembly<'a> {
 }
 
 fn matching_child(bones: &[Bone], parent: usize, name: &str) -> Option<usize> {
-    let mut matches = (parent + 1..bones[parent].end).filter(|&index| {
+    let mut matches = (parent + 1 .. bones[parent].end).filter(|&index| {
         let bone = &bones[index];
         bone.parent == Some(parent) && bone.name == name
     });
@@ -454,8 +456,8 @@ impl Atlas {
         let mut image = RgbaImage::new(width, height);
         for (key, tile) in images {
             let rect = rects[&key];
-            for y in 0..rect.height + 2 {
-                for x in 0..rect.width + 2 {
+            for y in 0 .. rect.height + 2 {
+                for x in 0 .. rect.width + 2 {
                     let pixel = tile.get_pixel(
                         x.saturating_sub(1).min(rect.width - 1),
                         y.saturating_sub(1).min(rect.height - 1),

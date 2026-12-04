@@ -3,10 +3,9 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 
+use super::WorldFileError;
 use crate::common::{ContentId, ContentKind};
 use crate::world::pos::{BlockPos, ChunkPos};
-
-use super::WorldFileError;
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
@@ -356,7 +355,8 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow, packs: &mut BTreeSet<Strin
 
 fn read_actor(row: &Row<'_>, chunk: ChunkPos) -> Result<ActorRow> {
     let bytes: [u8; 40] = row.get(2)?;
-    let pose = std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4..][..4].try_into().unwrap()));
+    let pose =
+        std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4 ..][.. 4].try_into().unwrap()));
     if !pose.iter().all(|n| n.is_finite()) {
         return Err(WorldFileError::Invalid(
             "actor transform contains a non-finite value",

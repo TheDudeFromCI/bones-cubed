@@ -40,9 +40,9 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 
     let mut chunk = BChunk::new(ChunkPos::default(), air);
 
-    for x in 0..16 {
-        for y in 0..16 {
-            for z in 0..16 {
+    for x in 0 .. 16 {
+        for y in 0 .. 16 {
+            for z in 0 .. 16 {
                 let a = (x as f32 * 0.25).sin();
                 let b = (z as f32 * 0.25).cos();
                 let c = a + b + 3.0;

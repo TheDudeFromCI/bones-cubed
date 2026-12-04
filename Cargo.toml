@@ -18,12 +18,12 @@ license = "MIT"
 [workspace.dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["std"] }
 bitflags = "2"
-bones-cubed-actor = { path = "crates/actor", version = "0.1.0" }
-bones-cubed-block = { path = "crates/block", version = "0.1.0" }
-bones-cubed-blockbench = { path = "crates/blockbench", version = "0.1.0" }
-bones-cubed-common = { path = "crates/common", version = "0.1.0" }
-bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0" }
-bones-cubed-world = { path = "crates/world", version = "0.1.0" }
+bones-cubed-actor = { path = "crates/actor", version = "0.1.0", default-features = false }
+bones-cubed-block = { path = "crates/block", version = "0.1.0", default-features = false }
+bones-cubed-blockbench = { path = "crates/blockbench", version = "0.1.0", default-features = false }
+bones-cubed-common = { path = "crates/common", version = "0.1.0", default-features = false }
+bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0", default-features = false }
+bones-cubed-world = { path = "crates/world", version = "0.1.0", default-features = false }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
@@ -37,7 +37,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["mesh_picking"] }
+bevy = { workspace = true, features = ["bevy_asset", "async_executor", "multi_threaded"] }
+bevy_panorbit_camera = { version = "0.36", optional = true }
 bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
@@ -51,15 +52,26 @@ crossbeam-channel = { version = "0.5", optional = true }
 
 [dev-dependencies]
 serde.workspace = true
-bevy_panorbit_camera = "0.36"
-bevy = { version = "0.20.1", features = ["bevy_dev_tools", "render_dev_tools"] }
 
 [features]
+default = ["render"]
+render = [
+    "bevy/default",
+    "bevy/bevy_dev_tools",
+    "bevy/render_dev_tools",
+    "bevy/mesh_picking",
+    "dep:bevy_panorbit_camera",
+    "bones-cubed-actor/render",
+    "bones-cubed-block/render",
+    "bones-cubed-common/render",
+    "bones-cubed-tileset/render",
+    "bones-cubed-world/render",
+]
 sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-channel", "dep:uuid"]
 
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.
-gizmos = ["bones-cubed-world/gizmos"]
+gizmos = ["render", "bones-cubed-world/gizmos"]
 
 # Enable the gizmos plugin with all tools enabled by default.
 # Individual tool settings can still be overridden by setting the appropriate fields in the `B3GizmosSettings` resource.
@@ -67,4 +79,36 @@ gizmos-all = ["gizmos", "bones-cubed-world/gizmos-all"]
 
 [[example]]
 name = "save_load"
+required-features = ["render", "sqlite"]
+
+[[example]]
+name = "actors"
+required-features = ["render"]
+
+[[example]]
+name = "block"
+required-features = ["render"]
+
+[[example]]
+name = "block_placing"
+required-features = ["render"]
+
+[[example]]
+name = "chunk"
+required-features = ["render"]
+
+[[example]]
+name = "chunk_updates"
+required-features = ["render"]
+
+[[example]]
+name = "fixed_actors"
+required-features = ["render"]
+
+[[example]]
+name = "rainbow_shader"
+required-features = ["render"]
+
+[[example]]
+name = "headless_server"
 required-features = ["sqlite"]

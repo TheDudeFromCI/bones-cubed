@@ -48,8 +48,8 @@ fn finish_setup(
     let air = assets.load("terrain/blocks/air.block");
     let grass = assets.load("terrain/blocks/grass.block");
     let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
-    for z in 0..16 {
-        for x in 0..16 {
+    for z in 0 .. 16 {
+        for x in 0 .. 16 {
             chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
         }
     }

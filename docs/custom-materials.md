@@ -7,6 +7,8 @@ To use your own shader, write a material and name it in the tileset file.
 A complete working version is in `examples/rainbow_shader.rs` and
 `assets/rainbow/shaders/rainbow.wesl`.
 
+Custom tileset materials require the default `render` feature.
+
 ## 1. Define the material
 
 A tileset material is a normal Bevy `Material` that also implements

@@ -1,7 +1,6 @@
-use bones_cubed_common::ContentId;
-
 use std::collections::HashMap;
 
+use bones_cubed_common::ContentId;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

@@ -6,17 +6,23 @@ use std::time::{Duration, Instant};
 
 use bevy::asset::AssetPlugin;
 use bevy::ecs::system::RunSystemOnce;
+#[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
+#[cfg(feature = "render")]
 use bevy::mesh::MeshPlugin;
+#[cfg(feature = "render")]
 use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
-use serde::{Deserialize, Serialize};
-
 use bones_cubed::BonesCubedPlugin;
-use bones_cubed::actor::{ActorState, ActorUuid, RegisterActorStateExt, scene::ActorInstance};
+use bones_cubed::actor::scene::ActorInstance;
+use bones_cubed::actor::{ActorState, ActorUuid, RegisterActorStateExt};
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
-    SqliteWorld, SqliteWorldPlugin, WorldFileError, WorldFileEvent, copy_world,
+    SqliteWorld,
+    SqliteWorldPlugin,
+    WorldFileError,
+    WorldFileEvent,
+    copy_world,
 };
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
@@ -24,6 +30,7 @@ use bones_cubed::world::pack::Pack;
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::world::BWorld;
+use serde::{Deserialize, Serialize};
 
 #[derive(Component, Default, Serialize, Deserialize, ActorState)]
 #[actor_state(name = "health")]
@@ -51,16 +58,19 @@ fn application(load_packs: bool) -> App {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
+        #[cfg(feature = "render")]
         ImagePlugin::default(),
+        #[cfg(feature = "render")]
         MeshPlugin,
         BonesCubedPlugin,
         SqliteWorldPlugin,
-    ))
-    .init_asset::<StandardMaterial>()
-    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
-    .init_resource::<RayMap>()
-    .add_message::<PointerHits>()
-    .register_actor_state::<Health>();
+    ));
+    #[cfg(feature = "render")]
+    app.init_asset::<StandardMaterial>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+        .init_resource::<RayMap>()
+        .add_message::<PointerHits>();
+    app.register_actor_state::<Health>();
 
     if load_packs {
         let server = app.world().resource::<AssetServer>();

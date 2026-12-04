@@ -47,7 +47,8 @@ impl Actor {
         &self.model
     }
 
-    /// The custom properties and explicitly provided built-in fields as strings.
+    /// The custom properties and explicitly provided built-in fields as
+    /// strings.
     pub fn properties(&self) -> &HashMap<Box<str>, Box<str>> {
         &self.properties
     }

@@ -10,11 +10,10 @@ use std::thread;
 use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+use self::storage::{LoadBatch, SaveBatch, Storage};
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
 use crate::world::pos::{BlockPos, ChunkPos};
-
-use self::storage::{LoadBatch, SaveBatch, Storage};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 

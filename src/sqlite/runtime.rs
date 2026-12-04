@@ -4,9 +4,11 @@ use bevy::asset::LoadState;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
-use crate::actor::{
-    ActorStateRegistry, ActorUuid, PreparedActorState, asset::Actor, scene::ActorInstance,
-};
+use super::storage::{ActorCandidate, ActorRow, ChunkRow, LoadBatch, SaveBatch};
+use super::{Job, Reply, Request, RequestId, Result, SqliteWorld, WorldFileError, WorldFileEvent};
+use crate::actor::asset::Actor;
+use crate::actor::scene::ActorInstance;
+use crate::actor::{ActorStateRegistry, ActorUuid, PreparedActorState};
 use crate::block::asset::Block;
 use crate::common::ContentId;
 use crate::world::chunk::BChunk;
@@ -14,11 +16,9 @@ use crate::world::fixed_actor::{FixedActor, FixedActorTypes};
 use crate::world::pack::ContentRegistry;
 use crate::world::param::BChunkWriter;
 use crate::world::pos::{BlockPos, ChunkPos, LocalPos};
+#[cfg(feature = "render")]
 use crate::world::remesh::RenderedChunk;
 use crate::world::world::BWorld;
-
-use super::storage::{ActorCandidate, ActorRow, ChunkRow, LoadBatch, SaveBatch};
-use super::{Job, Reply, Request, RequestId, Result, SqliteWorld, WorldFileError, WorldFileEvent};
 
 pub(super) struct PendingFixed {
     request: RequestId,
@@ -53,9 +53,10 @@ pub(super) fn update(ecs: &mut World) {
         for (id, batch) in std::mem::take(&mut file.awaiting_assets) {
             match prepare_chunk(ecs, world, id, &batch) {
                 Ok(Some((chunk, actors, fixed))) => {
-                    let entity = ecs
-                        .spawn((ChildOf(world), chunk, RenderedChunk::default()))
-                        .id();
+                    let chunk = (ChildOf(world), chunk);
+                    #[cfg(feature = "render")]
+                    let chunk = (chunk, RenderedChunk::default());
+                    let entity = ecs.spawn(chunk).id();
                     for (row, actor, state) in actors {
                         let mut entity = ecs.spawn((
                             ChildOf(world),
@@ -286,9 +287,9 @@ fn footprint_chunks(anchor: BlockPos, size: UVec3) -> Result<impl Iterator<Item 
     };
     let first = anchor.chunk_pos();
     let last = BlockPos::new(x, y, z).chunk_pos();
-    Ok((first.z..=last.z).flat_map(move |z| {
-        (first.y..=last.y)
-            .flat_map(move |y| (first.x..=last.x).map(move |x| ChunkPos::new(x, y, z)))
+    Ok((first.z ..= last.z).flat_map(move |z| {
+        (first.y ..= last.y)
+            .flat_map(move |y| (first.x ..= last.x).map(move |x| ChunkPos::new(x, y, z)))
     }))
 }
 

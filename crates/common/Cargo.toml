@@ -5,9 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_asset", "bevy_color", "bevy_mesh"] }
+bevy = { workspace = true, features = ["bevy_asset"] }
 thiserror.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
 ron.workspace = true
+
+[features]
+default = ["render"]
+render = [
+    "bevy/bevy_color",
+    "bevy/bevy_mesh",
+]

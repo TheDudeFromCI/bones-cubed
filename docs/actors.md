@@ -31,6 +31,11 @@ actors expose their size for gameplay systems to use.
 
 ## Spawning
 
+`ActorInstance` is available with or without `render`. Model assembly,
+appearance overrides, animation and the actor system sets require `render`.
+Actor properties, UUIDs, fixed footprints and [gameplay state](#persisting-gameplay-components)
+are available on headless servers.
+
 ```rust
 use bones_cubed::actor::scene::ActorInstance;
 

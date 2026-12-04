@@ -5,19 +5,30 @@ use std::time::{Duration, Instant};
 use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState};
+#[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader};
+#[cfg(feature = "render")]
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
+#[cfg(feature = "render")]
 use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
+#[cfg(feature = "render")]
 use bones_cubed::block::BlockPlugin;
 use bones_cubed::block::asset::{Block, BlockAssetLoader};
 use bones_cubed::block::models::BlockModel;
+#[cfg(feature = "render")]
 use bones_cubed::tileset::TilesetPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, Tileset, UseTileset};
+#[cfg(feature = "render")]
 use bones_cubed::world::WorldPlugin;
+#[cfg(feature = "render")]
 use bones_cubed::world::chunk::BChunk;
+#[cfg(feature = "render")]
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
+#[cfg(feature = "render")]
 use bones_cubed::world::remesh::RenderedChunk;
+#[cfg(feature = "render")]
 use bones_cubed::world::world::BWorld;
 
 #[test]
@@ -66,6 +77,7 @@ fn block_loader_reads_custom_properties_and_solidity_override() {
     }
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     let mut app = App::new();
@@ -164,7 +176,7 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
         positions
             .iter()
             .zip(layers)
-            .filter(move |(p, layer)| **layer == vase_layer && (x..x + 1.0).contains(&p[0]))
+            .filter(move |(p, layer)| **layer == vase_layer && (x .. x + 1.0).contains(&p[0]))
             .map(|(p, _)| Vec3::from_array(*p))
             .collect::<Vec<_>>()
     };
@@ -173,7 +185,7 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     assert!(!first.is_empty());
     assert_eq!(first.len(), second.len());
     for (a, b) in first.into_iter().zip(second) {
-        assert!((4.0..5.0).contains(&a.y) && (5.0..6.0).contains(&a.z));
+        assert!((4.0 .. 5.0).contains(&a.y) && (5.0 .. 6.0).contains(&a.z));
         assert!((a + 3.0 * Vec3::X).abs_diff_eq(b, 1e-5));
     }
     let indices = mesh.indices().unwrap();

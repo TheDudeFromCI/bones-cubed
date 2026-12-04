@@ -25,22 +25,33 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
 | `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
 
-The sub-crates depend on `bevy` with `default-features = false` and enable only
-the features they need. The top-level crate enables Bevy's defaults.
+The default `render` feature enables Bevy's default features at the
+top level and forwards rendering to the sub-crates. A headless build uses
+Bevy's app, ECS, asset and transform APIs. In that build, blocks retain their
+model kind and occlusion shape, actors retain their model handle and voxel
+dimensions, and Blockbench models retain their project name. The tileset
+loader keeps tile names. Pack textures and shaders have lightweight
+untyped handles for content registry lookups.
+
+The actor crate re-exports the `ActorState` macro from
+`bones-cubed-actor-derive`. The optional top-level SQLite module depends on
+the registry, block and actor data, and world core APIs.
 
 ## Plugins
 
 | Plugin            | Registers |
 | ----------------- | --------- |
-| `TilesetPlugin`   | Registers `DefaultTilesetMaterial` and the `Tileset` asset and loader. The first tileset material registration embeds the default shaders before Bevy loads them. |
-| `BlockPlugin`     | `Block` asset and loader, `BlockList` resource, `RenderedBlock` systems. |
-| `WorldPlugin`     | `MeshPickingPlugin`, `Pack`, its loader and the content registry, `FixedActorTypes`, chunk observers, fixed actor synchronization, remesh and hover systems. |
-| `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, actor build and animation systems. |
+| `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
+| `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
+| `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
 ## System sets
 
-All run in `Update` unless noted otherwise.
+All run in `Update` unless noted otherwise. `CheckBlockListLoading` and
+`SyncFixedActors` also run in headless builds. The other sets below require
+`render`. The content registry refreshes in `PreUpdate`.
 
 | Set | Order |
 | --- | ----- |
@@ -52,6 +63,8 @@ All run in `Update` unless noted otherwise.
 | `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |
 
 ## Data flow: from a block edit to pixels
+
+With `render` enabled, a block edit follows this path.
 
 1. `BChunkWriterInner::set_block` stores the new handle and recalculates culling
    for the block and its six neighbours. It uses the parent `BWorld` to find

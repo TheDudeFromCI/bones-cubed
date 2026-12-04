@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bones_cubed_actor::asset::Actor;
 use bones_cubed_block::asset::Block;
 use bones_cubed_common::{ContentId, ContentIdError, ContentKind};
-use bones_cubed_tileset::material::Tileset;
+use bones_cubed_tileset::Tileset;
 use ron::extensions::Extensions;
 use serde::Deserialize;
 
@@ -267,4 +267,34 @@ pub(super) fn update_content_registry(
         }
     }
     *registry = updated;
+}
+
+#[cfg(not(feature = "render"))]
+#[derive(Asset, TypePath)]
+pub(super) struct HeadlessPackAsset;
+
+#[cfg(not(feature = "render"))]
+#[derive(Default, TypePath)]
+pub(super) struct HeadlessPackAssetLoader;
+
+#[cfg(not(feature = "render"))]
+impl AssetLoader for HeadlessPackAssetLoader {
+    type Asset = HeadlessPackAsset;
+    type Settings = ();
+    type Error = std::convert::Infallible;
+
+    async fn load(
+        &self,
+        _: &mut dyn Reader,
+        _: &(),
+        _: &mut LoadContext<'_>,
+    ) -> Result<Self::Asset, Self::Error> {
+        // The asset reader opened the file. Keep its identity available without
+        // decoding pixels or compiling a shader.
+        Ok(HeadlessPackAsset)
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["png", "wesl"]
+    }
 }

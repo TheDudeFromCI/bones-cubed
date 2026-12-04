@@ -5,12 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = [
-    "bevy_animation",
-    "bevy_log",
-    "bevy_pbr",
-    "png",
-] }
+bevy = { workspace = true, features = ["bevy_asset", "bevy_log"] }
 bones-cubed-blockbench.workspace = true
 bones-cubed-common.workspace = true
 ron.workspace = true
@@ -19,3 +14,13 @@ thiserror.workspace = true
 bones-cubed-actor-derive = { path = "../actor_derive" }
 serde_json.workspace = true
 uuid.workspace = true
+
+[features]
+default = ["render"]
+render = [
+    "bevy/bevy_animation",
+    "bevy/bevy_pbr",
+    "bevy/png",
+    "bones-cubed-blockbench/render",
+    "bones-cubed-common/render",
+]

@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 
 use bevy::ecs::world::{EntityRef, EntityWorldMut};
 use bevy::prelude::*;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -88,7 +89,8 @@ impl ActorStateRegistry {
         );
     }
 
-    /// Serializes the actor's components together with preserved unknown fields.
+    /// Serializes the actor's components together with preserved unknown
+    /// fields.
     pub fn encode(&self, entity: &EntityRef<'_>) -> serde_json::Result<Map<String, Value>> {
         let mut fields = entity
             .get::<UnknownActorState>()
@@ -103,7 +105,8 @@ impl ActorStateRegistry {
         Ok(fields)
     }
 
-    /// Decodes before spawning, applying defaults for missing registered fields.
+    /// Decodes before spawning, applying defaults for missing registered
+    /// fields.
     pub fn decode(&self, mut fields: Map<String, Value>) -> serde_json::Result<PreparedActorState> {
         let inserts = self
             .0

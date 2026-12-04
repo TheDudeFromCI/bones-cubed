@@ -49,6 +49,10 @@ for every block asset to load before meshing.
 
 ### Rendering
 
+`RenderedChunk`, culling queries, remeshing and picking require the default
+`render` feature. Both headless and rendered worlds support
+`BChunkReader`, `BChunkWriter`, fixed actors and the same SQLite files.
+
 Add `RenderedChunk` to make a chunk visible. It automatically adds
 `BChunkCulling`, `Transform` and `Visibility`.
 
@@ -199,6 +203,9 @@ individual gizmos through the `B3GizmosSettings` resource:
 The `gizmos-all` feature turns all of them on by default.
 
 ## System sets
+
+`SyncFixedActors` also runs in headless worlds. The remeshing and hover
+sets require `render`.
 
 `WorldSystemSets` (in `Update`) runs `FindDirtyChunks` → `RemeshChunks` →
 `UpdateHover`, and `RemeshChunks` runs before

@@ -70,9 +70,9 @@ fn update(time: Res<Time>, block_list: Res<BlockList>, mut chunk_editor: BChunkW
 
     let mut editor = chunk_editor.chunk_mut(block_list.chunk).unwrap();
 
-    for x in 0..16 {
-        for y in 0..16 {
-            for z in 0..16 {
+    for x in 0 .. 16 {
+        for y in 0 .. 16 {
+            for z in 0 .. 16 {
                 let a = (x as f32 * 0.5 + t).sin() * 0.5;
                 let b = (z as f32 * 0.5 + t * PI).cos() * 0.5;
                 let c = a + b + 3.0;

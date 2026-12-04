@@ -1,19 +1,28 @@
 use bevy::asset::AssetPlugin;
 use bevy::ecs::system::RunSystemOnce;
+#[cfg(feature = "render")]
 use bevy::mesh::MeshPlugin;
+#[cfg(feature = "render")]
 use bevy::picking::backend::PointerHits;
+#[cfg(feature = "render")]
 use bevy::picking::backend::ray::RayMap;
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
 use bones_cubed::block::models::BlockModel;
+#[cfg(feature = "render")]
 use bones_cubed::block::models::cube::CubeProperties;
+#[cfg(feature = "render")]
 use bones_cubed::block::models::culling::Culling;
+#[cfg(feature = "render")]
 use bones_cubed::block::models::face::FaceProperties;
 use bones_cubed::world::WorldPlugin;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
 use bones_cubed::world::param::{BChunkReader, BChunkWriter};
-use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
+use bones_cubed::world::pos::BlockPos;
+#[cfg(feature = "render")]
+use bones_cubed::world::pos::{ChunkPos, LocalPos};
+#[cfg(feature = "render")]
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
 
@@ -22,15 +31,17 @@ fn test_app() -> App {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
+        #[cfg(feature = "render")]
         MeshPlugin,
         WorldPlugin,
     ))
-    .init_asset::<Block>()
-    .init_resource::<RayMap>()
-    .add_message::<PointerHits>();
+    .init_asset::<Block>();
+    #[cfg(feature = "render")]
+    app.init_resource::<RayMap>().add_message::<PointerHits>();
     app
 }
 
+#[cfg(feature = "render")]
 #[test]
 fn world_block_access_updates_culling_and_dirty_state() {
     let mut app = test_app();

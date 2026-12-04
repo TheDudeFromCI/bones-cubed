@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_log", "bevy_picking", "mesh_picking", "multi_threaded"] }
+bevy = { workspace = true, features = ["bevy_asset", "bevy_log", "multi_threaded"] }
 bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
@@ -15,5 +15,14 @@ serde.workspace = true
 thiserror.workspace = true
 
 [features]
-gizmos = ["bevy/bevy_gizmos_render"]
+default = ["render"]
+render = [
+    "bevy/bevy_picking",
+    "bevy/mesh_picking",
+    "bones-cubed-actor/render",
+    "bones-cubed-block/render",
+    "bones-cubed-common/render",
+    "bones-cubed-tileset/render",
+]
+gizmos = ["render", "bevy/bevy_gizmos_render"]
 gizmos-all = ["gizmos"]

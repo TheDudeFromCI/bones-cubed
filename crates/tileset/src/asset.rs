@@ -1,15 +1,17 @@
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, LoadDirectError, RenderAssetUsages};
 use bevy::image::{
-    ImageAddressMode, ImageFilterMode, ImageFormatSetting, ImageLoaderSettings, ImageSampler,
+    ImageAddressMode,
+    ImageFilterMode,
+    ImageFormatSetting,
+    ImageLoaderSettings,
+    ImageSampler,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
-use ron::extensions::Extensions;
-use serde::{Deserialize, Serialize};
-
 use bones_cubed_common::{ContentIdError, ContentKind};
+use serde::{Deserialize, Serialize};
 
 use crate::filelayout::TilesetFileLayout;
 use crate::material::{DefaultTilesetMaterial, Tileset, TilesetMaterialSettings};
@@ -53,11 +55,7 @@ impl AssetLoader for TilesetLoader {
         let mut bytes = vec![];
         reader.read_to_end(&mut bytes).await?;
 
-        let layout: TilesetFileLayout = ron::Options::default()
-            .with_default_extension(Extensions::UNWRAP_NEWTYPES)
-            .with_default_extension(Extensions::IMPLICIT_SOME)
-            .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES)
-            .from_bytes(&bytes)?;
+        let layout = TilesetFileLayout::parse(&bytes)?;
 
         let material_name = layout.material.unwrap_or("default".to_string());
 
@@ -264,7 +262,7 @@ fn generate_mip_maps(
     let mipmaps = mipmaps(size as u32);
 
     let mut to_reserve = 0;
-    for i in 0..mipmaps {
+    for i in 0 .. mipmaps {
         to_reserve += src_data.len() / 4usize.pow(i);
     }
     data.reserve(to_reserve);
@@ -272,17 +270,17 @@ fn generate_mip_maps(
     let mut offset = data.len();
     data.extend_from_slice(src_data.as_slice());
 
-    for _ in 1..mipmaps {
+    for _ in 1 .. mipmaps {
         size /= 2;
-        for y in 0..size {
-            for x in 0..size {
+        for y in 0 .. size {
+            for x in 0 .. size {
                 let mut r = 0;
                 let mut g = 0;
                 let mut b = 0;
                 let mut a = 0;
 
-                for j in 0..2 {
-                    for i in 0..2 {
+                for j in 0 .. 2 {
+                    for i in 0 .. 2 {
                         let index = ((y * 2 + j) * size * 2 + x * 2 + i) as usize * 4;
                         r += data[offset + index] as u16;
                         g += data[offset + index + 1] as u16;

@@ -4,6 +4,7 @@ pub mod asset;
 mod filelayout;
 pub mod list;
 pub mod models;
+#[cfg(feature = "render")]
 pub mod rendered;
 
 /// The main plugin for the block module, which registers the necessary assets
@@ -14,16 +15,19 @@ impl Plugin for BlockPlugin {
         app_.init_asset::<asset::Block>()
             .init_asset_loader::<asset::BlockAssetLoader>()
             .init_resource::<list::BlockList>()
-            .register_type::<rendered::RenderedBlock>()
             .add_systems(
                 Update,
-                (
-                    list::check_block_list_loading.in_set(BlockSystemSet::CheckBlockListLoading),
-                    rendered::add_rendered_mesh.in_set(BlockSystemSet::UpdateRenderedBlocks),
-                    rendered::finish_loading_rendered_block
-                        .in_set(BlockSystemSet::UpdateRenderedBlocks),
-                ),
+                list::check_block_list_loading.in_set(BlockSystemSet::CheckBlockListLoading),
             );
+        #[cfg(feature = "render")]
+        app_.register_type::<rendered::RenderedBlock>().add_systems(
+            Update,
+            (
+                rendered::add_rendered_mesh.in_set(BlockSystemSet::UpdateRenderedBlocks),
+                rendered::finish_loading_rendered_block
+                    .in_set(BlockSystemSet::UpdateRenderedBlocks),
+            ),
+        );
     }
 }
 
@@ -35,5 +39,6 @@ pub enum BlockSystemSet {
 
     /// A system set for adding meshes to entities with a [`RenderedBlock`](rendered::RenderedBlock)
     /// component when the component is added or modified.
+    #[cfg(feature = "render")]
     UpdateRenderedBlocks,
 }

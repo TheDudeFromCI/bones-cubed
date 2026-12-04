@@ -1,12 +1,18 @@
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetLoader, LoadContext, LoadDirectError, ReadAssetBytesError};
+use bevy::asset::{AssetLoader, LoadContext};
+#[cfg(feature = "render")]
+use bevy::asset::{LoadDirectError, ReadAssetBytesError};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+#[cfg(feature = "render")]
 use bones_cubed_blockbench::BlockbenchError;
 use bones_cubed_common::ContentIdError;
+#[cfg(not(feature = "render"))]
+use bones_cubed_common::ContentKind;
 use ron::extensions::Extensions;
 
 use crate::filelayout::{BlockFileLayout, BlockModelLayout};
+#[cfg(feature = "render")]
 use crate::models;
 use crate::models::BlockModel;
 
@@ -88,8 +94,21 @@ impl AssetLoader for BlockAssetLoader {
 
         let shape = match layout.model {
             BlockModelLayout::Empty => BlockModel::Empty,
+            #[cfg(feature = "render")]
             BlockModelLayout::Cube(properties) => models::cube::load(properties, ctx).await?,
+            #[cfg(feature = "render")]
             BlockModelLayout::Custom(properties) => models::custom::load(properties, ctx).await?,
+            #[cfg(not(feature = "render"))]
+            BlockModelLayout::Cube(properties) => {
+                properties.tileset.resolve(ctx, ContentKind::Tileset)?;
+                BlockModel::Cube()
+            }
+            #[cfg(not(feature = "render"))]
+            BlockModelLayout::Custom(properties) => {
+                properties.tileset.resolve(ctx, ContentKind::Tileset)?;
+                properties.model.resolve(ctx, ContentKind::Model)?;
+                BlockModel::Custom()
+            }
         };
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());
@@ -117,26 +136,32 @@ pub enum BlockLoaderError {
     ParsingError(#[from] ron::de::SpannedError),
 
     /// Errors from the tileset loader.
+    #[cfg(feature = "render")]
     #[error("Tileset loading error: {0}")]
     TilesetLoaderError(#[from] LoadDirectError),
 
     /// An error occurred while reading the Blockbench project.
+    #[cfg(feature = "render")]
     #[error("Failed to read custom block model: {0}")]
     ReadCustomModel(#[from] ReadAssetBytesError),
 
     /// The Blockbench project could not be parsed into static geometry.
+    #[cfg(feature = "render")]
     #[error("Failed to parse custom block model: {0}")]
     InvalidCustomModel(#[from] BlockbenchError),
 
     /// A face uses a texture slot without a corresponding tile name.
+    #[cfg(feature = "render")]
     #[error("No tileset tile mapped to Blockbench texture slot {0}")]
     UnmappedTexture(usize),
 
     /// A face is explicitly untextured and has no tile to sample.
+    #[cfg(feature = "render")]
     #[error("Custom block faces must reference a Blockbench texture slot")]
     UntexturedFace,
 
     /// A tile specified in the block file was not found in the tileset.
+    #[cfg(feature = "render")]
     #[error("Tile '{tile}' not found in tileset '{tileset}'")]
     UnknownTile {
         /// The name of the tile that was not found.
@@ -147,6 +172,6 @@ pub enum BlockLoaderError {
     },
 
     /// An error occurred while resolving a content ID from the block file.
-    #[error("Relative path error: {0}")]
+    #[error("Content reference error: {0}")]
     PathError(#[from] ContentIdError),
 }

@@ -9,7 +9,11 @@ use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::scene::{
-    ActorAppearance, ActorBoneEdit, ActorInstance, ActorTextureOverlay, BoneEditMode,
+    ActorAppearance,
+    ActorBoneEdit,
+    ActorInstance,
+    ActorTextureOverlay,
+    BoneEditMode,
 };
 
 fn main() {
