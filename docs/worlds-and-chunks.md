@@ -73,37 +73,41 @@ chunk borders are still built.
 
 ## Editing blocks
 
-Two ways to change blocks:
-
 | API | When to use |
 | --- | ----------- |
 | `BChunk::set_block_unchecked(pos, &handle)` | Filling a chunk **before** spawning it. Does not update culling or mark the chunk dirty. |
-| `BChunkWriter` system param | Any edit to a live chunk. Updates culling for the block and its six neighbours, and marks the chunk dirty. |
+| `BChunkWriter::set_block(world, pos, &handle)` | Editing a live chunk by `BlockPos`. |
+| `BChunkWriter::chunk_mut(entity)?.set_block(pos, &handle)` | Editing a live chunk by entity and `LocalPos`. |
+
+Both writer methods update culling for the changed block and its neighbours
+within the chunk, and mark rendered chunks dirty. The world-level setter
+returns `None` if the chunk is unavailable and `Some(())` if it is accessible,
+even if the block already has the requested handle.
 
 ```rust
+use bevy::prelude::*;
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::BlockPos;
 use bones_cubed::world::world::BWorld;
 
-fn place_stone(
+fn place_debug_block(
     asset_server: Res<AssetServer>,
     worlds: Query<&BWorld>,
     mut writer: BChunkWriter,
 ) {
     let pos = BlockPos::new(3, 2, -7);
-    let stone = asset_server.load("blocks/stone.block");
+    let debug = asset_server.load("blocks/debug.block");
 
     for world in &worlds {
-        let Some(chunk_entity) = world.get_chunk(pos.chunk_pos()) else { continue };
-        let Ok(mut chunk) = writer.chunk_mut(chunk_entity) else { continue };
-        chunk.set_block(pos.local_pos(), &stone);
+        let _ = writer.set_block(world, pos, &debug);
     }
 }
 ```
 
-`BChunkReader` is the read-only equivalent. It provides `get_block`,
-`get_culling`, `is_dirty`, `is_empty` (every block has an `Empty` model) and
-`is_loading`.
+Use `BChunkReader::get_block(world, pos)` to borrow the block handle at a
+`BlockPos`. It returns `None` if the chunk is unavailable. Use
+`BChunkReader::chunk(entity)` for local block reads, culling information,
+fixed actor lookups, and checks for dirty, empty or loading chunks.
 
 ## Preloading blocks: `BlockList`
 
@@ -162,12 +166,13 @@ Y and Z corner. All required chunks must exist and every occupied cell must
 contain the supplied air block. `BChunkWriterInner::try_place_block` places a
 footprint within one chunk.
 
-Replacing or removing any occupied cell despawns the actor during sync and
-restores the other occupied cells to the air block used at placement. The
-same cleanup runs when a chunk containing any part of the footprint is
-discarded. `BChunk::get_fixed_actor` and the reader and writer methods return
-the same entity from each occupied cell. The actor spawns at the bottom
-center of its footprint as a child of the anchor chunk.
+Replacing or removing any occupied cell with either writer's `set_block`
+despawns the actor during sync and restores the other occupied cells, including
+those in other chunks, to the air block used at placement. The same cleanup
+runs when a chunk containing any part of the footprint is discarded.
+`BChunk::get_fixed_actor` and the per-chunk reader and writer methods return
+the same entity from each occupied cell. The actor spawns at the bottom center
+of its footprint as a child of the anchor chunk.
 
 `PickableWorld::hovered` reports the specific cell hit for placement and removal. The
 `HoveredFixedActor` component on the same world also detects animated model
