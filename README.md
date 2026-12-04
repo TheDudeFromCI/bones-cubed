@@ -51,14 +51,19 @@ worlds at runtime, and build worlds in an editor.
 - [x] 16³ chunks as ECS components, meshed in parallel, with hidden faces
       culled inside each chunk.
 - [x] Blocks (`.block`), tilesets (`.tiles`) and actors (`.actor`, `.bbmodel`)
-      loaded as assets. New blocks and actors need no code changes.
+      loaded as RON assets. New blocks and actors need no code changes.
+- [x] Pack manifests (`.pack`) that list the blocks, actors, tilesets and other
+      assets a mod provides, and build a placement palette from them.
 - [x] Tilesets as texture arrays, with custom materials and shaders.
+- [x] Custom block shapes: a `.block` file can point at a `.bbmodel`, whose
+      geometry is baked into the chunk mesh.
 - [x] Editing blocks with `BChunkWriter`, and preloading blocks with
       `BlockList`.
 - [x] Picking the block, face and fixed actor under the cursor.
 - [x] Blockbench actors: skinned meshes, animations with crossfades, and
       per-instance appearance (part swaps, attachments, texture overlays).
-- [x] Fixed actors that occupy a block cell and belong to their chunk.
+- [x] Fixed actors declared in the `.actor` file (`fixed`, `size`), with
+      footprints of one or more cells that can cross chunk borders.
 - [x] Debug gizmos (`gizmos` feature).
 - [x] Workspace split into crates, on Bevy 0.20.
 
@@ -66,8 +71,8 @@ worlds at runtime, and build worlds in an editor.
 
 **Worlds of any size**
 
-- [ ] Get and set blocks by `BlockPos` across the whole world, without looking
-      up the chunk entity first.
+- [ ] Get and set any block by `BlockPos` across the whole world. Only
+      `BChunkWriter::try_place_block` takes a world position today.
 - [ ] Load and unload chunks around a point, with a hook for chunk
       generation.
 - [ ] Cull faces across chunk borders.
@@ -75,23 +80,23 @@ worlds at runtime, and build worlds in an editor.
 
 **Content without code changes**
 
-- [ ] A library of premade block shapes that are baked into the chunk mesh,
-      like cubes, and chosen in the `.block` file: slab, stairs, ramp, arch,
-      grass (crossed planes) and more. These are separate from fixed actors.
-- [ ] Partial-face culling for these shapes, such as two slabs side by side.
-      Faces now only occlude fully or not at all.
-- [ ] `Custom` block models for shapes not in the premade list. Loading one
-      currently panics with `todo!`.
+- [ ] A built-in library of premade shapes (slab, stairs, ramp, arch, grass
+      and more), so common shapes do not each need a `.bbmodel`. These are
+      separate from fixed actors.
+- [ ] Culling for non-cube shapes. Custom geometry is never culled, and cube
+      faces only occlude fully or not at all, so two slabs side by side would
+      still draw their shared faces.
 - [ ] Custom properties on blocks (for example solid, hardness or a gameplay
       tag), like the free-form properties that actors already have.
-- [ ] Declare fixed actors in asset files. Today each one is registered in
-      code with `FixedActorTypes::register`.
 
 **Interactive worlds**
 
 - [ ] Ray casts against the block grid that do not need a camera or rendered
       meshes.
 - [ ] Collision between free-moving actors and blocks.
+- [ ] Pathfinding for actors across the block grid.
+- [ ] Interactions between actors, such as detecting when actors meet or
+      letting one actor act on another.
 
 **Saving and loading**
 
