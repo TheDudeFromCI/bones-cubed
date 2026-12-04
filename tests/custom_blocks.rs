@@ -1,13 +1,17 @@
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState};
 use bevy::image::{CompressedImageFormats, ImageLoader};
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
 use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
 use bones_cubed::block::BlockPlugin;
-use bones_cubed::block::asset::Block;
+use bones_cubed::block::asset::{Block, BlockAssetLoader};
+use bones_cubed::block::models::BlockModel;
 use bones_cubed::tileset::TilesetPlugin;
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, Tileset, UseTileset};
 use bones_cubed::world::WorldPlugin;
@@ -15,6 +19,49 @@ use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
+
+#[test]
+fn block_loader_reads_custom_properties_and_solidity_override() {
+    let root = Dir::default();
+    root.insert_asset_text(
+        Path::new("barrier.block"),
+        r#"Block(
+            name: "Invisible Barrier",
+            model: Empty,
+            solid: true,
+            properties: { "interaction": "barrier", "sound": "silent" },
+        )"#,
+    );
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+    )
+    .add_plugins((MinimalPlugins, AssetPlugin::default()))
+    .init_asset::<Block>()
+    .init_asset_loader::<BlockAssetLoader>();
+
+    let handle: Handle<Block> = app.world().resource::<AssetServer>().load("barrier.block");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        app.update();
+        let world = app.world();
+        if let Some(block) = world.resource::<Assets<Block>>().get(&handle) {
+            assert!(matches!(block.model(), BlockModel::Empty));
+            assert!(block.is_solid());
+            assert_eq!(block.properties().len(), 2);
+            assert_eq!(block.get_property("interaction"), Some("barrier"));
+            assert_eq!(block.get_property("sound"), Some("silent"));
+            assert_eq!(block.get_property("missing"), None);
+            break;
+        }
+        let state = world.resource::<AssetServer>().load_state(handle.id());
+        assert!(!matches!(state, LoadState::Failed(_)), "{state:?}");
+        assert!(Instant::now() < deadline, "block did not load");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
 
 #[test]
 fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
@@ -74,6 +121,17 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     };
 
     let world = app.world();
+    let blocks = world.resource::<Assets<Block>>();
+    let air = blocks.get(&air).unwrap();
+    assert!(!air.is_solid());
+    assert!(air.properties().is_empty());
+    let dirt = blocks.get(&dirt).unwrap();
+    assert!(dirt.is_solid());
+    assert_eq!(dirt.get_property("surface"), Some("soil"));
+    let vase = blocks.get(&vase).unwrap();
+    assert!(vase.is_solid());
+    assert_eq!(vase.get_property("surface"), Some("ceramic"));
+
     let tilesets = world.resource::<Assets<Tileset>>();
     let tileset_asset = tilesets.get(&tileset).unwrap();
     let vase_layer = u32::from(tileset_asset.tile_index("vase").unwrap());

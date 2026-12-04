@@ -63,11 +63,13 @@ textures and no material. Use it for validation and tooling.
 
 ## Blocks (`.block`)
 
-A block defines a voxel type: its display name and its model.
+A block defines a voxel type, including its display name, model, solidity,
+and custom properties.
 
 ```ron
 Block(
     name: "Grass",
+    properties: { "surface": "grass" },
     model: Cube(
         tileset: "../tilesets/overworld/overworld.tiles",
         top:    (tile: "grass"),
@@ -79,6 +81,19 @@ Block(
     ),
 )
 ```
+
+| Field | Required | Description |
+| ----- | -------- | ----------- |
+| `name` | yes | Display name. |
+| `model` | yes | Model used for rendering and face culling. |
+| `solid` | no | Boolean solidity override. Defaults to `true` for `Cube` and `Custom` and `false` for `Empty`. |
+| `properties` | no | Map of custom string keys to string values. Defaults to an empty map. |
+
+Read solidity with `Block::is_solid()` and custom metadata with
+`Block::get_property(key)` or `Block::properties()`. To mark an `Empty` block
+solid, set `solid: true` at the top level of its definition. Solidity is
+asset metadata for future collision, pathfinding, and grid ray casts.
+Rendering and face culling follow the model.
 
 ### Models
 
