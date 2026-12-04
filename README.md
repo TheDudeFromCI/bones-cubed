@@ -104,27 +104,44 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       action together, often a pair of synchronised animations. For example,
       an NPC opening a door.
 
-**Saving and loading**
+**Packs and content IDs**
 
 - [ ] **High:** One folder per asset pack under `assets/`, named after the
       pack and holding its `.pack` manifest with `blocks/`, `actors/`,
       `tilesets/`, `textures/` and `shaders/` subfolders. The pack's name is
       required and matches its folder. Each asset must sit in the folder for
       its type.
-- [ ] **High:** String IDs that stay the same between runs, of the form
-      `<type:pack:path>`, for every asset type in a pack: `block`, `actor`,
-      `tileset`, `texture` and `shader`. `pack` is the pack's name and `path`
-      is the file's path inside the folder for its type, without its
-      extension. `pack1/blocks/dirt.block` is `<block:pack1:dirt>`, and
-      `pack1/blocks/stone/granite.block` is `<block:pack1:stone/granite>`.
-      Today `BlockID` is a runtime index.
-- [ ] **High:** World files stored as SQLite databases. A chunk table keyed by
-      chunk position holds each chunk's block palette and compressed block
+- [ ] **High:** Content IDs (`ContentId`): string IDs that stay the same
+      between runs, of the form `<type:pack:path>`, for every asset type in a
+      pack: `block`, `actor`, `tileset`, `texture` and `shader`. `pack` is the
+      pack's name and `path` is the file's path inside the folder for its
+      type, without its extension. `pack1/blocks/dirt.block` is
+      `<block:pack1:dirt>`, and `pack1/blocks/stone/granite.block` is
+      `<block:pack1:stone/granite>`. Today `BlockID` is a runtime index.
+- [ ] **High:** Asset files (`.pack`, `.block`, `.actor`, `.tiles`) refer to
+      other assets by content ID only, never by relative file path.
+
+**Saving and loading**
+
+- [ ] **High:** SQLite world files as the standard, editable world format,
+      used by the editor and by games with dynamic worlds. A chunk table keyed
+      by chunk position holds each chunk's block palette and compressed block
       data. An actor table keyed by UUID holds each actor's state and the
       chunk it is in, indexed so that loading one chunk's actors does not scan
       every actor.
 - [ ] **High:** Saving and loading worlds at runtime, including fixed actors
-      and their footprints.
+      and their footprints. Actor state is saved with `serde` as JSON, so
+      games can save their actors' gameplay state.
+- [ ] **Low:** Baked world files that load as read-only Bevy assets (for
+      example embedded in the executable), grouping regions of chunks with
+      compression and splitting large worlds over several files. Actors in a
+      baked world need their changed state saved separately during play.
+
+**Headless servers**
+
+- [ ] **Mid:** A Cargo feature that gates rendering (meshing, materials,
+      shaders, actor models and picking), so a headless server can run and
+      edit a world.
 
 **World editor**
 
