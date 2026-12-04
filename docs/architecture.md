@@ -21,7 +21,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | `bones-cubed-common`     | `bones_cubed::common`   | `TerrainMesh` vertex buffer and `ATTRIBUTE_UV_LAYER`; properties-file parser; relative asset path helper. |
 | `bones-cubed-tileset`    | `bones_cubed::tileset`  | `.tiles` loader, texture array building, `TilesetMaterial` trait and registration, `UseTileset` component. |
 | `bones-cubed-block`      | `bones_cubed::block`    | `.block` loader, cube and custom block meshing, face culling, `BlockList`, `RenderedBlock`. |
-| `bones-cubed-world`      | `bones_cubed::world`    | `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, fixed actors, gizmos. |
+| `bones-cubed-world`      | `bones_cubed::world`    | `.pack` loader, `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, fixed actors, gizmos. |
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
 | `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
 
@@ -34,7 +34,7 @@ the features they need. The top-level crate enables Bevy's defaults.
 | ----------------- | --------- |
 | `TilesetPlugin`   | Embedded default shaders, `DefaultTilesetMaterial`, `Tileset` asset and loader. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource, `RenderedBlock` systems. |
-| `WorldPlugin`     | `MeshPickingPlugin`, `FixedActorTypes`, chunk observers, fixed actor synchronization, remesh and hover systems. |
+| `WorldPlugin`     | `MeshPickingPlugin`, `Pack` and its loader, `FixedActorTypes`, chunk observers, fixed actor synchronization, remesh and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, actor build and animation systems. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
@@ -46,7 +46,7 @@ All run in `Update` unless noted otherwise.
 | --- | ----- |
 | `BlockSystemSet::{CheckBlockListLoading, UpdateRenderedBlocks}` | No ordering between them. |
 | `WorldSystemSets::FindDirtyChunks` → `RemeshChunks` → `UpdateHover` | Chained. `RemeshChunks` runs before `TilesetSystemSet::UpdateMaterialReference`. |
-| `WorldSystemSets::SyncFixedActors` | Spawns and despawns fixed actors before `UpdateHover` and `ActorSystemSets::BuildActorModel`. |
+| `WorldSystemSets::SyncFixedActors` | Applies fixed actor removals and spawns one-cell markers before `FindDirtyChunks`, `UpdateHover`, and `ActorSystemSets::BuildActorModel`. |
 | `TilesetSystemSet::UpdateMaterialReference` | Attaches, swaps or removes `MeshMaterial3d<M>` according to `UseTileset`. |
 | `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
 | `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |

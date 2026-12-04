@@ -1,25 +1,30 @@
-//! Place blocks, animated doors, and interactive signs in a chunk.
+//! Place blocks and actors from an asset-defined palette.
 
 use std::{f32::consts::FRAC_PI_4, time::Duration};
 
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::actor::asset::Actor;
 use bones_cubed::actor::{anim::ActorAnimation, scene::ActorInstance};
 use bones_cubed::block::asset::Block;
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
+use bones_cubed::world::pack::{Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::picking::{B3Camera, HoveredFixedActor, PickableChunk, PickableWorld};
-use bones_cubed::world::pos::{ChunkPos, LocalPos};
+use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
 
 #[derive(Resource)]
+struct PendingPalette(Handle<Pack>);
+
+#[derive(Resource)]
 struct Palette {
     air: Handle<Block>,
-    choices: [Handle<Block>; 3],
+    choices: Vec<PlacementEntry>,
     selected: usize,
 }
 
@@ -39,21 +44,20 @@ fn main() {
         .add_systems(
             Update,
             (
-                expire_message,
-                edit_chunk.after(WorldSystemSets::UpdateHover),
-                interact,
-            )
-                .chain(),
+                load_palette,
+                (
+                    expire_message,
+                    edit_chunk.after(WorldSystemSets::UpdateHover),
+                    interact,
+                )
+                    .chain()
+                    .run_if(resource_exists::<Palette>),
+            ),
         )
         .run();
 }
 
-fn setup(
-    assets: Res<AssetServer>,
-    mut blocks: ResMut<Assets<Block>>,
-    mut fixed_types: ResMut<FixedActorTypes>,
-    mut commands: Commands,
-) {
+fn setup(assets: Res<AssetServer>, mut commands: Commands) {
     let focus = Vec3::new(7.5, 1.8, 7.5);
     commands.spawn((
         B3Camera,
@@ -69,12 +73,33 @@ fn setup(
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, FRAC_PI_4, -FRAC_PI_4, 0.0)),
     ));
+    commands.insert_resource(PendingPalette(assets.load("placement.pack")));
+}
 
+fn load_palette(
+    pending: Option<Res<PendingPalette>>,
+    assets: Res<AssetServer>,
+    packs: Res<Assets<Pack>>,
+    actors: Res<Assets<Actor>>,
+    mut blocks: ResMut<Assets<Block>>,
+    mut fixed_types: ResMut<FixedActorTypes>,
+    mut commands: Commands,
+) {
+    let Some(pending) = pending else {
+        return;
+    };
+    let Some(pack) = packs.get(&pending.0) else {
+        return;
+    };
+    if !assets.is_loaded_with_dependencies(pending.0.id()) {
+        return;
+    }
+    let Some(choices) = pack.resolve_placement(&actors, &mut blocks, &mut fixed_types) else {
+        return;
+    };
+    commands.remove_resource::<PendingPalette>();
     let air = assets.load("blocks/air.block");
     let grass = assets.load("blocks/grass.block");
-    let block = assets.load("blocks/debug.block");
-    let door = fixed_types.register(&mut blocks, assets.load("actors/door.actor"), "Door");
-    let sign = fixed_types.register(&mut blocks, assets.load("actors/sign.actor"), "Sign");
 
     let world = commands
         .spawn((
@@ -89,19 +114,39 @@ fn setup(
             chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
         }
     }
-    chunk.set_block_unchecked(LocalPos::new(7, 1, 7), &door);
-    chunk.set_block_unchecked(LocalPos::new(9, 1, 7), &sign);
     commands.spawn((
         ChildOf(world),
         chunk,
         PickableChunk,
         RenderedChunk::default(),
     ));
-    commands.insert_resource(Palette {
+    for (x, entry) in [7, 9]
+        .into_iter()
+        .zip(choices.iter().skip(pack.blocks().len()))
+    {
+        let pos = BlockPos::new(x, 1, 7);
+        match entry {
+            PlacementEntry::Block(block) => {
+                commands.run_system_cached_with(
+                    place_initial_block,
+                    (world, pos, block.clone(), air.clone()),
+                );
+            }
+            PlacementEntry::DynamicActor(actor) => {
+                commands.spawn((
+                    ActorInstance(actor.clone()),
+                    Transform::from_translation(pos.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
+                ));
+            }
+        }
+    }
+    let palette = Palette {
         air,
-        choices: [block, door, sign],
+        choices,
         selected: 0,
-    });
+    };
+    let label = selected_label(&palette, &blocks, &actors);
+    commands.insert_resource(palette);
 
     commands.spawn((
         Node {
@@ -116,12 +161,12 @@ fn setup(
         BackgroundColor(Color::srgba(0.05, 0.07, 0.09, 0.88)),
         children![
             (
-                Text::new("1 Block   2 Door   3 Sign\nF Place   Q Remove   E Interact"),
+                Text::new("1–3 Select   Tab Next\nF Place   Q Remove block   E Interact"),
                 TextFont::from_font_size(17.0)
             ),
             (
                 SelectedItem,
-                Text::new("Selected: Block"),
+                Text::new(label),
                 TextFont::from_font_size(17.0)
             ),
         ],
@@ -150,26 +195,49 @@ fn setup(
     ));
 }
 
+fn place_initial_block(
+    In((world, pos, block, air)): In<(Entity, BlockPos, Handle<Block>, Handle<Block>)>,
+    worlds: Query<&BWorld>,
+    mut chunks: BChunkWriter,
+) {
+    if let Ok(world) = worlds.get(world) {
+        chunks.try_place_block(world, pos, &block, &air);
+    }
+}
+
+fn selected_label(palette: &Palette, blocks: &Assets<Block>, actors: &Assets<Actor>) -> String {
+    let name = match palette.choices.get(palette.selected) {
+        Some(PlacementEntry::Block(block)) => blocks.get(block).map(Block::name),
+        Some(PlacementEntry::DynamicActor(actor)) => actors.get(actor).map(Actor::name),
+        None => None,
+    };
+    name.map_or_else(
+        || "Palette is empty".into(),
+        |name| format!("Selected: {name}"),
+    )
+}
+
 fn edit_chunk(
     keys: Res<ButtonInput<KeyCode>>,
     mut palette: ResMut<Palette>,
+    blocks: Res<Assets<Block>>,
+    actors: Res<Assets<Actor>>,
     selected: Single<&mut Text, With<SelectedItem>>,
     world: Single<(&BWorld, &PickableWorld)>,
     mut chunks: BChunkWriter,
+    mut commands: Commands,
 ) {
-    for (index, (key, label)) in [
-        (KeyCode::Digit1, "Block"),
-        (KeyCode::Digit2, "Door"),
-        (KeyCode::Digit3, "Sign"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if keys.just_pressed(key) {
-            palette.selected = index;
-            selected.into_inner().0 = format!("Selected: {label}");
-            break;
-        }
+    let next = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3]
+        .into_iter()
+        .take(palette.choices.len())
+        .position(|key| keys.just_pressed(key));
+    let next = next.or_else(|| {
+        (keys.just_pressed(KeyCode::Tab) && !palette.choices.is_empty())
+            .then(|| (palette.selected + 1) % palette.choices.len())
+    });
+    if let Some(index) = next {
+        palette.selected = index;
+        selected.into_inner().0 = selected_label(&palette, &blocks, &actors);
     }
 
     let (world, picking) = world.into_inner();
@@ -179,14 +247,22 @@ fn edit_chunk(
 
     if keys.just_pressed(KeyCode::KeyF) {
         let pos = hit.pos.shift(hit.face);
-        if let Some(entity) = world.get_chunk(pos.chunk_pos())
-            && let Ok(mut chunk) = chunks.chunk_mut(entity)
-        {
-            chunk.try_place_block(
-                pos.local_pos(),
-                &palette.choices[palette.selected],
-                &palette.air,
-            );
+        match palette.choices.get(palette.selected) {
+            Some(PlacementEntry::Block(block)) => {
+                chunks.try_place_block(world, pos, block, &palette.air);
+            }
+            Some(PlacementEntry::DynamicActor(actor)) => {
+                if let Some(entity) = world.get_chunk(pos.chunk_pos())
+                    && let Ok(chunk) = chunks.chunk_mut(entity)
+                    && chunk.get_block(pos.local_pos()) == &palette.air
+                {
+                    commands.spawn((
+                        ActorInstance(actor.clone()),
+                        Transform::from_translation(pos.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
+                    ));
+                }
+            }
+            None => {}
         }
         return;
     }
@@ -201,8 +277,7 @@ fn edit_chunk(
 
 fn interact(
     keys: Res<ButtonInput<KeyCode>>,
-    palette: Res<Palette>,
-    types: Res<FixedActorTypes>,
+    definitions: Res<Assets<Actor>>,
     hover: Single<&HoveredFixedActor>,
     message: Single<(&mut SignMessage, &mut Visibility)>,
     mut actors: Query<(&ActorInstance, &mut ActorAnimation, Has<OpenDoor>)>,
@@ -218,7 +293,10 @@ fn interact(
         return;
     };
 
-    if types.actor(&palette.choices[1]) == Some(&actor.0) {
+    let interaction = definitions
+        .get(&actor.0)
+        .and_then(|actor| actor.get_property("interaction"));
+    if interaction == Some("door") {
         let clip = if open {
             commands.entity(entity).remove::<OpenDoor>();
             "close"
@@ -230,7 +308,7 @@ fn interact(
             .play(clip)
             .use_model_loop()
             .transition_time(Duration::from_millis(120));
-    } else if types.actor(&palette.choices[2]) == Some(&actor.0) {
+    } else if interaction == Some("sign") {
         let (mut timer, mut visibility) = message.into_inner();
         timer.0.reset();
         *visibility = Visibility::Inherited;

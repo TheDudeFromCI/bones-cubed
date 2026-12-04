@@ -1,19 +1,22 @@
-//! Actor instances anchored to a block slot and owned by their chunk.
+//! Actor instances anchored to the voxel grid.
 
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed_actor::{asset::Actor, scene::ActorInstance};
 use bones_cubed_block::{asset::Block, models::BlockModel};
 
-use crate::{chunk::BChunk, pos::LocalPos};
+use crate::{chunk::BChunk, param::BChunkWriter, pos::LocalPos};
 
-/// Identifies the block slot that owns this actor. The entity is a direct
-/// child of the chunk and its transform starts at the slot's bottom center.
+/// Identifies the anchor and size of an actor on the voxel grid. The entity
+/// is a child of the anchor chunk, at the bottom center of its footprint.
 /// Gameplay components on the entity hold per-instance state.
 #[derive(Debug, Component, Reflect)]
 #[type_path = "bones_cubed::world::fixed_actor"]
 pub struct FixedActor {
     pos: LocalPos,
+    size: UVec3,
+    #[reflect(ignore)]
+    footprint: Option<Footprint>,
 }
 
 impl FixedActor {
@@ -21,27 +24,101 @@ impl FixedActor {
     pub fn pos(&self) -> LocalPos {
         self.pos
     }
+
+    /// Gets the occupied dimensions along X, Y and Z.
+    pub fn size(&self) -> UVec3 {
+        self.size
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Footprint {
+    pub cells: Vec<(Entity, LocalPos)>,
+    pub air: Handle<Block>,
+}
+
+impl Footprint {
+    pub fn plan(
+        anchor: IVec3,
+        size: UVec3,
+        air: &Handle<Block>,
+        cell_at: impl FnMut(IVec3) -> Option<(Entity, LocalPos)>,
+    ) -> Option<Self> {
+        Some(Self {
+            cells: footprint_positions(anchor, size)?
+                .map(cell_at)
+                .collect::<Option<_>>()?,
+            air: air.clone(),
+        })
+    }
+}
+
+pub(crate) fn spawn_fixed_actor(
+    commands: &mut Commands,
+    chunk: Entity,
+    pos: LocalPos,
+    actor: &Handle<Actor>,
+    size: UVec3,
+    footprint: Option<Footprint>,
+) -> Entity {
+    let center = Vec3::new(size.x as f32 * 0.5, 0.0, size.z as f32 * 0.5);
+    commands
+        .spawn((
+            ChildOf(chunk),
+            FixedActor {
+                pos,
+                size,
+                footprint,
+            },
+            ActorInstance(actor.clone()),
+            Transform::from_translation(pos.as_vec3() + center),
+        ))
+        .id()
+}
+
+fn footprint_positions(anchor: IVec3, size: UVec3) -> Option<impl Iterator<Item = IVec3>> {
+    let end =
+        |start: i32, length: u32| i32::try_from(i64::from(start) + i64::from(length) - 1).ok();
+    let max_x = end(anchor.x, size.x)?;
+    let max_y = end(anchor.y, size.y)?;
+    let max_z = end(anchor.z, size.z)?;
+    Some((anchor.z..=max_z).flat_map(move |z| {
+        (anchor.y..=max_y).flat_map(move |y| (anchor.x..=max_x).map(move |x| IVec3::new(x, y, z)))
+    }))
 }
 
 /// Associates each registered actor definition with an invisible block type.
 ///
-/// Place the returned block handle in a chunk to spawn an instance. Edit the
-/// backing block or dispose of the chunk to despawn it. Rendering requires the
-/// actor plugin, which the top-level Bones Cubed plugin installs.
+/// Use [`BChunkWriter::try_place_block`] to place a marker with its full
+/// footprint. Editing any occupied block or discarding one of its chunks
+/// despawns the instance.
 #[derive(Default, Resource)]
 pub struct FixedActorTypes {
     markers: HashMap<AssetId<Actor>, Handle<Block>>,
-    actors: HashMap<AssetId<Block>, Handle<Actor>>,
+    actors: HashMap<AssetId<Block>, (Handle<Actor>, UVec3)>,
 }
 
 impl FixedActorTypes {
     /// Gets the actor definition associated with a backing block.
     pub fn actor(&self, block: &Handle<Block>) -> Option<&Handle<Actor>> {
-        self.actors.get(&block.id())
+        self.actors.get(&block.id()).map(|(actor, _)| actor)
     }
 
-    /// Registers an actor and returns its backing block. Registering the same
-    /// actor again returns the existing block handle.
+    /// Gets the footprint of a fixed actor's backing block.
+    pub fn size(&self, block: &Handle<Block>) -> Option<UVec3> {
+        self.actors.get(&block.id()).map(|(_, size)| *size)
+    }
+
+    pub(crate) fn multi_cell_actor(
+        &self,
+        block: &Handle<Block>,
+    ) -> Option<(&Handle<Actor>, UVec3)> {
+        let (actor, size) = self.actors.get(&block.id())?;
+        (*size != UVec3::ONE).then_some((actor, *size))
+    }
+
+    /// Registers an actor with a one-cell footprint and returns its backing
+    /// block. If already registered, returns the existing block handle.
     pub fn register(
         &mut self,
         blocks: &mut Assets<Block>,
@@ -52,10 +129,29 @@ impl FixedActorTypes {
             .entry(actor.id())
             .or_insert_with(|| {
                 let marker = blocks.add(Block::new(name, BlockModel::Empty));
-                self.actors.insert(marker.id(), actor);
+                self.actors.insert(marker.id(), (actor, UVec3::ONE));
                 marker
             })
             .clone()
+    }
+
+    /// Registers an actor with the given dimensions. Re-registering an actor
+    /// updates its size for future placements and keeps its existing handle.
+    /// Panics if any dimension is zero.
+    pub fn register_sized(
+        &mut self,
+        blocks: &mut Assets<Block>,
+        actor: Handle<Actor>,
+        name: impl Into<Box<str>>,
+        size: UVec3,
+    ) -> Handle<Block> {
+        assert!(
+            size.min_element() > 0,
+            "fixed actor dimensions must be positive"
+        );
+        let marker = self.register(blocks, actor, name);
+        self.actors.get_mut(&marker.id()).unwrap().1 = size;
+        marker
     }
 }
 
@@ -66,37 +162,46 @@ pub(super) fn sync_fixed_actors(
 ) {
     for (chunk_entity, mut chunk) in &mut chunks {
         let chunk = chunk.bypass_change_detection();
-        for actor in chunk.removed_fixed_actors.drain(..) {
+        for actor in chunk.removed_fixed_actors.drain() {
             commands.entity(actor).try_despawn();
         }
 
         if !chunk
             .unique_block_types()
-            .any(|block| types.actor(block).is_some())
+            .any(|block| types.size(block) == Some(UVec3::ONE))
         {
             continue;
         }
 
         let mut spawned = Vec::new();
         for (pos, block) in chunk.blocks() {
-            let Some(actor) = types.actor(block) else {
-                continue;
-            };
-            if chunk.fixed_actors.contains_key(&pos) {
-                continue;
+            if let Some((actor, UVec3::ONE)) = types.actors.get(&block.id())
+                && !chunk.fixed_actors.contains_key(&pos)
+            {
+                let entity =
+                    spawn_fixed_actor(&mut commands, chunk_entity, pos, actor, UVec3::ONE, None);
+                spawned.push((pos, entity));
             }
-
-            let entity = commands
-                .spawn((
-                    ChildOf(chunk_entity),
-                    FixedActor { pos },
-                    ActorInstance(actor.clone()),
-                    Transform::from_translation(pos.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
-                ))
-                .id();
-            spawned.push((pos, entity));
         }
         chunk.fixed_actors.extend(spawned);
+    }
+}
+
+pub(super) fn clear_fixed_actor_footprint(
+    trigger: On<Discard<FixedActor>>,
+    actors: Query<&FixedActor>,
+    mut chunks: BChunkWriter,
+) {
+    let Ok(actor) = actors.get(trigger.entity) else {
+        return;
+    };
+    let Some(footprint) = &actor.footprint else {
+        return;
+    };
+    for &(chunk, pos) in &footprint.cells {
+        if let Ok(mut chunk) = chunks.chunk_mut(chunk) {
+            chunk.clear_fixed_actor(pos, trigger.entity, &footprint.air);
+        }
     }
 }
 
@@ -106,11 +211,13 @@ pub(super) fn discard_fixed_actors(
     mut commands: Commands,
 ) {
     if let Ok(chunk) = chunks.get(trigger.entity) {
-        for &actor in chunk
+        let actors: HashSet<_> = chunk
             .fixed_actors
             .values()
             .chain(&chunk.removed_fixed_actors)
-        {
+            .copied()
+            .collect();
+        for actor in actors {
             commands.entity(actor).try_despawn();
         }
     }
@@ -123,12 +230,137 @@ mod tests {
     use super::*;
     use crate::{
         param::{BChunkReader, BChunkWriter},
-        pos::ChunkPos,
+        pos::{BlockPos, ChunkPos},
         world::{self, BWorld},
     };
 
     #[derive(Component)]
     struct Open;
+
+    #[test]
+    fn footprint_is_atomic_and_clears_across_chunks() {
+        let mut app = App::new();
+        let mut types = FixedActorTypes::default();
+        let mut blocks = Assets::<Block>::default();
+        let air = blocks.add(Block::new("Air", BlockModel::Empty));
+        let replacement = blocks.add(Block::new("Replacement", BlockModel::Empty));
+        let size = UVec3::new(1, 2, 1);
+        let marker = types.register_sized(&mut blocks, Handle::default(), "Door", size);
+        app.insert_resource(blocks)
+            .insert_resource(types)
+            .add_systems(Update, sync_fixed_actors)
+            .add_observer(discard_fixed_actors)
+            .add_observer(clear_fixed_actor_footprint)
+            .add_observer(world::chunk_spawned)
+            .add_observer(world::chunk_despawned);
+
+        let anchor = BlockPos::new(3, -1, 6);
+        let top = BlockPos::new(3, 0, 6);
+        let world = app.world_mut().spawn(BWorld::default()).id();
+        let lower = app
+            .world_mut()
+            .spawn((ChildOf(world), BChunk::new(anchor.chunk_pos(), air.clone())))
+            .id();
+        let place = |app: &mut App| {
+            let (air, marker) = (air.clone(), marker.clone());
+            app.world_mut()
+                .run_system_once(move |worlds: Query<&BWorld>, mut writer: BChunkWriter| {
+                    writer.try_place_block(worlds.get(world).unwrap(), anchor, &marker, &air)
+                })
+                .unwrap()
+        };
+        assert!(!place(&mut app));
+        assert_eq!(
+            app.world()
+                .get::<BChunk>(lower)
+                .unwrap()
+                .get_block(anchor.local_pos()),
+            &air
+        );
+
+        let mut upper_chunk = BChunk::new(top.chunk_pos(), air.clone());
+        upper_chunk.set_block_unchecked(top.local_pos(), &replacement);
+        let upper = app.world_mut().spawn((ChildOf(world), upper_chunk)).id();
+        assert!(!place(&mut app));
+        assert_eq!(
+            app.world()
+                .get::<BChunk>(lower)
+                .unwrap()
+                .get_block(anchor.local_pos()),
+            &air
+        );
+
+        let edit = |app: &mut App, chunk, pos, block: &Handle<Block>| {
+            let block = block.clone();
+            app.world_mut()
+                .run_system_once(move |mut writer: BChunkWriter| {
+                    writer.chunk_mut(chunk).unwrap().set_block(pos, &block);
+                })
+                .unwrap();
+        };
+        edit(&mut app, upper, top.local_pos(), &air);
+        for (changed, changed_pos, remaining, remaining_pos) in [
+            (upper, top.local_pos(), lower, anchor.local_pos()),
+            (lower, anchor.local_pos(), upper, top.local_pos()),
+        ] {
+            assert!(place(&mut app));
+            app.update();
+            let lower_chunk = app.world().get::<BChunk>(lower).unwrap();
+            let upper_chunk = app.world().get::<BChunk>(upper).unwrap();
+            let actor = lower_chunk.get_fixed_actor(anchor.local_pos()).unwrap();
+            assert_eq!(upper_chunk.get_fixed_actor(top.local_pos()), Some(actor));
+            assert_eq!(lower_chunk.get_block(anchor.local_pos()), &marker);
+            assert_eq!(upper_chunk.get_block(top.local_pos()), &marker);
+            assert_eq!(app.world().get::<FixedActor>(actor).unwrap().size(), size);
+            assert_eq!(app.world().get::<ChildOf>(actor).unwrap().parent(), lower);
+
+            edit(&mut app, changed, changed_pos, &replacement);
+            app.update();
+            assert!(app.world().get_entity(actor).is_err());
+            let occupied = app.world().get::<BChunk>(remaining).unwrap();
+            assert!(occupied.get_fixed_actor(remaining_pos).is_none());
+            assert_eq!(occupied.get_block(remaining_pos), &air);
+            assert_eq!(
+                app.world()
+                    .get::<BChunk>(changed)
+                    .unwrap()
+                    .get_block(changed_pos),
+                &replacement
+            );
+            edit(&mut app, changed, changed_pos, &air);
+        }
+
+        assert!(place(&mut app));
+        app.update();
+        let actor = app
+            .world()
+            .get::<BChunk>(lower)
+            .unwrap()
+            .get_fixed_actor(anchor.local_pos())
+            .unwrap();
+        app.world_mut().despawn(upper);
+        app.update();
+        assert!(app.world().get_entity(actor).is_err());
+        assert_eq!(
+            app.world()
+                .get::<BChunk>(lower)
+                .unwrap()
+                .get_block(anchor.local_pos()),
+            &air
+        );
+
+        let upper = app
+            .world_mut()
+            .spawn((ChildOf(world), BChunk::new(top.chunk_pos(), air.clone())))
+            .id();
+        assert!(place(&mut app));
+        app.update();
+        app.world_mut().despawn(lower);
+        app.update();
+        let surviving_chunk = app.world().get::<BChunk>(upper).unwrap();
+        assert_eq!(surviving_chunk.get_block(top.local_pos()), &air);
+        assert!(surviving_chunk.get_fixed_actor(top.local_pos()).is_none());
+    }
 
     #[test]
     fn backing_block_owns_the_actor_and_its_state() {

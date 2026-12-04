@@ -5,9 +5,10 @@ use bevy::asset::{AssetLoader, LoadContext};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed_blockbench::BlockbenchModel;
-use bones_cubed_common::asset::{
-    ContextRelativePathEtx, PropertyParserError, RelativePathError, parse_properties,
-};
+use bones_cubed_common::asset::{ContextRelativePathEtx, RelativePathError};
+use ron::extensions::Extensions;
+
+use crate::filelayout::ActorFileLayout;
 
 /// The default name for an actor asset that has no display name.
 pub const DEFAULT_ACTOR_NAME: &str = "<Unnamed Actor Asset>";
@@ -19,6 +20,8 @@ pub struct Actor {
     #[dependency]
     model: Handle<BlockbenchModel>,
     properties: HashMap<Box<str>, Box<str>>,
+    fixed: bool,
+    size: UVec3,
 }
 
 impl Actor {
@@ -26,13 +29,25 @@ impl Actor {
     /// The path to a `.bbmodel`, relative to the actor definition.
     pub const MODEL_PROPERTY: &'static str = "model";
     pub const DEFAULT_ANIMATION_PROPERTY: &'static str = "default_animation";
+    pub const FIXED_PROPERTY: &'static str = "fixed";
+    pub const SIZE_PROPERTY: &'static str = "size";
+
+    /// Whether asset-driven placement anchors this actor to the voxel grid.
+    pub fn is_fixed(&self) -> bool {
+        self.fixed
+    }
+
+    /// The actor's dimensions in world voxels along X, Y and Z.
+    pub fn size(&self) -> UVec3 {
+        self.size
+    }
 
     /// The shared Blockbench model, including its rig and named animations.
     pub fn model(&self) -> &Handle<BlockbenchModel> {
         &self.model
     }
 
-    /// The custom properties from the `.actor` file.
+    /// The custom properties and explicitly provided built-in fields as strings.
     pub fn properties(&self) -> &HashMap<Box<str>, Box<str>> {
         &self.properties
     }
@@ -76,20 +91,49 @@ impl AssetLoader for ActorAssetLoader {
         _: &Self::Settings,
         ctx: &mut LoadContext<'_>,
     ) -> Result<Self::Asset, Self::Error> {
-        let properties = parse_properties(reader).await?;
-        let relative =
-            properties
-                .get(Actor::MODEL_PROPERTY)
-                .ok_or(ActorAssetLoaderError::MissingProperty(
-                    Actor::MODEL_PROPERTY,
-                ))?;
-        let path = ctx.get_relative_path(relative)?;
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        let layout: ActorFileLayout = ron::Options::default()
+            .with_default_extension(Extensions::IMPLICIT_SOME)
+            .from_bytes(&bytes)?;
+
+        let path = ctx.get_relative_path(&layout.model)?;
         if path.path().extension() != Some("bbmodel".as_ref()) {
-            return Err(ActorAssetLoaderError::InvalidModel(relative.to_string()));
+            return Err(ActorAssetLoaderError::InvalidModel(layout.model.into()));
         }
+        let size = match layout.size.as_deref() {
+            None => UVec3::ONE,
+            Some(&[x, y, z]) if x > 0 && y > 0 && z > 0 => UVec3::new(x, y, z),
+            Some(_) => return Err(ActorAssetLoaderError::InvalidSize),
+        };
+
+        let mut properties: HashMap<_, _> = layout.properties.into_iter().collect();
+        for (key, value) in [
+            (Actor::MODEL_PROPERTY, Some(layout.model)),
+            (Actor::NAME_PROPERTY, layout.name),
+            (Actor::DEFAULT_ANIMATION_PROPERTY, layout.default_animation),
+            (
+                Actor::FIXED_PROPERTY,
+                layout.fixed.map(|fixed| fixed.to_string().into_boxed_str()),
+            ),
+            (
+                Actor::SIZE_PROPERTY,
+                layout.size.map(|size| format!("{size:?}").into_boxed_str()),
+            ),
+        ] {
+            if properties.contains_key(key) {
+                return Err(ActorAssetLoaderError::ReservedProperty(key));
+            }
+            if let Some(value) = value {
+                properties.insert(key.into(), value);
+            }
+        }
+
         Ok(Actor {
             model: ctx.load(path),
             properties,
+            fixed: layout.fixed.unwrap_or(false),
+            size,
         })
     }
 
@@ -100,12 +144,16 @@ impl AssetLoader for ActorAssetLoader {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActorAssetLoaderError {
+    #[error("failed to read actor file: {0}")]
+    Io(#[from] std::io::Error),
     #[error("invalid actor file: {0}")]
-    ParserError(#[from] PropertyParserError),
-    #[error("required property missing from actor file: {0}")]
-    MissingProperty(&'static str),
+    ParserError(#[from] ron::de::SpannedError),
     #[error("invalid actor model path: {0}")]
     ModelPath(#[from] RelativePathError),
     #[error("actor model must be a .bbmodel file: {0}")]
     InvalidModel(String),
+    #[error("actor field {0:?} must be set on the actor definition, outside 'properties'")]
+    ReservedProperty(&'static str),
+    #[error("actor size must contain three positive voxel dimensions")]
+    InvalidSize,
 }
