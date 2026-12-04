@@ -207,9 +207,10 @@ content ID or IDs by Bevy asset ID. Only assets listed by a loaded manifest
 appear in the registry. Load each dependency manifest through `AssetServer`.
 A dependency is compatible when the available major matches and the available
 minor is at least the required minor. For major version zero, the minors must
-match. The patch has no effect on compatibility. A missing or incompatible
+match. The patch has no effect on compatibility. A pack waits to register
+while a required manifest or its assets are loading. A missing or incompatible
 dependency, or a dependency cycle, keeps the affected packs out of the
-registry and logs an error.
+registry and logs an error when the problem first appears or changes.
 
 The `fixed_actors` example loads `assets/placement/placement.pack` at startup. Its
 palette lists blocks first, then actors, following the order in each list.

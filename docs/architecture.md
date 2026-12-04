@@ -53,9 +53,10 @@ All run in `Update` unless noted otherwise. `CheckBlockListLoading` and
 `SyncFixedActors` also run in headless builds. The other sets below require
 `render`. The content registry refreshes in `PreUpdate` after Bevy's
 `AssetTrackingSystems`. Registration waits for Bevy asset dependencies and
-validates version requirements across the loaded packs. Actor varieties are
-applied in `PreUpdate` after `AssetTrackingSystems` and again in `PostUpdate`
-for actors spawned during `Update`.
+validates version requirements across the loaded packs. A pack waits for
+loading pack dependencies before it registers. Actor varieties are applied
+in `PreUpdate` after `AssetTrackingSystems` and again in `PostUpdate` for actors
+spawned during `Update`.
 
 | Set | Order |
 | --- | ----- |

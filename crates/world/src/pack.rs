@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::BTreeMap;
 
 use bevy::asset::io::Reader;
@@ -280,31 +281,69 @@ impl ContentRegistry {
     }
 }
 
+#[derive(Default)]
+pub(super) struct RegistryInputs {
+    ready: HashSet<AssetId<Pack>>,
+    loading: HashSet<Box<str>>,
+    problems: HashSet<String>,
+}
+
 pub(super) fn update_content_registry(
     packs: Res<Assets<Pack>>,
     wrappers: Res<Assets<LoadedUntypedAsset>>,
     server: Res<AssetServer>,
     mut registry: ResMut<ContentRegistry>,
-    mut ready_ids: Local<HashSet<AssetId<Pack>>>,
+    mut previous: Local<RegistryInputs>,
 ) {
-    let current_ids: HashSet<_> = packs
-        .ids()
-        .filter(|id| server.is_loaded_with_dependencies(*id))
-        .collect();
-    if !packs.is_changed() && !wrappers.is_changed() && *ready_ids == current_ids {
+    let mut ready = HashSet::new();
+    let mut loading = HashSet::new();
+    let mut available = BTreeMap::new();
+    let is_loading = |id: UntypedAssetId| {
+        server.load_state(id).is_loading()
+            || (server.is_loaded(id) && server.recursive_dependency_load_state(id).is_loading())
+    };
+    for (id, pack) in packs.iter() {
+        if server.is_loaded_with_dependencies(id) {
+            ready.insert(id);
+            available.insert(pack.name(), pack);
+        } else if is_loading(id.untyped()) {
+            loading.insert(pack.name.clone());
+        }
+    }
+    for name in available.values().flat_map(|pack| pack.dependencies.keys()) {
+        if !available.contains_key(name.as_ref())
+            && !loading.contains(name)
+            && server
+                .get_path_ids(format!("{name}/{name}.pack"))
+                .into_iter()
+                .any(|id| id.type_id() == TypeId::of::<Pack>() && is_loading(id))
+        {
+            loading.insert(name.clone());
+        }
+    }
+    if !packs.is_changed()
+        && !wrappers.is_changed()
+        && previous.ready == ready
+        && previous.loading == loading
+    {
         return;
     }
-    *ready_ids = current_ids;
-    let available: BTreeMap<_, _> = ready_ids
-        .iter()
-        .filter_map(|id| packs.get(*id))
-        .map(|pack| (pack.name(), pack))
-        .collect();
+    previous.ready = ready;
+    previous.loading = loading;
+    let mut problems = HashSet::new();
     let mut valid = HashMap::new();
     let mut visiting = Vec::new();
     let mut updated = ContentRegistry::default();
     for pack in available.values() {
-        if !validate_dependencies(pack, &available, &mut visiting, &mut valid) {
+        if validate_dependencies(
+            pack,
+            &available,
+            &previous.loading,
+            &mut visiting,
+            &mut valid,
+            &mut problems,
+        ) != DependencyStatus::Ready
+        {
             continue;
         }
         updated
@@ -330,54 +369,75 @@ pub(super) fn update_content_registry(
             }
         }
     }
+    for problem in problems.difference(&previous.problems) {
+        error!("{problem}");
+    }
+    previous.problems = problems;
     *registry = updated;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DependencyStatus {
+    Ready,
+    Loading,
+    Invalid,
 }
 
 fn validate_dependencies<'a>(
     pack: &'a Pack,
     available: &BTreeMap<&str, &'a Pack>,
+    loading: &HashSet<Box<str>>,
     visiting: &mut Vec<&'a str>,
-    valid: &mut HashMap<&'a str, bool>,
-) -> bool {
+    valid: &mut HashMap<&'a str, DependencyStatus>,
+    problems: &mut HashSet<String>,
+) -> DependencyStatus {
+    use DependencyStatus::*;
+
     if let Some(&result) = valid.get(pack.name()) {
         return result;
     }
     if let Some(start) = visiting.iter().position(|name| *name == pack.name()) {
         let mut cycle = visiting[start ..].to_vec();
         cycle.push(pack.name());
-        error!("Pack dependency cycle: {}", cycle.join(" -> "));
-        return false;
+        problems.insert(format!("Pack dependency cycle: {}", cycle.join(" -> ")));
+        return Invalid;
     }
 
-    visiting.push(pack.name());
-    let mut result = true;
+    let name = pack.name();
+    visiting.push(name);
+    let mut result = Ready;
     for (dependency, required) in &pack.dependencies {
-        let name = pack.name();
-        match available.get(dependency.as_ref()) {
+        let status = match available.get(dependency.as_ref()) {
             Some(other) if version_is_compatible(other.version(), required) => {
-                if !validate_dependencies(other, available, visiting, valid) {
+                let status =
+                    validate_dependencies(other, available, loading, visiting, valid, problems);
+                if status == Invalid {
                     let found = other.version();
-                    error!(
+                    problems.insert(format!(
                         "Pack {name} requires {dependency} {required}, but available version {found} has invalid dependencies"
-                    );
-                    result = false;
+                    ));
                 }
+                status
             }
             Some(other) => {
                 let found = other.version();
-                error!(
+                problems.insert(format!(
                     "Pack {name} requires {dependency} {required}, but available version {found} is incompatible"
-                );
-                result = false;
+                ));
+                Invalid
             }
+            None if loading.contains(dependency) => Loading,
             None => {
-                error!("Pack {name} requires {dependency} {required}, but no version is available");
-                result = false;
+                problems.insert(format!(
+                    "Pack {name} requires {dependency} {required}, but no version is available"
+                ));
+                Invalid
             }
-        }
+        };
+        result = result.max(status);
     }
     visiting.pop();
-    valid.insert(pack.name(), result);
+    valid.insert(name, result);
     result
 }
 
@@ -408,5 +468,117 @@ impl AssetLoader for HeadlessPackAssetLoader {
 
     fn extensions(&self) -> &[&str] {
         &["png", "wesl"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::AssetPlugin;
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
+    use bevy::log::{tracing, tracing_subscriber};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn waits_for_loading_dependencies_and_reports_persistent_errors_once() {
+        let root = Dir::default();
+        for (name, dependencies) in [
+            ("base", r#"{}"#),
+            ("dependent", r#"{"base": "1.0.0"}"#),
+            ("missing", r#"{"absent": "1.0.0"}"#),
+            ("incompatible", r#"{"base": "2.0.0"}"#),
+        ] {
+            root.insert_asset_text(
+                Path::new(&format!("{name}/{name}.pack")),
+                &format!(r#"Pack(name: "{name}", version: "1.0.0", dependencies: {dependencies})"#),
+            );
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+        )
+        .add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Pack>()
+        .init_asset_loader::<PackAssetLoader>()
+        .init_resource::<ContentRegistry>();
+        let update = app.world_mut().register_system(update_content_registry);
+        let server = app.world().resource::<AssetServer>().clone();
+        let packs = ["dependent", "missing", "incompatible"]
+            .map(|name| server.load::<Pack>(format!("{name}/{name}.pack")));
+        let start = Instant::now();
+        while !packs
+            .iter()
+            .all(|pack| server.is_loaded_with_dependencies(pack.id()))
+        {
+            app.update();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        // The server records the request immediately. Asset tracking runs only
+        // on app updates, so the registry must still see the base as loading.
+        let base = server.load::<Pack>("base/base.pack");
+        assert!(server.load_state(base.id()).is_loading());
+        app.world_mut().run_system(update).unwrap();
+        assert!(
+            !app.world()
+                .resource::<ContentRegistry>()
+                .contains_pack("dependent")
+        );
+        assert!(!String::from_utf8_lossy(&log.0.lock().unwrap()).contains("requires base"));
+
+        let start = Instant::now();
+        while !server.is_loaded_with_dependencies(base.id()) {
+            app.update();
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(2));
+        }
+        for _ in 0 .. 3 {
+            app.world_mut().resource_mut::<Assets<Pack>>().set_changed();
+            app.world_mut().run_system(update).unwrap();
+        }
+        let registry = app.world().resource::<ContentRegistry>();
+        assert!(registry.contains_pack("dependent"));
+        assert!(!registry.contains_pack("missing"));
+        assert!(!registry.contains_pack("incompatible"));
+
+        let bytes = log.0.lock().unwrap();
+        let messages = String::from_utf8_lossy(&bytes);
+        assert!(!messages.contains("Pack dependent requires"));
+        assert_eq!(messages.matches("Pack missing requires absent").count(), 1);
+        assert_eq!(
+            messages.matches("Pack incompatible requires base").count(),
+            1
+        );
     }
 }
