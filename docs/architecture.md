@@ -32,7 +32,7 @@ the features they need. The top-level crate enables Bevy's defaults.
 
 | Plugin            | Registers |
 | ----------------- | --------- |
-| `TilesetPlugin`   | Embedded default shaders, `DefaultTilesetMaterial`, `Tileset` asset and loader. |
+| `TilesetPlugin`   | Registers `DefaultTilesetMaterial` and the `Tileset` asset and loader. The first tileset material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource, `RenderedBlock` systems. |
 | `WorldPlugin`     | `MeshPickingPlugin`, `Pack`, its loader and the content registry, `FixedActorTypes`, chunk observers, fixed actor synchronization, remesh and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, actor build and animation systems. |

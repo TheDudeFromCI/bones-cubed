@@ -25,28 +25,6 @@ pub mod material;
 pub struct TilesetPlugin;
 impl Plugin for TilesetPlugin {
     fn build(&self, app: &mut App) {
-        // Keep the original embedded paths available to existing materials.
-        // Bevy loads material shaders when the material plugin is added.
-        let embedded = app.world().resource::<EmbeddedAssetRegistry>();
-        for (file, path, bytes) in [
-            (
-                "shader.wesl",
-                DEFAULT_SHADER_PATH,
-                include_bytes!("shader.wesl").as_slice(),
-            ),
-            (
-                "prepass.wesl",
-                DEFAULT_PREPASS_SHADER_PATH,
-                include_bytes!("prepass.wesl").as_slice(),
-            ),
-        ] {
-            embedded.insert_asset(
-                watched_path(file!(), file),
-                AssetPath::parse(path).path(),
-                bytes,
-            );
-        }
-
         app.register_tileset_material::<material::DefaultTilesetMaterial>();
 
         let constructor = app
@@ -84,6 +62,27 @@ impl RegisterTilesetMaterialExt for App {
         {
             constructor.add_material::<M>();
         } else {
+            // Bevy loads material shaders when the first material plugin is added.
+            let embedded = self.world().resource::<EmbeddedAssetRegistry>();
+            for (file, path, bytes) in [
+                (
+                    "shader.wesl",
+                    DEFAULT_SHADER_PATH,
+                    include_bytes!("shader.wesl").as_slice(),
+                ),
+                (
+                    "prepass.wesl",
+                    DEFAULT_PREPASS_SHADER_PATH,
+                    include_bytes!("prepass.wesl").as_slice(),
+                ),
+            ] {
+                embedded.insert_asset(
+                    watched_path(file!(), file),
+                    AssetPath::parse(path).path(),
+                    bytes,
+                );
+            }
+
             let mut constructor = TilesetMaterialConstructor::default();
             constructor.add_material::<M>();
             self.insert_resource(constructor);

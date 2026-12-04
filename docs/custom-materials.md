@@ -107,8 +107,9 @@ App::new()
 ```
 
 `register_tileset_material` (from `RegisterTilesetMaterialExt`) adds the
-`MaterialPlugin` and the systems that attach materials. Registering after
-`TilesetPlugin`, or registering a name twice, panics.
+`MaterialPlugin` and the systems that attach materials. The first registration
+embeds the default shaders, so custom materials can reuse the default prepass.
+Registering after `TilesetPlugin`, or registering a name twice, panics.
 
 ## 5. Use it in a tileset
 
