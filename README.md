@@ -132,6 +132,10 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       and their footprints. Components marked with
       `#[derive(ActorState)]` are saved with `serde`, as one JSON object per
       actor keyed by each component's name.
+- [ ] **Mid:** World conversion: a slower, offline pass over a whole world
+      file that rewrites every chunk and actor. It allows moving to a new
+      major version of a pack, removing missing blocks and actors from every
+      chunk, and removing whole packs from a world.
 - [ ] **Low:** Baked world files that load as read-only Bevy assets (for
       example embedded in the executable), grouping regions of chunks with
       compression and splitting large worlds over several files. Actors in a
