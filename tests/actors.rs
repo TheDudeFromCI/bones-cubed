@@ -122,6 +122,35 @@ fn registry_requires_compatible_acyclic_pack_dependencies() {
     assert_eq!(registry.pack_version("base").unwrap().to_string(), "1.2.3");
 }
 
+#[derive(Clone, Default)]
+struct VarietyErrors(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: bevy::log::tracing::Subscriber> bevy::log::tracing_subscriber::Layer<S> for VarietyErrors {
+    fn on_event(
+        &self,
+        event: &bevy::log::tracing::Event<'_>,
+        _: bevy::log::tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        use bevy::log::tracing::{Level, field};
+
+        struct Message(Option<String>);
+        impl field::Visit for Message {
+            fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        if *event.metadata().level() == Level::ERROR {
+            let mut message = Message(None);
+            event.record(&mut message);
+            if let Some(message) = message.0 {
+                self.0.lock().unwrap().push(message);
+            }
+        }
+    }
+}
+
 #[test]
 fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let root = Dir::default();
@@ -467,7 +496,33 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .spawn(ActorInstance(missing_variety.clone()))
         .id();
     let another_missing = app.world_mut().spawn(ActorInstance(missing_variety)).id();
-    app.update();
+    let errors = VarietyErrors::default();
+    {
+        use bevy::ecs::schedule::SingleThreadedExecutor;
+        use bevy::log::tracing_subscriber::prelude::*;
+        use bevy::log::{tracing, tracing_subscriber};
+        app.edit_schedule(PreUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        app.edit_schedule(PostUpdate, |schedule| {
+            schedule.set_executor(SingleThreadedExecutor::new());
+        });
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
+        app.update();
+    }
+    let errors = errors.0.lock().unwrap();
+    assert_eq!(
+        errors
+            .iter()
+            .filter(
+                |message| message.contains("unknown actor variety \"missing\"")
+                    && message.contains("test/actors/missing-variety.actor")
+            )
+            .count(),
+        1,
+        "{errors:?}",
+    );
     for entity in [no_variety, missing, another_missing] {
         assert!(app.world().get::<Movement>(entity).is_none());
         assert!(app.world().get::<Living>(entity).is_none());
