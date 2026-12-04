@@ -4,6 +4,7 @@ mod runtime;
 mod storage;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -60,6 +61,17 @@ pub struct Unsaved {
     last_modified: Duration,
 }
 
+/// Opt-in settings for saving changed chunks and actors.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoSave {
+    /// Wait this long after the most recent change.
+    pub delay: Duration,
+    /// Save after this much time even when changes continue.
+    pub max_delay: Duration,
+    /// Maximum number of chunks and actors in a scheduled transaction.
+    pub max_batch_size: NonZeroUsize,
+}
+
 /// Installs the ECS side of the asynchronous SQLite API.
 pub struct SqliteWorldPlugin;
 
@@ -102,6 +114,8 @@ pub struct SqliteWorld {
     fixed_rows: HashMap<ActorUuid, ActorRow>,
     pending_deletes: HashSet<ActorUuid>,
     saves: HashMap<RequestId, runtime::InFlightSave>,
+    auto_save: Option<AutoSave>,
+    tracked_changes: bool,
 }
 
 enum Request {
@@ -114,6 +128,7 @@ enum SaveSelection {
     World,
     Chunks(Vec<ChunkPos>),
     Actors,
+    Entities { chunks: Vec<ChunkPos>, actors: Vec<Entity> },
 }
 
 enum Job {
@@ -172,7 +187,14 @@ impl SqliteWorld {
             fixed_rows: HashMap::new(),
             pending_deletes: HashSet::new(),
             saves: HashMap::new(),
+            auto_save: None,
+            tracked_changes: false,
         })
+    }
+
+    /// Enables auto-save with these settings, or disables it with `None`.
+    pub fn set_auto_save(&mut self, settings: Option<AutoSave>) {
+        self.auto_save = settings;
     }
 
     /// Queues dirty chunks and any chunks sharing their fixed actor footprints.

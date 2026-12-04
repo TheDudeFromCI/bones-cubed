@@ -249,7 +249,10 @@ for another chunk, saving writes the chunk cells and preserves the actor row.
 Call `SqliteWorld::unload(pos)` to unload a chunk, free actors in that
 chunk, and fixed actors whose footprints touch it. Fixed actors wait for
 the missing chunks before their footprints are restored. The database keeps
-the actor rows. Unloading discards unsaved changes and logs a warning.
+the actor rows. With auto-save enabled, unloading first commits modified
+chunks and actors that it will despawn. A failed write leaves them loaded.
+With auto-save disabled, unloading discards their unsaved changes and logs
+a warning.
 
 Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
 open, save, load and unload results and any fixed actor placement errors. Opening the
@@ -263,3 +266,14 @@ opening a bundled world to copy its committed contents to a writable path.
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose
 the database file.
+
+
+### Auto-save
+
+Auto-save starts disabled. Enable it with
+`SqliteWorld::set_auto_save(Some(AutoSave { ... }))`. Set `delay` to the
+quiet period after the latest change and `max_delay` to the maximum time
+from the first change. Both are measured with Bevy's `Time`. Set
+`max_batch_size` to a nonzero number of chunks and actors per scheduled
+transaction. An explicit unload flushes its modified entities together.
+See `examples/save_load.rs` for a configuration.

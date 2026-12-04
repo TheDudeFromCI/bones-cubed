@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use bevy::asset::LoadState;
 use bevy::ecs::world::EntityWorldMut;
@@ -6,7 +7,7 @@ use bevy::prelude::*;
 
 use super::storage::{ActorRow, ChunkRow, LoadBatch, SaveBatch};
 use super::{
-    Job, Reply, Request, RequestId, Result, SaveSelection, SqliteWorld, Unsaved,
+    AutoSave, Job, Reply, Request, RequestId, Result, SaveSelection, SqliteWorld, Unsaved,
     WorldFileError, WorldFileEvent,
 };
 use crate::actor::asset::Actor;
@@ -37,7 +38,33 @@ pub(super) struct InFlightSave {
     flags: Vec<(Entity, Unsaved)>,
     deletes: HashSet<ActorUuid>,
     fixed_rows: Vec<ActorRow>,
-    report: bool,
+    purpose: SavePurpose,
+}
+
+#[derive(Clone, Copy)]
+enum SavePurpose {
+    Report,
+    Delete,
+    Unload(ChunkPos),
+}
+
+fn save_completed(
+    file: &mut SqliteWorld,
+    purpose: SavePurpose,
+    id: RequestId,
+    result: Result<()>,
+) {
+    match purpose {
+        SavePurpose::Unload(pos) => match result {
+            Ok(()) => file.requests.push_front((id, Request::Unload(pos))),
+            Err(error) => file.events.push_back(WorldFileEvent::Unloaded(id, Err(error))),
+        },
+        SavePurpose::Report => file.events.push_back(WorldFileEvent::Saved(id, result)),
+        SavePurpose::Delete if result.is_err() => {
+            file.events.push_back(WorldFileEvent::Saved(id, result));
+        }
+        SavePurpose::Delete => {}
+    }
 }
 
 pub(super) fn update(ecs: &mut World) {
@@ -65,9 +92,7 @@ pub(super) fn update(ecs: &mut World) {
                                 file.fixed_rows.insert(saved_uuid(&row), row);
                             }
                         }
-                        if save.report || result.is_err() {
-                            file.events.push_back(WorldFileEvent::Saved(id, result));
-                        }
+                        save_completed(&mut file, save.purpose, id, result);
                     }
                 }
                 Reply::Loaded(id, Err(error)) => {
@@ -128,7 +153,10 @@ pub(super) fn update(ecs: &mut World) {
             }
         }
 
-        while let Some((id, request)) = file.requests.pop_front() {
+        while !file.saves.values().any(|save| matches!(save.purpose, SavePurpose::Unload(_))) {
+            let Some((id, request)) = file.requests.pop_front() else {
+                break;
+            };
             match request {
                 Request::Load(pos) => {
                     let already_loaded = ecs.get::<BWorld>(world)
@@ -149,30 +177,61 @@ pub(super) fn update(ecs: &mut World) {
                         file.requests.push_front((id, Request::Unload(pos)));
                         break;
                     }
-                    let result = unload(ecs, &mut file, id, pos);
-                    file.events.push_back(WorldFileEvent::Unloaded(id, result));
+                    match plan_unload(ecs, &file, pos) {
+                        Ok(plan) => {
+                            if let Some(selection) = plan.unsaved(ecs, pos).filter(|_| file.auto_save.is_some()) {
+                                queue_save(ecs, &mut file, id, selection, SavePurpose::Unload(pos));
+                                break;
+                            }
+                            let result = unload(ecs, &mut file, id, pos, plan);
+                            file.events.push_back(WorldFileEvent::Unloaded(id, result));
+                        }
+                        Err(error) => file.events.push_back(WorldFileEvent::Unloaded(id, Err(error))),
+                    }
                 }
                 Request::Save(selection) => {
-                    queue_save(ecs, &mut file, id, selection, true);
+                    queue_save(ecs, &mut file, id, selection, SavePurpose::Report);
                 }
             }
         }
 
+        if file.requests.is_empty() && file.saves.is_empty()
+            && let Some(settings) = file.auto_save
+            && let Some(selection) = auto_save_selection(ecs, &file, settings)
+        {
+            let id = file.next_request_id();
+            queue_save(ecs, &mut file, id, selection, SavePurpose::Report);
+        }
         if !deletion_failed && !file.pending_deletes.is_empty() {
             let id = file.next_request_id();
-            queue_save(ecs, &mut file, id, SaveSelection::Chunks(Vec::new()), false);
+            queue_save(ecs, &mut file, id, SaveSelection::Chunks(Vec::new()), SavePurpose::Delete);
         }
     });
 }
 
-fn unload(ecs: &mut World, file: &mut SqliteWorld, request: RequestId, pos: ChunkPos) -> Result<()> {
+struct UnloadPlan {
+    chunk: Entity,
+    actors: Vec<(Entity, ActorUuid)>,
+    reparent: Vec<(Entity, Transform)>,
+}
+
+impl UnloadPlan {
+    fn unsaved(&self, ecs: &World, pos: ChunkPos) -> Option<SaveSelection> {
+        let chunks: Vec<_> = (ecs.get::<Unsaved>(self.chunk).is_some()).then_some(pos).into_iter().collect();
+        let actors: Vec<_> = self.actors.iter().map(|(entity, _)| *entity)
+            .filter(|entity| ecs.get::<Unsaved>(*entity).is_some())
+            .collect();
+        (!chunks.is_empty() || !actors.is_empty()).then_some(SaveSelection::Entities { chunks, actors })
+    }
+}
+
+fn plan_unload(ecs: &World, file: &SqliteWorld, pos: ChunkPos) -> Result<UnloadPlan> {
     let chunk = ecs.get::<BWorld>(file.world)
         .ok_or(WorldFileError::MissingWorld(file.world))?
         .get_chunk(pos)
         .ok_or(WorldFileError::MissingChunk(pos))?;
     let mut actors = Vec::new();
     let mut reparent = Vec::new();
-    let mut pending = Vec::new();
     for (&entity, &uuid) in &file.live_actors {
         let actor = ecs.entity(entity);
         let (actor_chunk, transform, fixed) = actor_position(ecs, &actor)?;
@@ -182,15 +241,29 @@ fn unload(ecs: &mut World, file: &mut SqliteWorld, request: RequestId, pos: Chun
         };
         if unload_actor {
             actors.push((entity, uuid));
-            if fixed.is_some() && actor_chunk != pos && let Some(row) = file.fixed_rows.get(&uuid) {
-                let instance = actor.get::<ActorInstance>().unwrap();
-                let registry = ecs.resource::<ContentRegistry>();
-                let definition = ecs.resource::<Assets<Actor>>().get(&instance.0)
-                    .ok_or_else(|| WorldFileError::MissingContent(row.id.clone()))?;
-                pending.push(prepare_fixed(registry, request, row, instance.0.clone(), definition)?);
-            }
         } else if actor.get::<ChildOf>().unwrap().parent() == chunk {
             reparent.push((entity, transform));
+        }
+    }
+
+    Ok(UnloadPlan { chunk, actors, reparent })
+}
+
+fn unload(
+    ecs: &mut World,
+    file: &mut SqliteWorld,
+    request: RequestId,
+    pos: ChunkPos,
+    UnloadPlan { chunk, actors, reparent }: UnloadPlan,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    let registry = ecs.resource::<ContentRegistry>();
+    for &(entity, uuid) in &actors {
+        if let Some(row) = file.fixed_rows.get(&uuid).filter(|row| row.chunk != pos) {
+            let instance = ecs.get::<ActorInstance>(entity).unwrap();
+            let definition = ecs.resource::<Assets<Actor>>().get(&instance.0)
+                .ok_or_else(|| WorldFileError::MissingContent(row.id.clone()))?;
+            pending.push(prepare_fixed(registry, request, row, instance.0.clone(), definition)?);
         }
     }
 
@@ -221,7 +294,7 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
     let mut chunks = ecs.query::<(Entity, Ref<BChunk>, &ChildOf)>();
     let mut dirty: Vec<_> = chunks
         .iter(ecs)
-        .filter(|(_, chunk, child)| child.parent() == file.world && chunk.is_changed())
+        .filter(|(_, chunk, child)| child.parent() == file.world && (!file.tracked_changes || chunk.is_changed()))
         .map(|(entity, _, _)| entity)
         .collect();
 
@@ -248,6 +321,7 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
         file.live_actors.values().filter(|uuid| !live_uuids.contains(uuid)).copied(),
     );
     file.live_actors = live;
+    file.tracked_changes = true;
 
     for entity in dirty {
         if let Some(mut flag) = ecs.get_mut::<Unsaved>(entity) {
@@ -266,13 +340,50 @@ fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bool {
         && ecs.get::<ChildOf>(parent).is_some_and(|child| child.parent() == world))
 }
 
+#[derive(Clone, Copy)]
+enum DirtyItem {
+    Chunk(ChunkPos),
+    Actor(Entity),
+}
+
+fn auto_save_selection(ecs: &mut World, file: &SqliteWorld, settings: AutoSave) -> Option<SaveSelection> {
+    let time = ecs.resource::<Time>().elapsed();
+    let is_due = |flag: &Unsaved| {
+        time.saturating_sub(flag.last_modified) >= settings.delay
+            || time.saturating_sub(flag.first_modified) >= settings.max_delay
+    };
+    let mut query = ecs.query::<(&BChunk, &ChildOf, &Unsaved)>();
+    let chunks = query.iter(ecs)
+        .filter(|(_, parent, flag)| parent.parent() == file.world && is_due(flag))
+        .map(|(chunk, _, flag)| (flag.first_modified, DirtyItem::Chunk(chunk.pos())));
+    let actors = file.live_actors.keys().filter_map(|&entity| {
+        let flag = ecs.get::<Unsaved>(entity).filter(|flag| is_due(flag))?;
+        Some((flag.first_modified, DirtyItem::Actor(entity)))
+    });
+    let mut due: Vec<(Duration, DirtyItem)> = chunks.chain(actors).collect();
+    if due.is_empty() {
+        return None;
+    }
+    due.sort_by_key(|(first, _)| *first);
+    let mut chunks = Vec::new();
+    let mut actors = Vec::new();
+    for (_, item) in due.into_iter().take(settings.max_batch_size.get()) {
+        match item {
+            DirtyItem::Chunk(pos) => chunks.push(pos),
+            DirtyItem::Actor(actor) => actors.push(actor),
+        }
+    }
+    Some(SaveSelection::Entities { chunks, actors })
+}
+
 fn queue_save(
     ecs: &mut World,
     file: &mut SqliteWorld,
     id: RequestId,
     selection: SaveSelection,
-    report: bool,
+    purpose: SavePurpose,
 ) {
+    let expand_footprints = !matches!(selection, SaveSelection::Entities { .. });
     let selected = match selection {
         SaveSelection::World => {
             let mut chunks = ecs.query_filtered::<(&BChunk, &ChildOf), With<Unsaved>>();
@@ -289,8 +400,9 @@ fn queue_save(
                 .collect();
             (Vec::new(), actors)
         }
+        SaveSelection::Entities { chunks, actors } => (chunks, actors),
     };
-    let result = snapshot(ecs, file, selected.0, selected.1).and_then(|(mut batch, entities)| {
+    let result = snapshot(ecs, file, selected.0, selected.1, expand_footprints).and_then(|(mut batch, entities)| {
         batch.deleted_actors = file.pending_deletes.iter().map(|uuid| *uuid.0.as_bytes()).collect();
         let fixed_rows = batch.actors.iter().filter(|row| row.anchor.is_some()).cloned().collect();
         file.jobs.send(Job::Save(id, batch)).map_err(|_| WorldFileError::Disconnected)?;
@@ -298,12 +410,12 @@ fn queue_save(
             ecs.entity_mut(entity).take::<Unsaved>().map(|flag| (entity, flag))
         }).collect();
         let deletes = std::mem::take(&mut file.pending_deletes);
-        file.saves.insert(id, InFlightSave { flags, deletes, fixed_rows, report });
+        file.saves.insert(id, InFlightSave { flags, deletes, fixed_rows, purpose });
         Ok(())
     });
     if let Err(error) = result {
         error!("SQLite save {id:?} failed: {error}");
-        file.events.push_back(WorldFileEvent::Saved(id, Err(error)));
+        save_completed(file, purpose, id, Err(error));
     }
 }
 
@@ -324,6 +436,7 @@ fn snapshot(
     file: &SqliteWorld,
     positions: Vec<ChunkPos>,
     actors: Vec<Entity>,
+    expand_footprints: bool,
 ) -> Result<(SaveBatch, Vec<Entity>)> {
     let world = file.world;
     let air = &file.air;
@@ -358,7 +471,7 @@ fn snapshot(
                     "fixed actor backing block has no live actor before save",
                 ))?;
                 let (anchor, actor) = fixed_anchor(ecs, entity)?;
-                if fixed_actors.insert(entity) {
+                if expand_footprints && fixed_actors.insert(entity) {
                     queue.extend(
                         footprint_chunks(anchor, actor.size())?.filter(|p| !selected.contains(p)),
                     );

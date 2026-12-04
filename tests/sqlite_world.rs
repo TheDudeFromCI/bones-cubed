@@ -1,5 +1,6 @@
 #![cfg(feature = "sqlite")]
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use bevy::mesh::MeshPlugin;
 #[cfg(feature = "render")]
 use bevy::picking::backend::{PointerHits, ray::RayMap};
 use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::scene::ActorInstance;
 use bones_cubed::actor::{
@@ -22,6 +24,7 @@ use bones_cubed::actor::{
 };
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
+    AutoSave,
     SqliteWorld,
     SqliteWorldPlugin,
     Unsaved,
@@ -426,6 +429,99 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         assert!(start.elapsed() < Duration::from_secs(5), "despawned actor row was not deleted");
         thread::sleep(Duration::from_millis(2));
     }
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn advance(app: &mut App, millis: u64) {
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(millis)));
+    app.update();
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+}
+
+fn autosaved(app: &mut App) {
+    match event(app) {
+        WorldFileEvent::Saved(_, result) => result.unwrap(),
+        other => panic!("unexpected auto-save event: {other:?}"),
+    }
+}
+
+#[test]
+fn auto_save_debounces_bounds_batches_and_flushes_on_unload() {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-autosave-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(true);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air.clone());
+    let pos = ChunkPos::default();
+    let chunk = app.world_mut().spawn((ChildOf(world), BChunk::new(pos, air.clone()))).id();
+    let actor = app.world_mut().spawn((ChildOf(world), ActorInstance(proto))).id();
+    advance(&mut app, 0);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let count = || db.query_row("SELECT count(*) FROM chunks", [], |row| row.get::<_, u32>(0)).unwrap();
+    assert_eq!(count(), 0);
+
+    app.world_mut().resource_mut::<SqliteWorld>().set_auto_save(Some(AutoSave {
+        delay: Duration::from_millis(200),
+        max_delay: Duration::from_millis(500),
+        max_batch_size: NonZeroUsize::new(1).unwrap(),
+    }));
+    advance(&mut app, 100);
+    assert!(app.world().get::<Unsaved>(chunk).is_some());
+    assert!(app.world().get::<Unsaved>(actor).is_some());
+    advance(&mut app, 100);
+    assert_ne!(
+        app.world().get::<Unsaved>(chunk).is_some(),
+        app.world().get::<Unsaved>(actor).is_some(),
+        "one entity should be selected in the first batch",
+    );
+    autosaved(&mut app);
+    autosaved(&mut app);
+    assert_eq!(count(), 1);
+
+    let cell = LocalPos::new(1, 1, 1);
+    let edit_block = |app: &mut App, block: &Handle<Block>| {
+        let block = block.clone();
+        app.world_mut().run_system_once(move |mut chunks: BChunkWriter| {
+            chunks.chunk_mut(chunk).unwrap().set_block(cell, &block);
+        }).unwrap();
+    };
+    edit_block(&mut app, &dirt);
+    advance(&mut app, 0);
+    advance(&mut app, 100);
+    edit_block(&mut app, &air);
+    advance(&mut app, 0);
+    advance(&mut app, 100);
+    assert!(app.world().get::<Unsaved>(chunk).is_some());
+    advance(&mut app, 100);
+    assert!(app.world().get::<Unsaved>(chunk).is_none());
+    autosaved(&mut app);
+
+    app.world_mut().get_mut::<Health>(actor).unwrap().0 = 1;
+    advance(&mut app, 0);
+    for value in 2 ..= 6 {
+        app.world_mut().get_mut::<Health>(actor).unwrap().0 = value;
+        advance(&mut app, 100);
+        assert_eq!(app.world().get::<Unsaved>(actor).is_some(), value < 6);
+    }
+    autosaved(&mut app);
+
+    edit_block(&mut app, &dirt);
+    app.world_mut().get_mut::<Health>(actor).unwrap().0 = 55;
+    unload(&mut app, pos);
+    let reloaded = load(&mut app, pos).unwrap();
+    let ecs = app.world_mut();
+    assert_eq!(ecs.get::<BChunk>(reloaded).unwrap().get_block(cell), &dirt);
+    let mut actors = ecs.query_filtered::<&Health, With<ActorInstance>>();
+    assert_eq!(actors.single(ecs).unwrap().0, 55);
     drop(db);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

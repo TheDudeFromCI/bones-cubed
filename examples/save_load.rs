@@ -65,7 +65,12 @@ fn finish_setup(
         "Opening {}. Press S to save and L to reload.",
         path.display()
     );
-    let file = SqliteWorld::open(path, world, air).expect("start SQLite worker");
+    let mut file = SqliteWorld::open(path, world, air).expect("start SQLite worker");
+    file.set_auto_save(Some(bones_cubed::sqlite::AutoSave {
+        delay: std::time::Duration::from_secs(2),
+        max_delay: std::time::Duration::from_secs(10),
+        max_batch_size: std::num::NonZeroUsize::new(32).unwrap(),
+    }));
     commands.insert_resource(file);
 }
 

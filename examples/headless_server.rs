@@ -17,7 +17,7 @@ mod server {
     use bevy::prelude::*;
     use bones_cubed::BonesCubedPlugin;
     use bones_cubed::block::asset::Block;
-    use bones_cubed::sqlite::{SqliteWorld, SqliteWorldPlugin, WorldFileEvent};
+    use bones_cubed::sqlite::{RequestId, SqliteWorld, SqliteWorldPlugin, WorldFileEvent};
     use bones_cubed::world::chunk::BChunk;
     use bones_cubed::world::pack::Pack;
     use bones_cubed::world::param::BChunkWriter;
@@ -41,6 +41,9 @@ mod server {
         world: Entity,
         dirt: Handle<Block>,
     }
+
+    #[derive(Resource)]
+    struct Finishing(RequestId);
 
     pub fn run() {
         let path = std::env::args_os()
@@ -118,21 +121,29 @@ mod server {
         chunks
             .set_block(worlds.get(edit.world).unwrap(), position, &edit.dirt)
             .unwrap();
+
         file.save_world();
+        commands.insert_resource(Finishing(file.save_actors()));
         commands.remove_resource::<Edit>();
     }
 
-    fn wait_for_save(file: Option<ResMut<SqliteWorld>>, mut exit: MessageWriter<AppExit>) {
+    fn wait_for_save(
+        file: Option<ResMut<SqliteWorld>>,
+        finishing: Option<Res<Finishing>>,
+        mut exit: MessageWriter<AppExit>,
+    ) {
         let Some(mut file) = file else {
             return;
         };
         while let Some(event) = file.poll() {
             match event {
                 WorldFileEvent::Opened(result) => result.expect("open world"),
-                WorldFileEvent::Saved(_, result) => {
-                    result.expect("save edited chunk");
-                    println!("Saved edited chunk");
-                    exit.write(AppExit::Success);
+                WorldFileEvent::Saved(id, result) => {
+                    result.expect("save world");
+                    if finishing.as_ref().is_some_and(|request| request.0 == id) {
+                        println!("Saved edited chunk");
+                        exit.write(AppExit::Success);
+                    }
                 }
                 other => panic!("unexpected world file event: {other:?}"),
             }

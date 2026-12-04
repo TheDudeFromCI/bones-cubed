@@ -94,7 +94,8 @@ The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
 The ECS side tracks chunk and actor changes, takes save snapshots, and applies
 worker results in `Last`. It sends actor row deletions by UUID when an actor
 despawns. Chunk saves leave existing actor rows in place. Chunk unloading
-releases the live actor entities and preserves their saved rows. One worker connection uses WAL and a single transaction for
+releases the live actor entities and preserves their saved rows. With
+auto-save enabled, unload waits for a successful write of modified entities. One worker connection uses WAL and a single transaction for
 each save request.
 
 | Table | Stored data |
