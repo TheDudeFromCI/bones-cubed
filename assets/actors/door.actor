@@ -1,2 +1,7 @@
-name: Door
-model: door1.bbmodel
+Actor(
+    name: "Door",
+    model: "door1.bbmodel",
+    fixed: true,
+    size: [1, 2, 1],
+    properties: { "interaction": "door" },
+)

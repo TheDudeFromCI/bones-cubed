@@ -25,7 +25,8 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Chunked voxel worlds**: 16³ chunks stored as ECS components, meshed in
   parallel, with hidden faces culled.
 - **Data-driven assets**: blocks (`.block`), tilesets (`.tiles`) and actors
-  (`.actor`) are plain text files loaded through Bevy's `AssetServer`.
+  (`.actor`) use RON and load through Bevy's `AssetServer`. A
+  [pack manifest](docs/assets.md#packs-pack) lists the assets a mod provides.
 - **Tilesets as texture arrays**: one material and one draw call per tileset
   per chunk, with support for [custom shaders](docs/custom-materials.md).
 - **Block picking**: find the block and face under the cursor, ready for
@@ -33,7 +34,7 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
   body parts, add attachments and texture overlays per instance, and crossfade
   between clips.
-- **Fixed actors** occupy a block cell and can be placed, removed, and
+- **Fixed actors** occupy one or more voxel cells and can be placed, removed, and
   interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
   (`gizmos` feature).
@@ -140,7 +141,7 @@ Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
 | Guide | Contents |
 | ----- | -------- |
 | [Getting Started](docs/getting-started.md) | Installation, the plugin, your first chunk. |
-| [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor` and `.bbmodel` files. |
+| [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor`, `.pack` and `.bbmodel` files. |
 | [Worlds & Chunks](docs/worlds-and-chunks.md) | Coordinates, editing blocks, remeshing, picking, gizmos. |
 | [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
 | [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |

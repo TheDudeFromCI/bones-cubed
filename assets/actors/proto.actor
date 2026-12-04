@@ -1,3 +1,6 @@
-name: Proto
-model: proto.bbmodel
-default_animation: idle
+Actor(
+    name: "Proto",
+    model: "proto.bbmodel",
+    fixed: false,
+    default_animation: "idle",
+)

@@ -4,9 +4,11 @@ use bones_cubed_tileset::material::Tileset;
 
 use crate::models::cube::CubeProperties;
 use crate::models::culling::{Culling, FaceOcclusionShape};
+use crate::models::custom::CustomProperties;
 
 pub mod cube;
 pub mod culling;
+pub mod custom;
 pub mod face;
 mod helper;
 
@@ -23,9 +25,8 @@ pub enum BlockModel {
 
     /// A custom block with user-defined geometry.
     ///
-    /// For occlusion culling purposes, custom blocks are treated as empty, not
-    /// culling any faces of surrounding geometry.
-    Custom,
+    /// Custom blocks leave adjacent faces intact.
+    Custom(CustomProperties),
 }
 
 impl BlockModel {
@@ -35,9 +36,7 @@ impl BlockModel {
         match self {
             BlockModel::Empty => {}
             BlockModel::Cube(properties) => cube::build(properties, culling, transform, mesh),
-            BlockModel::Custom => {
-                todo!("Custom block shape rendering is not yet implemented");
-            }
+            BlockModel::Custom(properties) => properties.append(transform, mesh),
         }
     }
 
@@ -51,8 +50,9 @@ impl BlockModel {
     /// Gets the tileset used by this block shape, if any.
     pub fn tileset(&self) -> Option<&Handle<Tileset>> {
         match self {
-            BlockModel::Empty | BlockModel::Custom => None,
+            BlockModel::Empty => None,
             BlockModel::Cube(properties) => Some(&properties.tileset),
+            BlockModel::Custom(properties) => Some(&properties.tileset),
         }
     }
 
@@ -62,7 +62,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 
@@ -72,7 +72,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 
@@ -83,7 +83,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 
@@ -94,7 +94,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 
@@ -104,7 +104,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 
@@ -114,7 +114,7 @@ impl BlockModel {
         match self {
             Self::Empty => FaceOcclusionShape::None,
             Self::Cube(_) => FaceOcclusionShape::Full,
-            Self::Custom => FaceOcclusionShape::None,
+            Self::Custom(_) => FaceOcclusionShape::None,
         }
     }
 }

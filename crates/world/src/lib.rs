@@ -6,6 +6,7 @@ pub mod chunk;
 pub mod fixed_actor;
 #[cfg(feature = "gizmos")]
 pub mod gizmos;
+pub mod pack;
 pub mod param;
 pub mod picking;
 pub mod pos;
@@ -18,6 +19,8 @@ pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app_: &mut App) {
         app_.add_plugins(MeshPickingPlugin)
+            .init_asset::<pack::Pack>()
+            .init_asset_loader::<pack::PackAssetLoader>()
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()
@@ -39,6 +42,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     WorldSystemSets::SyncFixedActors.before(ActorSystemSets::BuildActorModel),
+                    WorldSystemSets::SyncFixedActors.before(WorldSystemSets::FindDirtyChunks),
                     WorldSystemSets::SyncFixedActors.before(WorldSystemSets::UpdateHover),
                     WorldSystemSets::FindDirtyChunks.before(WorldSystemSets::RemeshChunks),
                     WorldSystemSets::RemeshChunks.before(TilesetSystemSet::UpdateMaterialReference),
@@ -46,6 +50,7 @@ impl Plugin for WorldPlugin {
                 ),
             )
             .add_observer(fixed_actor::discard_fixed_actors)
+            .add_observer(fixed_actor::clear_fixed_actor_footprint)
             .add_observer(world::chunk_spawned)
             .add_observer(world::chunk_despawned)
             .add_observer(chunk::update_chunk_transform);

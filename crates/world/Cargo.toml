@@ -10,6 +10,8 @@ bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-tileset.workspace = true
+ron.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [features]

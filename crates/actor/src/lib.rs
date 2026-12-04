@@ -8,6 +8,7 @@ pub use bones_cubed_blockbench as blockbench;
 
 pub mod anim;
 pub mod asset;
+mod filelayout;
 pub mod scene;
 
 /// Loads actor definitions and drives their Blockbench rigs at runtime.

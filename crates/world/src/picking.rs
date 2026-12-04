@@ -28,7 +28,7 @@ pub struct PickableWorld {
 }
 
 /// The fixed actor under the pointer, including parts of the model beyond its
-/// anchor cell. Use this for interaction and [`PickableWorld::hovered`] for
+/// footprint. Use this for interaction and [`PickableWorld::hovered`] for
 /// editing the block grid.
 #[derive(Debug, Default, Component, Reflect)]
 #[type_path = "bones_cubed::world::picking"]
@@ -41,7 +41,7 @@ pub struct HoveredFixedActor(pub Option<Entity>);
 pub struct B3Camera;
 
 /// The position and face of a block cell hit by the picker. For a fixed
-/// actor, this is the cell that owns the actor.
+/// actor, this is the specific occupied cell hit by the ray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Reflect)]
 #[type_path = "bones_cubed::world::picking"]
 pub struct HoveredBlock {
@@ -142,8 +142,9 @@ pub(super) fn update_hover(
             continue;
         };
         let transform = transform.affine();
-        let center = pos.as_vec3() + Vec3::splat(0.5);
-        let bounds = Aabb3d::new(center, Vec3::splat(0.5));
+        let half_size = actor.size().as_vec3() * 0.5;
+        let center = pos.as_vec3() + half_size;
+        let bounds = Aabb3d::new(center, half_size);
         let Some(distance) = ray_aabb_intersection_3d(ray, &bounds, &transform) else {
             continue;
         };
@@ -151,10 +152,10 @@ pub(super) fn update_hover(
             continue;
         }
 
-        let offset = transform
+        let point = transform
             .inverse()
-            .transform_point3(ray.get_point(distance))
-            - center;
+            .transform_point3(ray.get_point(distance));
+        let offset = (point - center) / half_size;
         let magnitude = offset.abs();
         let axis = if magnitude.x >= magnitude.y && magnitude.x >= magnitude.z {
             Vec3::X
@@ -167,7 +168,14 @@ pub(super) fn update_hover(
             distance,
             world,
             block: HoveredBlock {
-                pos: pos.into(),
+                pos: point
+                    .floor()
+                    .as_ivec3()
+                    .clamp(
+                        pos,
+                        (pos.as_i64vec3() + (actor.size() - UVec3::ONE).as_i64vec3()).as_ivec3(),
+                    )
+                    .into(),
                 face: BlockFace::from_normal(axis * offset.signum()),
             },
             actor: Some(entity),
@@ -175,7 +183,7 @@ pub(super) fn update_hover(
     }
 
     // The animated bounds also let users interact with parts of the model
-    // outside the occupied cell, such as the top of a door.
+    // outside the occupied cells.
     let mut interaction = cell
         .as_ref()
         .and_then(|hit| hit.actor.map(|actor| (hit.world, actor)));
@@ -229,7 +237,8 @@ mod tests {
         let mut blocks = Assets::<Block>::default();
         let air = blocks.add(Block::new("Air", BlockModel::Empty));
         let block = blocks.add(Block::new("Building block", BlockModel::Empty));
-        let marker = types.register(&mut blocks, Handle::default(), "Door");
+        let marker =
+            types.register_sized(&mut blocks, Handle::default(), "Door", UVec3::new(1, 2, 1));
         app.add_plugins(MinimalPlugins)
             .insert_resource(types)
             .insert_resource(blocks)
@@ -243,12 +252,21 @@ mod tests {
             .spawn((BWorld::default(), PickableWorld::default()))
             .id();
         let pos = BlockPos::new(4, 3, 5);
-        let mut chunk = BChunk::new(pos.chunk_pos(), air.clone());
-        chunk.set_block_unchecked(pos.local_pos(), &marker);
+        let chunk = BChunk::new(pos.chunk_pos(), air.clone());
         let chunk_entity = app
             .world_mut()
             .spawn((ChildOf(world_entity), chunk, PickableChunk))
             .id();
+        let (placement_marker, placement_air) = (marker.clone(), air.clone());
+        app.world_mut()
+            .run_system_once(move |mut writer: BChunkWriter| {
+                assert!(writer.chunk_mut(chunk_entity).unwrap().try_place_block(
+                    pos.local_pos(),
+                    &placement_marker,
+                    &placement_air
+                ));
+            })
+            .unwrap();
         app.update();
 
         let world = app.world_mut();
@@ -261,7 +279,7 @@ mod tests {
         world.spawn((
             ChildOf(actor),
             DynamicSkinnedMeshBounds,
-            Aabb::from_min_max(Vec3::new(4.4, 3.0, 5.4), Vec3::new(4.6, 5.0, 5.6)),
+            Aabb::from_min_max(Vec3::new(4.4, 3.0, 5.4), Vec3::new(4.6, 6.0, 5.6)),
             GlobalTransform::IDENTITY,
             ViewVisibility::VISIBLE,
         ));
@@ -308,8 +326,18 @@ mod tests {
             Some(actor),
         );
 
-        // A model can extend a cell higher without creating a second placement surface.
-        assert_eq!(aim(&mut app, Vec3::new(4.5, 4.5, 9.0)), (None, Some(actor)));
+        assert_eq!(
+            aim(&mut app, Vec3::new(4.1, 4.5, 9.0)),
+            (
+                Some(HoveredBlock {
+                    pos: BlockPos::new(4, 4, 5),
+                    face: BlockFace::North
+                }),
+                Some(actor)
+            ),
+        );
+        // Animated geometry outside the footprint still supports interaction.
+        assert_eq!(aim(&mut app, Vec3::new(4.5, 5.5, 9.0)), (None, Some(actor)));
 
         let mesh = app
             .world_mut()

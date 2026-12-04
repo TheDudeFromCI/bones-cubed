@@ -146,25 +146,37 @@ or `None`. To place a block against the hovered face, use
 
 ## Fixed actors
 
-Register an actor definition with `FixedActorTypes::register` to get an
-invisible backing block. Place that handle with `BChunkWriter` or use it when
-building a chunk. `try_place_block` places into a cell containing the air
-handle you pass. `set_block` replaces the current block and despawns its
-fixed actor if the handle changes.
+Load a `.pack` as `bones_cubed::world::pack::Pack` for an
+[asset-defined palette](assets.md#packs-pack). After the pack and its
+dependencies finish loading, call `Pack::resolve_placement` with the
+actor assets, block assets and `FixedActorTypes` resource. Each block and each
+actor marked `fixed: true` resolves to `PlacementEntry::Block`. Dynamic actors
+resolve to `PlacementEntry::DynamicActor` with a handle for spawning an
+`ActorInstance`.
 
-Get the spawned entity with `BChunk::get_fixed_actor` or the equivalent
-reader or writer method. Attach gameplay state to the entity as ECS
-components. The actor spawns at the bottom center of its cell and unloads
-with the chunk.
+`FixedActorTypes::register` creates a one-cell backing block. Use
+`FixedActorTypes::register_sized` to supply dimensions from code. Place the
+backing block with `BChunkWriter::try_place_block` to reserve the whole
+footprint, including across chunk boundaries. The target is the minimum X,
+Y and Z corner. All required chunks must exist and every occupied cell must
+contain the supplied air block. `BChunkWriterInner::try_place_block` places a
+footprint within one chunk.
 
-`PickableWorld::hovered` uses the full cell for placement and removal. The
+Replacing or removing any occupied cell despawns the actor during sync and
+restores the other occupied cells to the air block used at placement. The
+same cleanup runs when a chunk containing any part of the footprint is
+discarded. `BChunk::get_fixed_actor` and the reader and writer methods return
+the same entity from each occupied cell. The actor spawns at the bottom
+center of its footprint as a child of the anchor chunk.
+
+`PickableWorld::hovered` reports the specific cell hit for placement and removal. The
 `HoveredFixedActor` component on the same world also detects animated model
-bounds beyond the cell for interaction, such as the upper half of a door.
+bounds beyond the footprint for interaction.
 
-Run `cargo run --example fixed_actors`. Select a block, door, or sign with
-**1**, **2**, or **3**. Press **F** to place it next to the targeted cell,
-**Q** to remove that cell's block or actor, or **E** to operate a door or read
-a sign.
+Run `cargo run --example fixed_actors`. Use **1–3** to select the first three
+items or **Tab** to cycle through the whole palette. Press **F** to place the
+selected item next to the targeted cell, **Q** to remove that cell's block
+or fixed actor, or **E** to operate a door or read a sign.
 
 ## Debug gizmos
 
@@ -186,5 +198,5 @@ The `gizmos-all` feature turns all of them on by default.
 `TilesetSystemSet::UpdateMaterialReference`. To read a chunk's new mesh in the
 same frame as an edit, run your edit system before `FindDirtyChunks`.
 
-`SyncFixedActors` runs before `UpdateHover` and
+`SyncFixedActors` runs before `FindDirtyChunks`, `UpdateHover` and
 `ActorSystemSets::BuildActorModel`.

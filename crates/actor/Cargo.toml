@@ -13,4 +13,6 @@ bevy = { workspace = true, features = [
 ] }
 bones-cubed-blockbench.workspace = true
 bones-cubed-common.workspace = true
+ron.workspace = true
+serde.workspace = true
 thiserror.workspace = true

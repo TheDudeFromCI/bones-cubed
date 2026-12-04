@@ -1,12 +1,18 @@
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bevy::asset::AssetPlugin;
+use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
+use bevy::asset::{AssetPlugin, LoadState, LoadedUntypedAsset};
+use bevy::ecs::system::RunSystemOnce;
 use bevy::image::{CompressedImageFormats, ImageLoader};
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
+use bevy::picking::{backend::PointerHits, backend::ray::RayMap};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::ActorPlugin;
 use bones_cubed::actor::anim::ActorAnimation;
 use bones_cubed::actor::asset::Actor;
@@ -14,6 +20,228 @@ use bones_cubed::actor::blockbench::BlockbenchModel;
 use bones_cubed::actor::scene::{
     ActorAppearance, ActorBoneEdit, ActorInstance, ActorTextureOverlay, BoneEditMode,
 };
+use bones_cubed::block::asset::Block;
+use bones_cubed::tileset::material::Tileset;
+use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
+use bones_cubed::world::pack::{Pack, PlacementEntry};
+use bones_cubed::world::param::BChunkWriter;
+use bones_cubed::world::pos::LocalPos;
+use bones_cubed::world::world::BWorld;
+
+#[test]
+fn pack_loads_its_assets_and_uses_actor_placement_flags() {
+    let root = Dir::default();
+    root.insert_asset_text(
+        Path::new("packs/test.pack"),
+        r#"Pack(
+            name: "Test Pack",
+            version: "1.2.3",
+            description: "Pack loading fixture",
+            blocks: ["../air.block"],
+            actors: ["../fixed.actor", "../dynamic.actor", "../default.actor"],
+            tilesets: ["../test.tiles"],
+            assets: ["../extra.png"],
+        )"#,
+    );
+    root.insert_asset_text(
+        Path::new("air.block"),
+        r#"Block(name: "Air", model: Empty)"#,
+    );
+    for (path, definition) in [
+        (
+            "fixed.actor",
+            r#"Actor(
+                name: "Fixed",
+                model: "proto.bbmodel",
+                default_animation: "idle",
+                fixed: true,
+                size: [1, 2, 1],
+                properties: { "interaction": "toggle" },
+            )"#,
+        ),
+        (
+            "dynamic.actor",
+            r#"Actor(model: "proto.bbmodel", fixed: false, size: [2, 1, 3])"#,
+        ),
+        ("default.actor", r#"Actor(model: "proto.bbmodel")"#),
+        (
+            "invalid.actor",
+            r#"Actor(model: "proto.bbmodel", fixed: "true")"#,
+        ),
+        (
+            "zero-size.actor",
+            r#"Actor(model: "proto.bbmodel", size: [1, 0, 1])"#,
+        ),
+        (
+            "short-size.actor",
+            r#"Actor(model: "proto.bbmodel", size: [1, 2])"#,
+        ),
+    ] {
+        root.insert_asset_text(Path::new(path), definition);
+    }
+    root.insert_asset(
+        Path::new("proto.bbmodel"),
+        include_bytes!("../assets/actors/proto.bbmodel").as_slice(),
+    );
+    root.insert_asset_text(
+        Path::new("test.tiles"),
+        r#"Tileset(name: "Test Tiles", size: 16, tiles: [(name: "dirt", texture: "extra.png")])"#,
+    );
+    root.insert_asset(
+        Path::new("extra.png"),
+        include_bytes!("../assets/tilesets/overworld/textures/dirt.png").as_slice(),
+    );
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+    )
+    .add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        ImagePlugin::default(),
+        MeshPlugin,
+        BonesCubedPlugin,
+    ))
+    .init_asset::<StandardMaterial>()
+    .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+    .init_resource::<RayMap>()
+    .add_message::<PointerHits>();
+
+    let server = app.world().resource::<AssetServer>();
+    let pack: Handle<Pack> = server.load("packs/test.pack");
+    let invalid: Handle<Actor> = server.load("invalid.actor");
+    let zero_size: Handle<Actor> = server.load("zero-size.actor");
+    let short_size: Handle<Actor> = server.load("short-size.actor");
+    let start = Instant::now();
+    loop {
+        app.update();
+        let server = app.world().resource::<AssetServer>();
+        if server.is_loaded_with_dependencies(pack.id())
+            && [&invalid, &zero_size, &short_size]
+                .into_iter()
+                .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "unexpected load states for pack and invalid actor: {:?}, {:?}",
+            server.get_load_states(pack.id()),
+            server.load_state(invalid.id()),
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let choices = app
+        .world_mut()
+        .resource_scope(|world, mut types: Mut<FixedActorTypes>| {
+            world.resource_scope(|world, mut blocks: Mut<Assets<Block>>| {
+                let pack = world.resource::<Assets<Pack>>().get(&pack).unwrap();
+                pack.resolve_placement(world.resource::<Assets<Actor>>(), &mut blocks, &mut types)
+                    .unwrap()
+            })
+        });
+    let [
+        PlacementEntry::Block(block),
+        PlacementEntry::Block(marker),
+        PlacementEntry::DynamicActor(dynamic_actor),
+        PlacementEntry::DynamicActor(default_actor),
+    ] = choices.as_slice()
+    else {
+        panic!("unexpected palette: {choices:?}");
+    };
+    let world = app.world();
+    let pack = world.resource::<Assets<Pack>>().get(&pack).unwrap();
+    assert_eq!(pack.name(), Some("Test Pack"));
+    assert_eq!(pack.version(), Some("1.2.3"));
+    assert_eq!(pack.description(), Some("Pack loading fixture"));
+    let [tileset] = pack.tilesets() else {
+        panic!("expected one tileset");
+    };
+    assert_eq!(
+        world
+            .resource::<Assets<Tileset>>()
+            .get(tileset)
+            .unwrap()
+            .name(),
+        "Test Tiles"
+    );
+    let [extra] = pack.assets() else {
+        panic!("expected one additional asset");
+    };
+    let extras = world.resource::<Assets<LoadedUntypedAsset>>();
+    let image = extras
+        .get(extra)
+        .unwrap()
+        .handle
+        .clone()
+        .try_typed::<Image>()
+        .unwrap();
+    assert!(world.resource::<Assets<Image>>().contains(&image));
+    let blocks = world.resource::<Assets<Block>>();
+    assert_eq!(blocks.get(block).unwrap().name(), "Air");
+    assert_eq!(blocks.get(marker).unwrap().name(), "Fixed");
+    let types = world.resource::<FixedActorTypes>();
+    assert!(types.actor(block).is_none());
+    let fixed_actor = types.actor(marker).unwrap().clone();
+    let actors = world.resource::<Assets<Actor>>();
+    let fixed_definition = actors.get(&fixed_actor).unwrap();
+    assert!(fixed_definition.is_fixed());
+    assert_eq!(fixed_definition.size(), UVec3::new(1, 2, 1));
+    assert_eq!(types.size(marker), Some(fixed_definition.size()));
+    assert_eq!(fixed_definition.model_path(), Some("proto.bbmodel"));
+    assert_eq!(fixed_definition.get_default_animation(), Some("idle"));
+    assert_eq!(fixed_definition.get_property("interaction"), Some("toggle"));
+    assert_eq!(fixed_definition.get_property("fixed"), Some("true"));
+    let dynamic_definition = actors.get(dynamic_actor).unwrap();
+    assert!(!dynamic_definition.is_fixed());
+    assert_eq!(dynamic_definition.size(), UVec3::new(2, 1, 3));
+    let default_definition = actors.get(default_actor).unwrap();
+    assert!(!default_definition.is_fixed());
+    assert_eq!(default_definition.size(), UVec3::ONE);
+
+    let chunk = BChunk::new(default(), block.clone());
+    let pos = LocalPos::new(7, 1, 7);
+    let world_entity = app.world_mut().spawn(BWorld::default()).id();
+    let chunk_entity = app.world_mut().spawn((ChildOf(world_entity), chunk)).id();
+    let air = block.clone();
+    let marker = marker.clone();
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            assert!(
+                chunks
+                    .chunk_mut(chunk_entity)
+                    .unwrap()
+                    .try_place_block(pos, &marker, &air)
+            );
+        })
+        .unwrap();
+    let dynamic = app
+        .world_mut()
+        .spawn(ActorInstance(dynamic_actor.clone()))
+        .id();
+    app.update();
+
+    let world = app.world();
+    let fixed = world
+        .get::<BChunk>(chunk_entity)
+        .unwrap()
+        .get_fixed_actor(pos)
+        .unwrap();
+    assert_eq!(world.get::<ActorInstance>(fixed).unwrap().0, fixed_actor);
+    assert_eq!(world.get::<FixedActor>(fixed).unwrap().pos(), pos);
+    assert_eq!(
+        world
+            .get::<BChunk>(chunk_entity)
+            .unwrap()
+            .get_fixed_actor(LocalPos::new(7, 2, 7)),
+        Some(fixed)
+    );
+    assert!(world.get::<FixedActor>(dynamic).is_none());
+}
 
 #[test]
 fn proto_shares_assets_and_blends_through_instance_edits() {

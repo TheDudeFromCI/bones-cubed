@@ -1,4 +1,4 @@
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::BlockModel;
@@ -28,7 +28,7 @@ pub struct BChunk {
     #[reflect(ignore)]
     pub(crate) fixed_actors: HashMap<LocalPos, Entity>,
     #[reflect(ignore)]
-    pub(crate) removed_fixed_actors: Vec<Entity>,
+    pub(crate) removed_fixed_actors: HashSet<Entity>,
 }
 
 impl BChunk {
@@ -45,7 +45,7 @@ impl BChunk {
             },
             blocks: vec![fill; 16 * 16 * 16],
             fixed_actors: HashMap::default(),
-            removed_fixed_actors: Vec::new(),
+            removed_fixed_actors: HashSet::default(),
         }
     }
 
@@ -60,8 +60,8 @@ impl BChunk {
         &self.blocks[index]
     }
 
-    /// Gets the live actor at this slot after the world plugin synchronizes
-    /// fixed actors. Returns `None` as soon as its backing block is changed.
+    /// Gets the fixed actor occupying this slot. After an edit, the world
+    /// plugin clears references in the other occupied cells during sync.
     pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
         self.fixed_actors.get(&pos).copied()
     }
@@ -76,6 +76,8 @@ impl BChunk {
     /// [`BChunkWriter`](crate::param::BChunkWriter) system param, which also
     /// marks the chunk as dirty for remeshing. The first remesh calculates
     /// culling automatically, so this method is safe before spawning a chunk.
+    /// Use the writer's placement methods to reserve a multi-cell actor's
+    /// full footprint.
     pub fn set_block_unchecked(&mut self, pos: LocalPos, block: &Handle<Block>) -> bool {
         let index = index(pos);
 
@@ -84,7 +86,7 @@ impl BChunk {
         }
 
         if let Some(entity) = self.fixed_actors.remove(&pos) {
-            self.removed_fixed_actors.push(entity);
+            self.removed_fixed_actors.insert(entity);
         }
         self.unique.decrement(&self.blocks[index]);
         self.blocks[index] = block.clone();

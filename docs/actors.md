@@ -10,11 +10,24 @@ animation state.
 Create a `.actor` file next to the `.bbmodel` (see
 [Asset Formats](assets.md#actors-actor)):
 
-```text
-name: Proto
-model: proto.bbmodel
-default_animation: idle
+```ron
+Actor(
+    name: "Proto",
+    model: "proto.bbmodel",
+    fixed: false,
+    default_animation: "idle",
+)
 ```
+
+Set `fixed: true` for actors such as doors that should occupy voxel cells
+when placed through a [pack](assets.md#packs-pack).
+Omitting `fixed` gives the actor dynamic placement. Read this setting with
+`Actor::is_fixed()`.
+
+Use `size: [x, y, z]` to declare the actor's dimensions in world voxels.
+`Actor::size()` returns those dimensions, which default to `[1, 1, 1]`.
+A fixed door with `size: [1, 2, 1]` occupies two cells vertically. Dynamic
+actors expose their size for gameplay systems to use.
 
 ## Spawning
 
@@ -136,3 +149,9 @@ playback.
 load `.bbmodel` files as `BlockbenchModel` assets. `BlockbenchModel::joints()`
 and `AnimationClip::sample_animation` give you the rig and its poses, so you
 can drive them however you like.
+
+For static geometry, `bones_cubed_blockbench::read_static_faces` reads
+rest-pose faces directly from project bytes. It returns positions in Bevy
+units, normals, normalized UVs, and the source texture slot for each face.
+See [Custom shapes](assets.md#custom-shapes) for how block assets use these
+faces with tileset textures.
