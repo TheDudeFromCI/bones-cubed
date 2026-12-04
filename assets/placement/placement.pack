@@ -1,0 +1,30 @@
+Pack(
+    name: "placement",
+    version: "1.0.0",
+    description: "Sample blocks, tilesets, and Blockbench actors",
+    blocks: [
+        "<block:placement:debug>",
+    ],
+    actors: [
+        "<actor:placement:door>",
+        "<actor:placement:sign>",
+        "<actor:placement:proto>",
+    ],
+    tilesets: [
+        "<tileset:placement:debug/debug>",
+    ],
+    assets: [
+        "<texture:placement:colors>",
+        "<model:placement:door1>",
+        "<model:placement:proto-parts>",
+        "<texture:placement:proto-tattoo>",
+        "<model:placement:proto>",
+        "<model:placement:sign1>",
+        "<texture:placement:debug/bottom>",
+        "<texture:placement:debug/east>",
+        "<texture:placement:debug/north>",
+        "<texture:placement:debug/south>",
+        "<texture:placement:debug/top>",
+        "<texture:placement:debug/west>",
+    ],
+)

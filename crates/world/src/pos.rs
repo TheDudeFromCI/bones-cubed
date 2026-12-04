@@ -144,6 +144,7 @@ pub enum BlockFace {
 }
 
 impl BlockFace {
+    #[cfg(feature = "render")]
     pub(crate) const ALL: [Self; 6] = [
         Self::Top,
         Self::Bottom,
@@ -153,6 +154,7 @@ impl BlockFace {
         Self::West,
     ];
 
+    #[cfg(feature = "render")]
     pub(crate) fn opposite(self) -> Self {
         match self {
             Self::Top => Self::Bottom,

@@ -17,7 +17,8 @@ pub enum AnimationLoop {
     Hold,
 }
 
-/// The animation's translation, rotation and scale relative to a joint's rest pose.
+/// The animation's translation, rotation and scale relative to a joint's rest
+/// pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BonePose {
     pub translation: Vec3,
@@ -72,9 +73,9 @@ impl AnimationClip {
 }
 
 impl BlockbenchModel {
-    /// Samples a named clip into one rest-relative pose per entry of `joints()`.
-    /// Times outside the clip are clamped. The caller controls looping.
-    /// An unknown clip leaves the output untouched and returns false.
+    /// Samples a named clip into one rest-relative pose per entry of
+    /// `joints()`. Times outside the clip are clamped. The caller controls
+    /// looping. An unknown clip leaves the output untouched and returns false.
     pub fn sample_animation(&self, name: &str, time: f32, output: &mut Vec<BonePose>) -> bool {
         let Some(clip) = self.clip(name) else {
             return false;
@@ -242,7 +243,7 @@ fn cubic(points: [f32; 4], t: f32) -> f32 {
 fn bezier(left: &Keyframe, right: &Keyframe, a: Vec3, b: Vec3, fraction: f32) -> Vec3 {
     let duration = right.time - left.time;
     let mut result = Vec3::ZERO;
-    for axis in 0..3 {
+    for axis in 0 .. 3 {
         let times = [
             0.0,
             (left.outgoing.time[axis] / duration).clamp(0.0, 1.0),
@@ -251,7 +252,7 @@ fn bezier(left: &Keyframe, right: &Keyframe, a: Vec3, b: Vec3, fraction: f32) ->
         ];
         let mut low = 0.0;
         let mut high = 1.0;
-        for _ in 0..16 {
+        for _ in 0 .. 16 {
             let mid = (low + high) * 0.5;
             if cubic(times, mid) < fraction {
                 low = mid;
@@ -392,7 +393,7 @@ pub(crate) fn load_clips(
             )));
         }
         let mut duration = animation.length.max(0.0);
-        let mut tracks = (0..bones.len())
+        let mut tracks = (0 .. bones.len())
             .map(|_| BoneTrack::default())
             .collect::<Vec<_>>();
         for (id, animator) in animation.animators {

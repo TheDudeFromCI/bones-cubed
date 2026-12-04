@@ -1,6 +1,6 @@
 Actor(
     name: "Proto",
-    model: "proto.bbmodel",
+    model: "<model:placement:proto>",
     fixed: false,
     default_animation: "idle",
 )

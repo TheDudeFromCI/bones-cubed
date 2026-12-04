@@ -1,5 +1,4 @@
 use bevy::asset::io::Reader;
-use bevy::asset::{AssetPath, LoadContext};
 use bevy::platform::collections::HashMap;
 
 /// Parses a properties file (from a dynamic Reader instance) into a HashMap.
@@ -60,30 +59,6 @@ pub async fn parse_properties(
     Ok(properties)
 }
 
-pub trait ContextRelativePathEtx {
-    /// Gets the relative AssetPath of based on the current context path.
-    fn get_relative_path(
-        &self,
-        relative_path: &str,
-    ) -> Result<AssetPath<'static>, RelativePathError>;
-}
-
-impl ContextRelativePathEtx for LoadContext<'_> {
-    fn get_relative_path(
-        &self,
-        relative_path: &str,
-    ) -> Result<AssetPath<'static>, RelativePathError> {
-        let rel_path = "../".to_string() + relative_path;
-
-        let path = self
-            .path()
-            .resolve_str(&rel_path)
-            .map_err(|e| RelativePathError::PathError(e.to_string()))?;
-
-        Ok(path)
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum PropertyParserError {
     /// Failed to read from the reader.
@@ -97,13 +72,4 @@ pub enum PropertyParserError {
     /// A line in the file is not a valid property.
     #[error("Invalid property line: {0}")]
     InvalidLine(String),
-}
-
-/// An error that can occur when attempting to access a relative path from a
-/// context.
-#[derive(Debug, thiserror::Error)]
-pub enum RelativePathError {
-    /// Failed to get the parent directory of the context path.
-    #[error("Failed to get parent directory of context path: {0}")]
-    PathError(String),
 }

@@ -51,7 +51,7 @@ impl Scalar {
             } else {
                 name
             });
-            source.push_str(&token[name.len()..]);
+            source.push_str(&token[name.len() ..]);
         }
         let arena = Allocator::default();
         let parsed = Parser::new(&arena, &source).parse();

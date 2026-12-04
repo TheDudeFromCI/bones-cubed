@@ -2,8 +2,8 @@ Block(
     name: "Glazed Vase",
     properties: { "surface": "ceramic" },
     model: Custom(
-        model: "../models/vase.bbmodel",
-        tileset: "../tilesets/overworld/overworld.tiles",
+        model: "<model:terrain:vase>",
+        tileset: "<tileset:terrain:overworld/overworld>",
         tiles: ["vase"],
     ),
 )

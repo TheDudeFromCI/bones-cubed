@@ -1,6 +1,6 @@
 Actor(
     name: "Sign",
-    model: "sign1.bbmodel",
+    model: "<model:placement:sign1>",
     fixed: true,
     size: [1, 1, 1],
     properties: { "interaction": "sign" },

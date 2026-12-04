@@ -33,10 +33,10 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
         Transform::from_rotation(Quat::from_euler(EulerRot::ZYX, 0.0, FRAC_PI_4, -FRAC_PI_4)),
     ));
 
-    let air = asset_server.load("blocks/air.block");
-    let grass = asset_server.load("blocks/grass.block");
-    let dirt = asset_server.load("blocks/dirt.block");
-    let vase = asset_server.load("blocks/vase.block");
+    let air = asset_server.load("terrain/blocks/air.block");
+    let grass = asset_server.load("terrain/blocks/grass.block");
+    let dirt = asset_server.load("terrain/blocks/dirt.block");
+    let vase = asset_server.load("terrain/blocks/vase.block");
 
     let mut chunk = BChunk::new(ChunkPos::default(), air);
 

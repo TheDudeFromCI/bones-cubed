@@ -1,4 +1,7 @@
+#[cfg(feature = "render")]
 use bevy::material::AlphaMode;
+use bones_cubed_common::ContentId;
+use ron::extensions::Extensions;
 use serde::{Deserialize, Serialize};
 
 /// The file layout of a tileset, which is used when loading a tileset from a
@@ -29,6 +32,16 @@ pub struct TilesetFileLayout {
     pub tiles: Vec<TileLayout>,
 }
 
+impl TilesetFileLayout {
+    pub(crate) fn parse(bytes: &[u8]) -> Result<Self, ron::error::SpannedError> {
+        ron::Options::default()
+            .with_default_extension(Extensions::UNWRAP_NEWTYPES)
+            .with_default_extension(Extensions::IMPLICIT_SOME)
+            .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES)
+            .from_bytes(bytes)
+    }
+}
+
 /// The alpha mode of a tileset, which determines how the tileset is rendered.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AlphaModeLayout {
@@ -45,6 +58,7 @@ pub enum AlphaModeLayout {
     Blend,
 }
 
+#[cfg(feature = "render")]
 impl From<AlphaModeLayout> for AlphaMode {
     fn from(layout: AlphaModeLayout) -> Self {
         match layout {
@@ -56,14 +70,13 @@ impl From<AlphaModeLayout> for AlphaMode {
 }
 
 /// The file layout for a tile definition.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TileLayout {
     /// The name of the tile.
     pub name: String,
 
-    /// The texture of the tile, which is a path to the tile's texture relative
-    /// to the tileset file.
+    /// The content ID of the tile's PNG texture.
     ///
     /// Texture must be the same size as the tileset.
-    pub texture: String,
+    pub texture: ContentId,
 }

@@ -5,7 +5,9 @@ the tile's layer of the texture array and multiplies it by the vertex colour.
 To use your own shader, write a material and name it in the tileset file.
 
 A complete working version is in `examples/rainbow_shader.rs` and
-`assets/shaders/rainbow.wesl`.
+`assets/rainbow/shaders/rainbow.wesl`.
+
+Custom tileset materials require the default `render` feature.
 
 ## 1. Define the material
 
@@ -50,8 +52,8 @@ built-in prepass shaders as well:
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, DefaultTilesetMaterial};
 
 impl Material for RainbowMaterial {
-    fn vertex_shader() -> ShaderRef { "shaders/rainbow.wesl".into() }
-    fn fragment_shader() -> ShaderRef { "shaders/rainbow.wesl".into() }
+    fn vertex_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
+    fn fragment_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
 
     fn prepass_vertex_shader() -> ShaderRef {
         DefaultTilesetMaterial::prepass_vertex_shader()
@@ -107,8 +109,9 @@ App::new()
 ```
 
 `register_tileset_material` (from `RegisterTilesetMaterialExt`) adds the
-`MaterialPlugin` and the systems that attach materials. Registering after
-`TilesetPlugin`, or registering a name twice, panics.
+`MaterialPlugin` and the systems that attach materials. The first registration
+embeds the default shaders, so custom materials can reuse the default prepass.
+Registering after `TilesetPlugin`, or registering a name twice, panics.
 
 ## 5. Use it in a tileset
 
@@ -117,7 +120,7 @@ Tileset(
     name: "Rainbow",
     size: 16,
     material: "rainbow",
-    tiles: [(name: "rainbow", texture: "textures/white.png")],
+    tiles: [(name: "rainbow", texture: "<texture:rainbow:rainbow/white>")],
 )
 ```
 

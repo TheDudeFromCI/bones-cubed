@@ -1,11 +1,19 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bones_cubed_actor::ActorUuid;
+use bones_cubed_actor::asset::Actor;
 use bones_cubed_block::asset::Block;
+#[cfg(feature = "render")]
 use bones_cubed_block::models::culling::Culling;
 
-use crate::chunk::{BChunk, BChunkCulling};
+use crate::chunk::BChunk;
+#[cfg(feature = "render")]
+use crate::chunk::BChunkCulling;
 use crate::fixed_actor::{FixedActorTypes, Footprint, spawn_fixed_actor};
-use crate::pos::{BlockFace, BlockPos, LocalPos};
+#[cfg(feature = "render")]
+use crate::pos::BlockFace;
+use crate::pos::{BlockPos, LocalPos};
+#[cfg(feature = "render")]
 use crate::remesh::RenderedChunk;
 use crate::world::BWorld;
 
@@ -15,14 +23,16 @@ use crate::world::BWorld;
 pub struct BChunkReader<'w, 's> {
     blocks: Res<'w, Assets<Block>>,
     fixed_types: Option<Res<'w, FixedActorTypes>>,
-    chunks: Query<
+    chunks: Query<'w, 's, &'static BChunk>,
+    #[cfg(feature = "render")]
+    rendering: Query<
         'w,
         's,
         (
-            &'static BChunk,
             Option<&'static BChunkCulling>,
             Option<&'static RenderedChunk>,
         ),
+        With<BChunk>,
     >,
 }
 
@@ -32,7 +42,7 @@ impl<'w, 's> BChunkReader<'w, 's> {
     /// Returns `None` if the chunk containing the position is not loaded.
     pub fn get_block(&self, world: &BWorld, pos: BlockPos) -> Option<&Handle<Block>> {
         let entity = world.get_chunk(pos.chunk_pos())?;
-        let (chunk, _, _) = self.chunks.get(entity).ok()?;
+        let chunk = self.chunks.get(entity).ok()?;
         Some(chunk.get_block(pos.local_pos()))
     }
 
@@ -44,15 +54,19 @@ impl<'w, 's> BChunkReader<'w, 's> {
         &'a self,
         chunk_entity: Entity,
     ) -> Result<BChunkReaderInner<'w, 'a>, BChunkReaderError> {
-        let Ok((chunk, culling, rendered)) = self.chunks.get(chunk_entity) else {
+        let Ok(chunk) = self.chunks.get(chunk_entity) else {
             return Err(BChunkReaderError::ChunkNotFound(chunk_entity));
         };
 
+        #[cfg(feature = "render")]
+        let (culling, rendered) = self.rendering.get(chunk_entity).unwrap();
         Ok(BChunkReaderInner {
             blocks: &self.blocks,
             fixed_types: self.fixed_types.as_deref(),
             chunk,
+            #[cfg(feature = "render")]
             culling,
+            #[cfg(feature = "render")]
             rendered,
         })
     }
@@ -64,7 +78,9 @@ pub struct BChunkReaderInner<'w, 'a> {
     blocks: &'a Res<'w, Assets<Block>>,
     fixed_types: Option<&'a FixedActorTypes>,
     chunk: &'a BChunk,
+    #[cfg(feature = "render")]
     culling: Option<&'a BChunkCulling>,
+    #[cfg(feature = "render")]
     rendered: Option<&'a RenderedChunk>,
 }
 
@@ -73,6 +89,7 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
     ///
     /// If the chunk does not have a [`RenderedChunk`] component, this will
     /// always return `false`.
+    #[cfg(feature = "render")]
     pub fn is_dirty(&self) -> bool {
         self.rendered.map_or(false, |r| r.is_dirty)
     }
@@ -101,6 +118,7 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
 
     /// Gets the culling value at the given position in the chunk, if the chunk
     /// has a [`BChunkCulling`] component.
+    #[cfg(feature = "render")]
     pub fn get_culling(&self, pos: LocalPos) -> Option<Culling> {
         self.culling.as_ref().map(|c| c.get_culling(pos))
     }
@@ -130,11 +148,15 @@ pub struct BChunkWriter<'w, 's> {
     fixed_types: Option<Res<'w, FixedActorTypes>>,
     commands: Commands<'w, 's>,
     chunks: Query<'w, 's, &'static mut BChunk>,
+    #[cfg(feature = "render")]
     rendering: Query<'w, 's, ChunkRendering, With<BChunk>>,
+    #[cfg(feature = "render")]
     parents: Query<'w, 's, &'static ChildOf>,
+    #[cfg(feature = "render")]
     worlds: Query<'w, 's, &'static BWorld>,
 }
 
+#[cfg(feature = "render")]
 type ChunkRendering = (
     Option<&'static mut BChunkCulling>,
     Option<&'static mut RenderedChunk>,
@@ -185,20 +207,48 @@ impl<'w, 's> BChunkWriter<'w, 's> {
                 .chunk_mut(anchor_chunk)
                 .is_ok_and(|mut chunk| chunk.try_place_block(pos.local_pos(), block, air));
         };
-        if block == air {
-            return false;
-        }
+        let actor = actor.clone();
+        self.place_fixed_actor(world, pos, block, air, (&actor, size), ActorUuid::default())
+            .is_some()
+    }
 
-        let Some(footprint) = Footprint::plan(pos.0, size, air, |cell| {
+    /// Reserves the cells of a registered fixed actor and returns its entity.
+    /// The actor is spawned through commands with the supplied persistent ID,
+    /// including for one-cell footprints.
+    pub fn try_place_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        uuid: ActorUuid,
+    ) -> Option<Entity> {
+        let types = self.fixed_types.as_deref()?;
+        let actor = types.actor(block)?.clone();
+        let size = types.size(block)?;
+        self.place_fixed_actor(world, pos, block, air, (&actor, size), uuid)
+    }
+
+    fn place_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        (actor, size): (&Handle<Actor>, UVec3),
+        uuid: ActorUuid,
+    ) -> Option<Entity> {
+        let anchor_chunk = world.get_chunk(pos.chunk_pos())?;
+        if block == air {
+            return None;
+        }
+        let footprint = Footprint::plan(pos.0, size, air, |cell| {
             let cell = BlockPos::from(cell);
             let entity = world.get_chunk(cell.chunk_pos())?;
             let local = cell.local_pos();
             let chunk = self.chunks.get(entity).ok()?;
             (chunk.get_block(local) == air).then_some((entity, local))
-        }) else {
-            return false;
-        };
-
+        })?;
         let cells = footprint.cells.clone();
         let entity = spawn_fixed_actor(
             &mut self.commands,
@@ -207,13 +257,14 @@ impl<'w, 's> BChunkWriter<'w, 's> {
             actor,
             size,
             Some(footprint),
+            uuid,
         );
         for (chunk, local) in cells {
             self.chunk_mut(chunk)
                 .unwrap()
                 .occupy_fixed_actor(local, entity, block);
         }
-        true
+        Some(entity)
     }
 
     /// Gets a writer for the specified chunk entity.
@@ -234,7 +285,9 @@ impl<'w, 's> BChunkWriter<'w, 's> {
             commands: self.commands.reborrow(),
             chunk_entity,
             chunks: self.chunks.reborrow(),
+            #[cfg(feature = "render")]
             rendering: self.rendering.reborrow(),
+            #[cfg(feature = "render")]
             world: self
                 .parents
                 .get(chunk_entity)
@@ -252,7 +305,9 @@ pub struct BChunkWriterInner<'w, 'a> {
     commands: Commands<'w, 'a>,
     chunk_entity: Entity,
     chunks: Query<'a, 'a, &'static mut BChunk>,
+    #[cfg(feature = "render")]
     rendering: Query<'a, 'a, ChunkRendering, With<BChunk>>,
+    #[cfg(feature = "render")]
     world: Option<&'a BWorld>,
 }
 
@@ -261,6 +316,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     ///
     /// If the chunk does not have a [`RenderedChunk`] component, this will
     /// always return `false`.
+    #[cfg(feature = "render")]
     pub fn is_dirty(&self) -> bool {
         self.rendering
             .get(self.chunk_entity)
@@ -274,6 +330,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     ///
     /// If the chunk does not have a [`RenderedChunk`] component, this function
     /// will do nothing.
+    #[cfg(feature = "render")]
     pub fn set_dirty(&mut self, dirty: bool) {
         if let Ok((_, Some(mut rendered))) = self.rendering.get_mut(self.chunk_entity) {
             rendered.is_dirty = dirty;
@@ -326,6 +383,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
                 actor,
                 size,
                 Some(footprint),
+                ActorUuid::default(),
             );
             for (_, cell) in cells {
                 self.occupy_fixed_actor(cell, entity, block);
@@ -338,26 +396,24 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
 
     fn occupy_fixed_actor(&mut self, pos: LocalPos, actor: Entity, block: &Handle<Block>) {
         self.set_block(pos, block);
-        self.chunks
-            .get_mut(self.chunk_entity)
-            .unwrap()
-            .fixed_actors
-            .insert(pos, actor);
+        let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
+        let fixed_actors = &mut chunk.bypass_change_detection().fixed_actors;
+        if fixed_actors.insert(pos, actor) != Some(actor) {
+            chunk.set_changed();
+        }
     }
 
     pub(crate) fn clear_fixed_actor(&mut self, pos: LocalPos, actor: Entity, air: &Handle<Block>) {
         if self.get_fixed_actor(pos) == Some(actor) {
-            self.chunks
-                .get_mut(self.chunk_entity)
-                .unwrap()
-                .fixed_actors
-                .remove(&pos);
+            let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
+            chunk.bypass_change_detection().fixed_actors.remove(&pos);
+            chunk.set_changed();
             self.set_block(pos, air);
         }
     }
 
     /// Sets the block at the given position in the chunk to the given block
-    /// type.
+    /// type. Writing the current block type leaves the chunk unchanged.
     ///
     /// Updates culling for the block and its neighbours, including across
     /// chunk borders in the parent world. Marks affected rendered chunks dirty
@@ -368,21 +424,27 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     /// remesh.
     pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
         let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
-        if !chunk.set_block_unchecked(pos, block) {
+        if !chunk
+            .bypass_change_detection()
+            .set_block_unchecked(pos, block)
+        {
             return;
         }
-        let chunk_pos = chunk.pos();
-
-        self.update_culling(self.chunk_entity, pos, true);
-        for face in BlockFace::ALL {
-            let direction = face.direction_vector();
-            if let Some(local) = pos.try_add(direction) {
-                self.update_culling(self.chunk_entity, local, false);
-            } else if let Some(entity) = self
-                .world
-                .and_then(|world| world.get_neighbour(chunk_pos, face))
-            {
-                self.update_culling(entity, (IVec3::from(pos) + direction).into(), true);
+        chunk.set_changed();
+        #[cfg(feature = "render")]
+        {
+            let chunk_pos = chunk.pos();
+            self.update_culling(self.chunk_entity, pos, true);
+            for face in BlockFace::ALL {
+                let direction = face.direction_vector();
+                if let Some(local) = pos.try_add(direction) {
+                    self.update_culling(self.chunk_entity, local, false);
+                } else if let Some(entity) = self
+                    .world
+                    .and_then(|world| world.get_neighbour(chunk_pos, face))
+                {
+                    self.update_culling(entity, (IVec3::from(pos) + direction).into(), true);
+                }
             }
         }
     }
@@ -392,10 +454,12 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
     ///
     /// If there was a change in the culling value, this will also mark the
     /// chunk as dirty if it has a [`RenderedChunk`] component.
+    #[cfg(feature = "render")]
     pub fn recalculate_culling_at(&mut self, pos: LocalPos) {
         self.update_culling(self.chunk_entity, pos, false);
     }
 
+    #[cfg(feature = "render")]
     fn update_culling(&mut self, entity: Entity, pos: LocalPos, force_dirty: bool) {
         let Ok((culling, rendered)) = self.rendering.get_mut(entity) else {
             return;

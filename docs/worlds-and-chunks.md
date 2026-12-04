@@ -49,6 +49,10 @@ for every block asset to load before meshing.
 
 ### Rendering
 
+`RenderedChunk`, culling queries, remeshing and picking require the default
+`render` feature. Both headless and rendered worlds support
+`BChunkReader`, `BChunkWriter`, fixed actors and the same SQLite files.
+
 Add `RenderedChunk` to make a chunk visible. It automatically adds
 `BChunkCulling`, `Transform` and `Visibility`.
 
@@ -98,7 +102,7 @@ fn place_debug_block(
     mut writer: BChunkWriter,
 ) {
     let pos = BlockPos::new(3, 2, -7);
-    let debug = asset_server.load("blocks/debug.block");
+    let debug = asset_server.load("placement/blocks/debug.block");
 
     for world in &worlds {
         let _ = writer.set_block(world, pos, &debug);
@@ -119,7 +123,7 @@ referred to by a compact `BlockID`.
 ```rust
 fn setup(asset_server: Res<AssetServer>, mut blocks: ResMut<BlockList>) {
     blocks.add_folder(asset_server.load_folder("blocks"));
-    let id = blocks.add(asset_server.load("blocks/special.block"));
+    let id = blocks.add(asset_server.load("placement/blocks/special.block"));
 }
 
 fn wait(blocks: Res<BlockList>) {
@@ -200,6 +204,13 @@ The `gizmos-all` feature turns all of them on by default.
 
 ## System sets
 
+The content registry refreshes in `PreUpdate` after Bevy's
+`AssetTrackingSystems`. It registers packs whose assets have loaded and whose
+[pack dependencies](assets.md#packs-pack) are valid.
+
+`SyncFixedActors` also runs in headless worlds. The remeshing and hover
+sets require `render`.
+
 `WorldSystemSets` (in `Update`) runs `FindDirtyChunks` → `RemeshChunks` →
 `UpdateHover`, and `RemeshChunks` runs before
 `TilesetSystemSet::UpdateMaterialReference`. To read a chunk's new mesh in the
@@ -207,3 +218,96 @@ same frame as an edit, run your edit system before `FindDirtyChunks`.
 
 `SyncFixedActors` runs before `FindDirtyChunks`, `UpdateHover` and
 `ActorSystemSets::BuildActorModel`.
+
+## Saving and loading SQLite worlds
+
+Enable the `sqlite` feature and add
+`bones_cubed::sqlite::SqliteWorldPlugin` after `BonesCubedPlugin`. Spawn a
+`BWorld` and keep strong handles to its packs. Once the packs have loaded,
+open the file with `SqliteWorld::open(path, world_entity, air_handle)` and
+insert the returned resource. The air block must come from a loaded pack.
+It is used when saving one-cell markers that were placed directly into
+chunk data.
+
+Call `SqliteWorld::save_world()` to queue all modified chunks in one
+transaction. The save includes any chunks reached by a fixed actor's live
+footprint. Use `save_chunks([pos, ...])` to select chunks explicitly. The
+saved palette contains the replacement blocks underneath the footprint.
+
+Call `SqliteWorld::save_actors()` to queue new and modified actors. A free
+actor should be a direct child of the world or one of its chunks. Transform
+edits update the saved position and chunk. A chunk or actor carries
+`bones_cubed::sqlite::Unsaved` after it changes. Reading a chunk through
+`BChunkWriter` or setting a block to its current type leaves the chunk's
+save status unchanged. Taking a save snapshot clears the marker. A failed
+write restores the marker so the next save can retry.
+
+Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
+world. Its actors are read by chunk position. A fixed actor's anchor chunk
+reports as loaded once its blocks and free actors are ready. Its footprint
+is restored when every occupied chunk has loaded. While a fixed actor waits
+for another chunk, saving writes the chunk cells and preserves the actor row.
+
+Always use `SqliteWorld::unload(pos)` to unload chunks of a world with an open
+`SqliteWorld`. It unloads the chunk, free actors in that chunk, and fixed actors
+whose footprints touch it. Fixed actors wait for
+the missing chunks before their footprints are restored. The database keeps
+the actor rows. With auto-save enabled, unloading first commits modified
+chunks and actors that it will despawn. A failed write leaves them loaded.
+With auto-save disabled, unloading discards their unsaved changes and logs
+a warning. An unload waits for saves that include its chunk or its actors.
+Loads and saves for unrelated chunks continue, and requests for the same
+chunk run in order.
+
+Despawning a chunk directly logs a warning and also despawns its child actors
+and any fixed actors whose footprints touch it. SQLite treats those actors as
+deleted and removes their rows on the next save.
+
+Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
+open, save, load and unload results and any fixed actor placement errors. Opening the
+database and committing transactions run on the SQLite writer thread. A
+separate reader can load unrelated chunks during a write. A forced load
+that needs to delete missing actor rows completes through the writer. The
+ECS plugin takes save snapshots and applies loaded chunks in `Last`.
+
+SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
+opening a bundled world to copy its committed contents to a writable path.
+
+Run `cargo run --features sqlite --example save_load` and press **S** to
+save the demo chunk or **L** to reload it. Pass a path after `--` to choose
+the database file.
+
+
+### Auto-save
+
+Auto-save starts disabled. Enable it with
+`SqliteWorld::set_auto_save(Some(AutoSave { ... }))`. Set `delay` to the
+quiet period after the latest change and `max_delay` to the maximum time
+from the first change. Both are measured with Bevy's `Time`. Set
+`max_batch_size` to a nonzero number of chunks and actors per scheduled
+transaction. An explicit unload flushes its modified entities together.
+See `examples/save_load.rs` for a configuration.
+
+
+### Pack compatibility and forced loading
+
+The SQLite manifest records the version of each pack used in a save and all
+block and actor IDs declared by that pack. Later saves add entries and keep
+the highest version recorded for each pack. A version 1 file is migrated
+automatically. Its pack versions are unknown until a save supplies them.
+
+The default `PackLoadMode::Safe` requires a compatible registered version
+and every recorded block and actor ID. Compatibility follows the
+[pack dependency rule](assets.md#packs-pack). An open failure reports all
+Safe pack problems together in `WorldFileEvent::Opened`.
+
+Use `SqliteWorld::open_with_options` and `PackLoadOptions` to allow a known
+incompatibility. Use `with_mode("terrain", PackLoadMode::Force)` for a named
+pack, or `with_default_mode(PackLoadMode::Force)` to change the default.
+`with_pack(handle)` lets opening wait for a pack requested under a custom
+filename or asset source. Keep the pack handles alive for the open world.
+
+Force mode logs a warning for an incompatible or missing pack and for each
+missing block or actor ID. As chunks load, missing blocks use the air
+handle passed when opening the world. Loading deletes missing actor rows
+from the file and logs each deletion.

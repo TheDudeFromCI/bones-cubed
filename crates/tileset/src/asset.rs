@@ -10,10 +10,8 @@ use bevy::image::{
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
-use ron::extensions::Extensions;
+use bones_cubed_common::{ContentIdError, ContentKind};
 use serde::{Deserialize, Serialize};
-
-use bones_cubed_common::asset::{ContextRelativePathEtx, RelativePathError};
 
 use crate::filelayout::TilesetFileLayout;
 use crate::material::{DefaultTilesetMaterial, Tileset, TilesetMaterialSettings};
@@ -57,11 +55,7 @@ impl AssetLoader for TilesetLoader {
         let mut bytes = vec![];
         reader.read_to_end(&mut bytes).await?;
 
-        let layout: TilesetFileLayout = ron::Options::default()
-            .with_default_extension(Extensions::UNWRAP_NEWTYPES)
-            .with_default_extension(Extensions::IMPLICIT_SOME)
-            .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES)
-            .from_bytes(&bytes)?;
+        let layout = TilesetFileLayout::parse(&bytes)?;
 
         let material_name = layout.material.unwrap_or("default".to_string());
 
@@ -92,7 +86,7 @@ impl AssetLoader for TilesetLoader {
 
         let mut tiles = Vec::new();
         for tile in layout.tiles {
-            let path = ctx.get_relative_path(&tile.texture)?;
+            let path = tile.texture.resolve(ctx, ContentKind::Texture)?;
             let loaded_tile = ctx
                 .load_builder()
                 .with_settings(image_settings)
@@ -341,7 +335,7 @@ pub enum TilesetLoaderError {
 
     /// Image file not found.
     #[error("Image file not found: {0}")]
-    ImageNotFound(#[from] RelativePathError),
+    ImageNotFound(#[from] ContentIdError),
 
     /// Errors from the Image loader.
     #[error("Image loading error: {0}")]
