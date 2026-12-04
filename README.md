@@ -83,6 +83,8 @@ worlds at runtime, and build worlds in an editor.
 - [ ] A built-in library of premade shapes (slab, stairs, ramp, arch, grass
       and more), so common shapes do not each need a `.bbmodel`. These are
       separate from fixed actors.
+- [ ] Composite block shapes: one block built from several shapes combined in
+      its `.block` file, for example a slab with a post on top.
 - [ ] Culling for non-cube shapes. Custom geometry is never culled, and cube
       faces only occlude fully or not at all, so two slabs side by side would
       still draw their shared faces.
