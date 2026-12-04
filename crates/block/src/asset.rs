@@ -1,5 +1,6 @@
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, LoadDirectError, ReadAssetBytesError};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed_blockbench::BlockbenchError;
 use bones_cubed_common::asset::RelativePathError;
@@ -19,14 +20,19 @@ pub struct Block {
     /// The model for this block type, which determines how it is rendered and
     /// culled.
     model: BlockModel,
+
+    solid: bool,
+    properties: HashMap<Box<str>, Box<str>>,
 }
 
 impl Block {
-    /// Creates a new Block asset with the given name and model.
+    /// Creates a block with model-based solidity and an empty property map.
     pub fn new(name: impl Into<Box<str>>, model: BlockModel) -> Self {
         Self {
             name: name.into(),
+            solid: !model.is_empty(),
             model,
+            properties: HashMap::default(),
         }
     }
 
@@ -38,6 +44,21 @@ impl Block {
     /// Gets the model of this block asset.
     pub fn model(&self) -> &BlockModel {
         &self.model
+    }
+
+    /// Returns whether this block is marked solid.
+    pub fn is_solid(&self) -> bool {
+        self.solid
+    }
+
+    /// Returns the custom string properties of this block asset.
+    pub fn properties(&self) -> &HashMap<Box<str>, Box<str>> {
+        &self.properties
+    }
+
+    /// Returns the value of a custom property, if present.
+    pub fn get_property(&self, key: &str) -> Option<&str> {
+        self.properties.get(key).map(|value| value.as_ref())
     }
 }
 
@@ -73,7 +94,10 @@ impl AssetLoader for BlockAssetLoader {
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());
 
-        Ok(Block::new(layout.name, shape))
+        let mut block = Block::new(layout.name, shape);
+        block.solid = layout.solid.unwrap_or(block.solid);
+        block.properties = layout.properties.into_iter().collect();
+        Ok(block)
     }
 
     fn extensions(&self) -> &[&str] {

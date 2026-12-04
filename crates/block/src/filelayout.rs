@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::Deserialize;
 
 use crate::models::face::TextureRotation;
@@ -10,6 +12,13 @@ pub struct BlockFileLayout {
 
     /// The model of the block.
     pub model: BlockModelLayout,
+
+    /// Overrides the default solidity of the model.
+    pub solid: Option<bool>,
+
+    /// Custom metadata for the block type.
+    #[serde(default)]
+    pub properties: HashMap<Box<str>, Box<str>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
