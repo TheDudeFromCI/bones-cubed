@@ -49,7 +49,7 @@ worlds at runtime, and build worlds in an editor.
 ### Done
 
 - [x] 16³ chunks as ECS components, meshed in parallel, with hidden faces
-      culled inside each chunk.
+      culled within and across chunk borders.
 - [x] Blocks (`.block`), tilesets (`.tiles`) and actors (`.actor`, `.bbmodel`)
       loaded as RON assets. New blocks and actors need no code changes.
 - [x] Pack manifests (`.pack`) that list the blocks, actors, tilesets and other
@@ -74,7 +74,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Worlds of any size**
 
-- [ ] **High:** Cull faces across chunk borders.
 - [ ] **Mid:** Load and unload chunks around a point, with a hook for chunk
       generation.
 - [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
