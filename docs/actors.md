@@ -19,10 +19,15 @@ Actor(
 )
 ```
 
-Set `fixed: true` for actors such as doors that should occupy a block cell
+Set `fixed: true` for actors such as doors that should occupy voxel cells
 when placed through a [pack](assets.md#packs-pack).
 Omitting `fixed` gives the actor dynamic placement. Read this setting with
 `Actor::is_fixed()`.
+
+Use `size: [x, y, z]` to declare the actor's dimensions in world voxels.
+`Actor::size()` returns those dimensions, which default to `[1, 1, 1]`.
+A fixed door with `size: [1, 2, 1]` occupies two cells vertically. Dynamic
+actors expose their size for gameplay systems to use.
 
 ## Spawning
 

@@ -21,6 +21,7 @@ pub struct Actor {
     model: Handle<BlockbenchModel>,
     properties: HashMap<Box<str>, Box<str>>,
     fixed: bool,
+    size: UVec3,
 }
 
 impl Actor {
@@ -29,10 +30,16 @@ impl Actor {
     pub const MODEL_PROPERTY: &'static str = "model";
     pub const DEFAULT_ANIMATION_PROPERTY: &'static str = "default_animation";
     pub const FIXED_PROPERTY: &'static str = "fixed";
+    pub const SIZE_PROPERTY: &'static str = "size";
 
-    /// Whether asset-driven placement anchors this actor to a block cell.
+    /// Whether asset-driven placement anchors this actor to the voxel grid.
     pub fn is_fixed(&self) -> bool {
         self.fixed
+    }
+
+    /// The actor's dimensions in world voxels along X, Y and Z.
+    pub fn size(&self) -> UVec3 {
+        self.size
     }
 
     /// The shared Blockbench model, including its rig and named animations.
@@ -94,6 +101,11 @@ impl AssetLoader for ActorAssetLoader {
         if path.path().extension() != Some("bbmodel".as_ref()) {
             return Err(ActorAssetLoaderError::InvalidModel(layout.model.into()));
         }
+        let size = match layout.size.as_deref() {
+            None => UVec3::ONE,
+            Some(&[x, y, z]) if x > 0 && y > 0 && z > 0 => UVec3::new(x, y, z),
+            Some(_) => return Err(ActorAssetLoaderError::InvalidSize),
+        };
 
         let mut properties: HashMap<_, _> = layout.properties.into_iter().collect();
         for (key, value) in [
@@ -103,6 +115,10 @@ impl AssetLoader for ActorAssetLoader {
             (
                 Actor::FIXED_PROPERTY,
                 layout.fixed.map(|fixed| fixed.to_string().into_boxed_str()),
+            ),
+            (
+                Actor::SIZE_PROPERTY,
+                layout.size.map(|size| format!("{size:?}").into_boxed_str()),
             ),
         ] {
             if properties.contains_key(key) {
@@ -117,6 +133,7 @@ impl AssetLoader for ActorAssetLoader {
             model: ctx.load(path),
             properties,
             fixed: layout.fixed.unwrap_or(false),
+            size,
         })
     }
 
@@ -137,4 +154,6 @@ pub enum ActorAssetLoaderError {
     InvalidModel(String),
     #[error("actor field {0:?} must be set on the actor definition, outside 'properties'")]
     ReservedProperty(&'static str),
+    #[error("actor size must contain three positive voxel dimensions")]
+    InvalidSize,
 }

@@ -4,9 +4,10 @@ use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::culling::Culling;
 
 use crate::chunk::{BChunk, BChunkCulling};
-use crate::fixed_actor::FixedActorTypes;
-use crate::pos::LocalPos;
+use crate::fixed_actor::{FixedActorTypes, Footprint, spawn_fixed_actor};
+use crate::pos::{BlockPos, LocalPos};
 use crate::remesh::RenderedChunk;
+use crate::world::BWorld;
 
 /// System parameter for safely accessing chunks and their related data for
 /// reading.
@@ -117,6 +118,8 @@ pub enum BChunkReaderError {
 #[derive(SystemParam)]
 pub struct BChunkWriter<'w, 's> {
     blocks: Res<'w, Assets<Block>>,
+    fixed_types: Option<Res<'w, FixedActorTypes>>,
+    commands: Commands<'w, 's>,
     chunks: Query<
         'w,
         's,
@@ -129,6 +132,59 @@ pub struct BChunkWriter<'w, 's> {
 }
 
 impl<'w, 's> BChunkWriter<'w, 's> {
+    /// Places a block or a full fixed actor footprint in the given world.
+    /// Returns `false` if a required chunk is missing or a cell is occupied.
+    /// The position is the minimum corner of the footprint along X, Y and Z.
+    pub fn try_place_block(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+    ) -> bool {
+        let Some(anchor_chunk) = world.get_chunk(pos.chunk_pos()) else {
+            return false;
+        };
+        let Some((actor, size)) = self
+            .fixed_types
+            .as_deref()
+            .and_then(|types| types.multi_cell_actor(block))
+        else {
+            return self
+                .chunk_mut(anchor_chunk)
+                .is_ok_and(|mut chunk| chunk.try_place_block(pos.local_pos(), block, air));
+        };
+        if block == air {
+            return false;
+        }
+
+        let Some(footprint) = Footprint::plan(pos.0, size, air, |cell| {
+            let cell = BlockPos::from(cell);
+            let entity = world.get_chunk(cell.chunk_pos())?;
+            let local = cell.local_pos();
+            let (chunk, _, _) = self.chunks.get(entity).ok()?;
+            (chunk.get_block(local) == air).then_some((entity, local))
+        }) else {
+            return false;
+        };
+
+        let cells = footprint.cells.clone();
+        let entity = spawn_fixed_actor(
+            &mut self.commands,
+            anchor_chunk,
+            pos.local_pos(),
+            actor,
+            size,
+            Some(footprint),
+        );
+        for (chunk, local) in cells {
+            self.chunk_mut(chunk)
+                .unwrap()
+                .occupy_fixed_actor(local, entity, block);
+        }
+        true
+    }
+
     /// Gets a writer for the specified chunk entity.
     ///
     /// This will return an error if the chunk entity does not exist in the
@@ -143,6 +199,9 @@ impl<'w, 's> BChunkWriter<'w, 's> {
 
         Ok(BChunkWriterInner {
             blocks: &self.blocks,
+            fixed_types: self.fixed_types.as_deref(),
+            commands: self.commands.reborrow(),
+            chunk_entity,
             chunk,
             culling,
             rendered,
@@ -154,6 +213,9 @@ impl<'w, 's> BChunkWriter<'w, 's> {
 /// mutating a single chunk safely.
 pub struct BChunkWriterInner<'w, 'a> {
     blocks: &'a Res<'w, Assets<Block>>,
+    fixed_types: Option<&'a FixedActorTypes>,
+    commands: Commands<'w, 'a>,
+    chunk_entity: Entity,
     chunk: Mut<'a, BChunk>,
     culling: Option<Mut<'a, BChunkCulling>>,
     rendered: Option<Mut<'a, RenderedChunk>>,
@@ -189,8 +251,9 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.chunk.get_fixed_actor(pos)
     }
 
-    /// Places a regular block or fixed actor marker into a slot occupied by
-    /// the caller's air block. Returns whether the slot changed.
+    /// Places a block or a fixed actor if every required cell in this chunk
+    /// contains the caller's air block. Use [`BChunkWriter::try_place_block`]
+    /// for footprints that can extend across chunk boundaries.
     pub fn try_place_block(
         &mut self,
         pos: LocalPos,
@@ -200,8 +263,47 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         if self.get_block(pos) != air || block == air {
             return false;
         }
+        if let Some((actor, size)) = self
+            .fixed_types
+            .and_then(|types| types.multi_cell_actor(block))
+        {
+            let Some(footprint) = Footprint::plan(IVec3::from(pos), size, air, |cell| {
+                if cell.max_element() >= 16 {
+                    return None;
+                }
+                let cell = LocalPos::from(cell);
+                (self.get_block(cell) == air).then_some((self.chunk_entity, cell))
+            }) else {
+                return false;
+            };
+            let cells = footprint.cells.clone();
+            let entity = spawn_fixed_actor(
+                &mut self.commands,
+                self.chunk_entity,
+                pos,
+                actor,
+                size,
+                Some(footprint),
+            );
+            for (_, cell) in cells {
+                self.occupy_fixed_actor(cell, entity, block);
+            }
+            return true;
+        }
         self.set_block(pos, block);
         true
+    }
+
+    fn occupy_fixed_actor(&mut self, pos: LocalPos, actor: Entity, block: &Handle<Block>) {
+        self.set_block(pos, block);
+        self.chunk.fixed_actors.insert(pos, actor);
+    }
+
+    pub(crate) fn clear_fixed_actor(&mut self, pos: LocalPos, actor: Entity, air: &Handle<Block>) {
+        if self.get_fixed_actor(pos) == Some(actor) {
+            self.chunk.fixed_actors.remove(&pos);
+            self.set_block(pos, air);
+        }
     }
 
     /// Sets the block at the given position in the chunk to the given block

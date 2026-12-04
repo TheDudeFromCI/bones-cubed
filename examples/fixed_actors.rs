@@ -14,7 +14,7 @@ use bones_cubed::world::fixed_actor::FixedActorTypes;
 use bones_cubed::world::pack::{Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::picking::{B3Camera, HoveredFixedActor, PickableChunk, PickableWorld};
-use bones_cubed::world::pos::{ChunkPos, LocalPos};
+use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
 
@@ -114,14 +114,23 @@ fn load_palette(
             chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
         }
     }
+    commands.spawn((
+        ChildOf(world),
+        chunk,
+        PickableChunk,
+        RenderedChunk::default(),
+    ));
     for (x, entry) in [7, 9]
         .into_iter()
         .zip(choices.iter().skip(pack.blocks().len()))
     {
-        let pos = LocalPos::new(x, 1, 7);
+        let pos = BlockPos::new(x, 1, 7);
         match entry {
             PlacementEntry::Block(block) => {
-                chunk.set_block_unchecked(pos, block);
+                commands.run_system_cached_with(
+                    place_initial_block,
+                    (world, pos, block.clone(), air.clone()),
+                );
             }
             PlacementEntry::DynamicActor(actor) => {
                 commands.spawn((
@@ -131,12 +140,6 @@ fn load_palette(
             }
         }
     }
-    commands.spawn((
-        ChildOf(world),
-        chunk,
-        PickableChunk,
-        RenderedChunk::default(),
-    ));
     let palette = Palette {
         air,
         choices,
@@ -192,6 +195,16 @@ fn load_palette(
     ));
 }
 
+fn place_initial_block(
+    In((world, pos, block, air)): In<(Entity, BlockPos, Handle<Block>, Handle<Block>)>,
+    worlds: Query<&BWorld>,
+    mut chunks: BChunkWriter,
+) {
+    if let Ok(world) = worlds.get(world) {
+        chunks.try_place_block(world, pos, &block, &air);
+    }
+}
+
 fn selected_label(palette: &Palette, blocks: &Assets<Block>, actors: &Assets<Actor>) -> String {
     let name = match palette.choices.get(palette.selected) {
         Some(PlacementEntry::Block(block)) => blocks.get(block).map(Block::name),
@@ -234,23 +247,22 @@ fn edit_chunk(
 
     if keys.just_pressed(KeyCode::KeyF) {
         let pos = hit.pos.shift(hit.face);
-        if let Some(entity) = world.get_chunk(pos.chunk_pos())
-            && let Ok(mut chunk) = chunks.chunk_mut(entity)
-        {
-            match palette.choices.get(palette.selected) {
-                Some(PlacementEntry::Block(block)) => {
-                    chunk.try_place_block(pos.local_pos(), block, &palette.air);
-                }
-                Some(PlacementEntry::DynamicActor(actor))
-                    if chunk.get_block(pos.local_pos()) == &palette.air =>
+        match palette.choices.get(palette.selected) {
+            Some(PlacementEntry::Block(block)) => {
+                chunks.try_place_block(world, pos, block, &palette.air);
+            }
+            Some(PlacementEntry::DynamicActor(actor)) => {
+                if let Some(entity) = world.get_chunk(pos.chunk_pos())
+                    && let Ok(chunk) = chunks.chunk_mut(entity)
+                    && chunk.get_block(pos.local_pos()) == &palette.air
                 {
                     commands.spawn((
                         ActorInstance(actor.clone()),
-                        Transform::from_translation(pos.0.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
+                        Transform::from_translation(pos.as_vec3() + Vec3::new(0.5, 0.0, 0.5)),
                     ));
                 }
-                _ => {}
             }
+            None => {}
         }
         return;
     }

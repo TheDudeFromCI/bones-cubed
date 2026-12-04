@@ -2,5 +2,6 @@ Actor(
     name: "Sign",
     model: "sign1.bbmodel",
     fixed: true,
+    size: [1, 1, 1],
     properties: { "interaction": "sign" },
 )

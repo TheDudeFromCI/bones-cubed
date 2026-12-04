@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState, LoadedUntypedAsset};
+use bevy::ecs::system::RunSystemOnce;
 use bevy::image::{CompressedImageFormats, ImageLoader};
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
@@ -24,6 +25,7 @@ use bones_cubed::tileset::material::Tileset;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
 use bones_cubed::world::pack::{Pack, PlacementEntry};
+use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::LocalPos;
 use bones_cubed::world::world::BWorld;
 
@@ -54,17 +56,26 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
                 model: "proto.bbmodel",
                 default_animation: "idle",
                 fixed: true,
+                size: [1, 2, 1],
                 properties: { "interaction": "toggle" },
             )"#,
         ),
         (
             "dynamic.actor",
-            r#"Actor(model: "proto.bbmodel", fixed: false)"#,
+            r#"Actor(model: "proto.bbmodel", fixed: false, size: [2, 1, 3])"#,
         ),
         ("default.actor", r#"Actor(model: "proto.bbmodel")"#),
         (
             "invalid.actor",
             r#"Actor(model: "proto.bbmodel", fixed: "true")"#,
+        ),
+        (
+            "zero-size.actor",
+            r#"Actor(model: "proto.bbmodel", size: [1, 0, 1])"#,
+        ),
+        (
+            "short-size.actor",
+            r#"Actor(model: "proto.bbmodel", size: [1, 2])"#,
         ),
     ] {
         root.insert_asset_text(Path::new(path), definition);
@@ -102,12 +113,16 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let server = app.world().resource::<AssetServer>();
     let pack: Handle<Pack> = server.load("packs/test.pack");
     let invalid: Handle<Actor> = server.load("invalid.actor");
+    let zero_size: Handle<Actor> = server.load("zero-size.actor");
+    let short_size: Handle<Actor> = server.load("short-size.actor");
     let start = Instant::now();
     loop {
         app.update();
         let server = app.world().resource::<AssetServer>();
         if server.is_loaded_with_dependencies(pack.id())
-            && matches!(server.load_state(invalid.id()), LoadState::Failed(_))
+            && [&invalid, &zero_size, &short_size]
+                .into_iter()
+                .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
         {
             break;
         }
@@ -175,18 +190,35 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let actors = world.resource::<Assets<Actor>>();
     let fixed_definition = actors.get(&fixed_actor).unwrap();
     assert!(fixed_definition.is_fixed());
+    assert_eq!(fixed_definition.size(), UVec3::new(1, 2, 1));
+    assert_eq!(types.size(marker), Some(fixed_definition.size()));
     assert_eq!(fixed_definition.model_path(), Some("proto.bbmodel"));
     assert_eq!(fixed_definition.get_default_animation(), Some("idle"));
     assert_eq!(fixed_definition.get_property("interaction"), Some("toggle"));
     assert_eq!(fixed_definition.get_property("fixed"), Some("true"));
-    assert!(!actors.get(dynamic_actor).unwrap().is_fixed());
-    assert!(!actors.get(default_actor).unwrap().is_fixed());
+    let dynamic_definition = actors.get(dynamic_actor).unwrap();
+    assert!(!dynamic_definition.is_fixed());
+    assert_eq!(dynamic_definition.size(), UVec3::new(2, 1, 3));
+    let default_definition = actors.get(default_actor).unwrap();
+    assert!(!default_definition.is_fixed());
+    assert_eq!(default_definition.size(), UVec3::ONE);
 
-    let mut chunk = BChunk::new(default(), block.clone());
+    let chunk = BChunk::new(default(), block.clone());
     let pos = LocalPos::new(7, 1, 7);
-    chunk.set_block_unchecked(pos, marker);
     let world_entity = app.world_mut().spawn(BWorld::default()).id();
     let chunk_entity = app.world_mut().spawn((ChildOf(world_entity), chunk)).id();
+    let air = block.clone();
+    let marker = marker.clone();
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            assert!(
+                chunks
+                    .chunk_mut(chunk_entity)
+                    .unwrap()
+                    .try_place_block(pos, &marker, &air)
+            );
+        })
+        .unwrap();
     let dynamic = app
         .world_mut()
         .spawn(ActorInstance(dynamic_actor.clone()))
@@ -201,6 +233,13 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         .unwrap();
     assert_eq!(world.get::<ActorInstance>(fixed).unwrap().0, fixed_actor);
     assert_eq!(world.get::<FixedActor>(fixed).unwrap().pos(), pos);
+    assert_eq!(
+        world
+            .get::<BChunk>(chunk_entity)
+            .unwrap()
+            .get_fixed_actor(LocalPos::new(7, 2, 7)),
+        Some(fixed)
+    );
     assert!(world.get::<FixedActor>(dynamic).is_none());
 }
 

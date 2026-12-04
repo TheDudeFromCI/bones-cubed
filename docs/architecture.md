@@ -45,7 +45,7 @@ All run in `Update` unless noted otherwise.
 | --- | ----- |
 | `BlockSystemSet::{CheckBlockListLoading, UpdateRenderedBlocks}` | No ordering between them. |
 | `WorldSystemSets::FindDirtyChunks` → `RemeshChunks` → `UpdateHover` | Chained. `RemeshChunks` runs before `TilesetSystemSet::UpdateMaterialReference`. |
-| `WorldSystemSets::SyncFixedActors` | Spawns and despawns fixed actors before `UpdateHover` and `ActorSystemSets::BuildActorModel`. |
+| `WorldSystemSets::SyncFixedActors` | Applies fixed actor removals and spawns one-cell markers before `FindDirtyChunks`, `UpdateHover`, and `ActorSystemSets::BuildActorModel`. |
 | `TilesetSystemSet::UpdateMaterialReference` | Attaches, swaps or removes `MeshMaterial3d<M>` according to `UseTileset`. |
 | `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
 | `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |

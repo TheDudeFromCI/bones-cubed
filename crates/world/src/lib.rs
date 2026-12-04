@@ -42,6 +42,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     WorldSystemSets::SyncFixedActors.before(ActorSystemSets::BuildActorModel),
+                    WorldSystemSets::SyncFixedActors.before(WorldSystemSets::FindDirtyChunks),
                     WorldSystemSets::SyncFixedActors.before(WorldSystemSets::UpdateHover),
                     WorldSystemSets::FindDirtyChunks.before(WorldSystemSets::RemeshChunks),
                     WorldSystemSets::RemeshChunks.before(TilesetSystemSet::UpdateMaterialReference),
@@ -49,6 +50,7 @@ impl Plugin for WorldPlugin {
                 ),
             )
             .add_observer(fixed_actor::discard_fixed_actors)
+            .add_observer(fixed_actor::clear_fixed_actor_footprint)
             .add_observer(world::chunk_spawned)
             .add_observer(world::chunk_despawned)
             .add_observer(chunk::update_chunk_transform);

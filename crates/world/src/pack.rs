@@ -75,7 +75,12 @@ impl Pack {
         let block_entries = self.blocks.iter().cloned().map(PlacementEntry::Block);
         let actor_entries = definitions.into_iter().map(|(handle, actor)| {
             if actor.is_fixed() {
-                PlacementEntry::Block(fixed_types.register(blocks, handle.clone(), actor.name()))
+                PlacementEntry::Block(fixed_types.register_sized(
+                    blocks,
+                    handle.clone(),
+                    actor.name(),
+                    actor.size(),
+                ))
             } else {
                 PlacementEntry::DynamicActor(handle.clone())
             }
