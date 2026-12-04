@@ -1,5 +1,6 @@
 Pack(
     name: "rainbow",
+    version: "1.0.0",
     tilesets: ["<tileset:rainbow:rainbow/rainbow>"],
     assets: ["<texture:rainbow:rainbow/white>", "<shader:rainbow:rainbow>"],
 )

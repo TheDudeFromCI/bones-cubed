@@ -194,7 +194,8 @@ The name is required and must match the pack folder name. It cannot contain
 | Field | Description |
 | ----- | ----------- |
 | `name` | Pack name used in content IDs. |
-| `version` | Optional version string supplied by the author. |
+| `version` | Required SemVer string, for example `"1.0.0"`. `Pack::version()` returns the parsed version. |
+| `dependencies` | Optional map from pack names to required SemVer versions, for example `{ "terrain": "1.2.0" }`. |
 | `description` | Optional summary of the pack's contents. |
 | `blocks` | Block content IDs. |
 | `actors` | Actor content IDs. |
@@ -203,13 +204,19 @@ The name is required and must match the pack folder name. It cannot contain
 
 Read `bones_cubed::world::pack::ContentRegistry` to look up handles by
 content ID or IDs by Bevy asset ID. Only assets listed by a loaded manifest
-appear in the registry.
+appear in the registry. Load each dependency manifest through `AssetServer`.
+A dependency is compatible when the available major matches and the available
+minor is at least the required minor. For major version zero, the minors must
+match. The patch has no effect on compatibility. A missing or incompatible
+dependency, or a dependency cycle, keeps the affected packs out of the
+registry and logs an error.
 
 The `fixed_actors` example loads `assets/placement/placement.pack` at startup. Its
 palette lists blocks first, then actors, following the order in each list.
 Set `fixed` in an actor's definition to choose how the example places it.
 To migrate an old `.blocklist`, change its extension to `.pack` and write
 its `blocks` and `actors` fields as lists of content IDs inside `Pack(...)`.
+Add the pack name and a SemVer version.
 
 ---
 

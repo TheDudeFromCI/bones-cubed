@@ -43,6 +43,71 @@ use bones_cubed::world::pos::LocalPos;
 use bones_cubed::world::world::BWorld;
 
 #[test]
+fn registry_requires_compatible_acyclic_pack_dependencies() {
+    let root = Dir::default();
+    let fixtures = [
+        ("base", "1.2.3", r#"{}"#, true),
+        ("compatible", "1.0.0", r#"{"base": "1.1.99"}"#, true),
+        ("patch", "1.0.0", r#"{"base": "1.2.0"}"#, true),
+        ("missing", "1.0.0", r#"{"absent": "1.0.0"}"#, false),
+        ("transitive", "1.0.0", r#"{"missing": "1.0.0"}"#, false),
+        ("major", "1.0.0", r#"{"base": "2.0.0"}"#, false),
+        ("minor", "1.0.0", r#"{"base": "1.3.0"}"#, false),
+        ("unstable", "0.2.3", r#"{}"#, true),
+        ("unstable-compatible", "1.0.0", r#"{"unstable": "0.2.4"}"#, true),
+        ("unstable-minor", "1.0.0", r#"{"unstable": "0.1.0"}"#, false),
+        ("cycle-a", "1.0.0", r#"{"cycle-b": "1.0.0"}"#, false),
+        ("cycle-b", "1.0.0", r#"{"cycle-a": "1.0.0"}"#, false),
+    ];
+    for (name, version, dependencies, _) in fixtures {
+        root.insert_asset_text(
+            Path::new(&format!("{name}/{name}.pack")),
+            &format!(r#"Pack(name: "{name}", version: "{version}", dependencies: {dependencies})"#),
+        );
+    }
+
+    let mut app = App::new();
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+    )
+    .add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        #[cfg(feature = "render")]
+        ImagePlugin::default(),
+        #[cfg(feature = "render")]
+        MeshPlugin,
+        BonesCubedPlugin,
+    ));
+    #[cfg(feature = "render")]
+    app.init_asset::<StandardMaterial>()
+        .init_resource::<RayMap>()
+        .add_message::<PointerHits>();
+    let server = app.world().resource::<AssetServer>();
+    let handles: Vec<Handle<Pack>> = fixtures
+        .iter()
+        .map(|(name, _, _, _)| server.load(format!("{name}/{name}.pack")))
+        .collect();
+    let start = Instant::now();
+    loop {
+        app.update();
+        let server = app.world().resource::<AssetServer>();
+        if handles.iter().all(|handle| server.is_loaded_with_dependencies(handle.id())) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let registry = app.world().resource::<ContentRegistry>();
+    for (name, _, _, registered) in fixtures {
+        assert_eq!(registry.contains_pack(name), registered, "{name}");
+    }
+    assert_eq!(registry.pack_version("base").unwrap().to_string(), "1.2.3");
+}
+
+#[test]
 fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let root = Dir::default();
     root.insert_asset_text(
@@ -58,45 +123,59 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         )"#,
     );
     let invalid_manifests = [
-        ("missing/missing.pack", r#"Pack()"#, "invalid pack"),
+        (
+            "missing/missing.pack",
+            r#"Pack(name: "missing")"#,
+            "version",
+        ),
+        (
+            "invalid/invalid.pack",
+            r#"Pack(name: "invalid", version: "1.2")"#,
+            "invalid version",
+        ),
+        (
+            "bad-dependency/bad-dependency.pack",
+            r#"Pack(name: "bad-dependency", version: "1.0.0", dependencies: {"test": "1"})"#,
+            "invalid version",
+        ),
         (
             "wrong/wrong.pack",
-            r#"Pack(name: "other")"#,
+            r#"Pack(name: "other", version: "1.0.0")"#,
             "must be valid and match its folder",
         ),
         (
             "nested/pack1/pack1.pack",
-            r#"Pack(name: "pack1")"#,
+            r#"Pack(name: "pack1", version: "1.0.0")"#,
             "must be valid and match its folder",
         ),
         (
             "bad:name/bad.pack",
-            r#"Pack(name: "bad:name")"#,
+            r#"Pack(name: "bad:name", version: "1.0.0")"#,
             "must be valid and match its folder",
         ),
         (
             "bad<name/bad.pack",
-            r#"Pack(name: "bad<name")"#,
+            r#"Pack(name: "bad<name", version: "1.0.0")"#,
             "must be valid and match its folder",
         ),
         (
             "bad>name/bad.pack",
-            r#"Pack(name: "bad>name")"#,
+            r#"Pack(name: "bad>name", version: "1.0.0")"#,
             "must be valid and match its folder",
         ),
         (
             "foreign/foreign.pack",
-            r#"Pack(name: "foreign", blocks: ["<block:test:air>"])"#,
+            r#"Pack(name: "foreign", version: "1.0.0", blocks: ["<block:test:air>"])"#,
             "pack lists an asset outside its own folder: <block:test:air>",
         ),
         (
             "legacy/legacy.pack",
-            r#"Pack(name: "legacy", assets: ["textures/extra.jpg"])"#,
+            r#"Pack(name: "legacy", version: "1.0.0", assets: ["textures/extra.jpg"])"#,
             "malformed content ID",
         ),
         (
             "kind/kind.pack",
-            r#"Pack(name: "kind", blocks: ["<tileset:kind:extra>"])"#,
+            r#"Pack(name: "kind", version: "1.0.0", blocks: ["<tileset:kind:extra>"])"#,
             "expected a block content ID, got <tileset:kind:extra>",
         ),
     ];
@@ -254,7 +333,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let world = app.world();
     let pack = world.resource::<Assets<Pack>>().get(&pack).unwrap();
     assert_eq!(pack.name(), "test");
-    assert_eq!(pack.version(), Some("1.2.3"));
+    assert_eq!(pack.version().to_string(), "1.2.3");
     assert_eq!(pack.description(), Some("Pack loading fixture"));
     let [tileset] = pack.tilesets() else {
         panic!("expected one tileset");

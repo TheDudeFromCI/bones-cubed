@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, LoadedUntypedAsset, UntypedAssetId, UntypedHandle};
 use bevy::platform::collections::{HashMap, HashSet};
@@ -7,6 +9,7 @@ use bones_cubed_block::asset::Block;
 use bones_cubed_common::{ContentId, ContentIdError, ContentKind};
 use bones_cubed_tileset::Tileset;
 use ron::extensions::Extensions;
+use semver::Version;
 use serde::Deserialize;
 
 use crate::fixed_actor::FixedActorTypes;
@@ -16,7 +19,8 @@ use crate::fixed_actor::FixedActorTypes;
 #[type_path = "bones_cubed::world::pack"]
 pub struct Pack {
     name: Box<str>,
-    version: Option<Box<str>>,
+    version: Version,
+    dependencies: BTreeMap<Box<str>, Version>,
     description: Option<Box<str>>,
     #[dependency]
     blocks: Vec<Handle<Block>>,
@@ -34,8 +38,8 @@ impl Pack {
         &self.name
     }
 
-    pub fn version(&self) -> Option<&str> {
-        self.version.as_deref()
+    pub fn version(&self) -> &Version {
+        &self.version
     }
 
     pub fn description(&self) -> Option<&str> {
@@ -104,7 +108,9 @@ pub enum PlacementEntry {
 #[serde(rename = "Pack", deny_unknown_fields)]
 struct PackFileLayout {
     name: Box<str>,
-    version: Option<Box<str>>,
+    version: Box<str>,
+    #[serde(default)]
+    dependencies: BTreeMap<Box<str>, Box<str>>,
     description: Option<Box<str>>,
     #[serde(default)]
     blocks: Vec<ContentId>,
@@ -149,6 +155,13 @@ impl AssetLoader for PackAssetLoader {
             return Err(PackLoadError::InvalidName(layout.name));
         }
 
+        let version = parse_version(&layout.name, &layout.version)?;
+        let dependencies = layout
+            .dependencies
+            .into_iter()
+            .map(|(name, value)| parse_version(&name, &value).map(|version| (name, version)))
+            .collect::<Result<_, _>>()?;
+
         let ids: Vec<_> = [
             &layout.blocks,
             &layout.actors,
@@ -174,7 +187,8 @@ impl AssetLoader for PackAssetLoader {
             .collect::<Result<_, _>>()?;
         Ok(Pack {
             name: layout.name,
-            version: layout.version,
+            version,
+            dependencies,
             description: layout.description,
             blocks: load_assets(ctx, &layout.blocks, ContentKind::Block)?,
             actors: load_assets(ctx, &layout.actors, ContentKind::Actor)?,
@@ -187,6 +201,21 @@ impl AssetLoader for PackAssetLoader {
     fn extensions(&self) -> &[&str] {
         &["pack"]
     }
+}
+
+fn parse_version(name: &str, value: &str) -> Result<Version, PackLoadError> {
+    Version::parse(value).map_err(|source| PackLoadError::InvalidVersion {
+        name: name.into(),
+        value: value.into(),
+        source,
+    })
+}
+
+/// Tests pack compatibility using the major and minor versions.
+pub fn version_is_compatible(available: &Version, required: &Version) -> bool {
+    available.major == required.major
+        && available.minor >= required.minor
+        && (available.major != 0 || available.minor == required.minor)
 }
 
 fn load_assets<A: Asset>(
@@ -211,6 +240,12 @@ pub(super) enum PackLoadError {
     InvalidName(Box<str>),
     #[error("pack lists an asset outside its own folder: {0}")]
     ForeignAsset(ContentId),
+    #[error("invalid version {value:?} for pack {name:?}: {source}")]
+    InvalidVersion {
+        name: Box<str>,
+        value: Box<str>,
+        source: semver::Error,
+    },
 }
 
 /// Maps content IDs declared by loaded packs to Bevy handles and back.
@@ -218,7 +253,7 @@ pub(super) enum PackLoadError {
 pub struct ContentRegistry {
     by_id: HashMap<ContentId, UntypedHandle>,
     by_handle: HashMap<UntypedAssetId, ContentId>,
-    packs: HashSet<Box<str>>,
+    packs: HashMap<Box<str>, Version>,
 }
 
 impl ContentRegistry {
@@ -231,21 +266,43 @@ impl ContentRegistry {
     }
 
     pub fn contains_pack(&self, name: &str) -> bool {
-        self.packs.contains(name)
+        self.packs.contains_key(name)
+    }
+
+    /// Returns the version of a registered pack.
+    pub fn pack_version(&self, name: &str) -> Option<&Version> {
+        self.packs.get(name)
     }
 }
 
 pub(super) fn update_content_registry(
     packs: Res<Assets<Pack>>,
     wrappers: Res<Assets<LoadedUntypedAsset>>,
+    server: Res<AssetServer>,
     mut registry: ResMut<ContentRegistry>,
+    mut ready_ids: Local<HashSet<AssetId<Pack>>>,
 ) {
-    if !packs.is_changed() && !wrappers.is_changed() {
+    let current_ids: HashSet<_> = packs
+        .ids()
+        .filter(|id| server.is_loaded_with_dependencies(*id))
+        .collect();
+    if !packs.is_changed() && !wrappers.is_changed() && *ready_ids == current_ids {
         return;
     }
+    *ready_ids = current_ids;
+    let available: BTreeMap<_, _> = ready_ids
+        .iter()
+        .filter_map(|id| packs.get(*id))
+        .map(|pack| (pack.name(), pack))
+        .collect();
+    let mut valid = HashMap::new();
+    let mut visiting = Vec::new();
     let mut updated = ContentRegistry::default();
-    for (_, pack) in packs.iter() {
-        updated.packs.insert(pack.name.clone());
+    for pack in available.values() {
+        if !validate_dependencies(pack, &available, &mut visiting, &mut valid) {
+            continue;
+        }
+        updated.packs.insert(pack.name.clone(), pack.version.clone());
         let handles = pack
             .blocks
             .iter()
@@ -267,6 +324,50 @@ pub(super) fn update_content_registry(
         }
     }
     *registry = updated;
+}
+
+fn validate_dependencies<'a>(
+    pack: &'a Pack,
+    available: &BTreeMap<&str, &'a Pack>,
+    visiting: &mut Vec<&'a str>,
+    valid: &mut HashMap<&'a str, bool>,
+) -> bool {
+    if let Some(&result) = valid.get(pack.name()) {
+        return result;
+    }
+    if let Some(start) = visiting.iter().position(|name| *name == pack.name()) {
+        let mut cycle = visiting[start ..].to_vec();
+        cycle.push(pack.name());
+        error!("Pack dependency cycle: {}", cycle.join(" -> "));
+        return false;
+    }
+
+    visiting.push(pack.name());
+    let mut result = true;
+    for (dependency, required) in &pack.dependencies {
+        let name = pack.name();
+        match available.get(dependency.as_ref()) {
+            Some(other) if version_is_compatible(other.version(), required) => {
+                if !validate_dependencies(other, available, visiting, valid) {
+                    let found = other.version();
+                    error!("Pack {name} requires {dependency} {required}, but available version {found} has invalid dependencies");
+                    result = false;
+                }
+            }
+            Some(other) => {
+                let found = other.version();
+                error!("Pack {name} requires {dependency} {required}, but available version {found} is incompatible");
+                result = false;
+            }
+            None => {
+                error!("Pack {name} requires {dependency} {required}, but no version is available");
+                result = false;
+            }
+        }
+    }
+    visiting.pop();
+    valid.insert(pack.name(), result);
+    result
 }
 
 #[cfg(not(feature = "render"))]

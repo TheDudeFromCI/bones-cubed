@@ -2194,6 +2194,7 @@ dependencies = [
  "bones-cubed-common",
  "bones-cubed-tileset",
  "ron",
+ "semver",
  "serde",
  "thiserror 2.0.18",
 ]

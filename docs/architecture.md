@@ -52,7 +52,8 @@ the registry, block and actor data, and world core APIs.
 All run in `Update` unless noted otherwise. `CheckBlockListLoading` and
 `SyncFixedActors` also run in headless builds. The other sets below require
 `render`. The content registry refreshes in `PreUpdate` after Bevy's
-`AssetTrackingSystems`.
+`AssetTrackingSystems`. Registration waits for Bevy asset dependencies and
+validates version requirements across the loaded packs.
 
 | Set | Order |
 | --- | ----- |

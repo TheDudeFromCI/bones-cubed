@@ -1,5 +1,6 @@
 Pack(
     name: "terrain",
+    version: "1.0.0",
     blocks: [
         "<block:terrain:air>",
         "<block:terrain:dirt>",

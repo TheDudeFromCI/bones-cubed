@@ -205,7 +205,8 @@ The `gizmos-all` feature turns all of them on by default.
 ## System sets
 
 The content registry refreshes in `PreUpdate` after Bevy's
-`AssetTrackingSystems`.
+`AssetTrackingSystems`. It registers packs whose assets have loaded and whose
+[pack dependencies](assets.md#packs-pack) are valid.
 
 `SyncFixedActors` also runs in headless worlds. The remeshing and hover
 sets require `render`.

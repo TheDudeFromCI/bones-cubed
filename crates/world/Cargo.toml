@@ -11,6 +11,7 @@ bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-tileset.workspace = true
 ron.workspace = true
+semver = "1"
 serde.workspace = true
 thiserror.workspace = true
 
