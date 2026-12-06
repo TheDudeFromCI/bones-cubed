@@ -41,6 +41,18 @@ A chunk does not need a world. A chunk without a parent `BWorld` keeps whatever
 `Transform` you give it, as in the `chunk` and `chunk_updates` examples.
 Picking and world-level lookups need a world.
 
+### Several worlds
+
+An app can have any number of `BWorld` entities, for example a large ground
+world and an airship that flies over it. Each world has its own chunk map,
+so the same chunk and block positions can exist in every world. Block reads
+and edits, culling and fixed actor footprints stay within one world. Give a
+world a `Transform` to place it: rotations and offsets that are not whole
+blocks are fine. Its chunks, actors and fixed actors follow it, and their
+own transforms stay relative to it. Despawning one world leaves the others
+alone. Each world can have its own SQLite file open at the same time (see
+below). `tests/multi_world.rs` covers these cases.
+
 ## Chunks
 
 `BChunk::new(pos, fill)` creates a chunk filled with one block handle. The
@@ -224,8 +236,22 @@ same frame as an edit, run your edit system before `FindDirtyChunks`.
 Enable the `sqlite` feature and add
 `bones_cubed::sqlite::SqliteWorldPlugin` after `BonesCubedPlugin`. Spawn a
 `BWorld` and keep strong handles to its packs. Once the packs have loaded,
-open the file with `SqliteWorld::open(path, world_entity)` and insert the
-returned resource. One-cell markers placed directly into chunk data are
+open the file with `SqliteWorld::open(path)` and insert the returned
+component on the `BWorld` entity:
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::sqlite::SqliteWorld;
+
+fn open(mut commands: Commands, world: Entity) {
+    let file = SqliteWorld::open("world.sqlite").expect("start SQLite worker");
+    commands.entity(world).insert(file);
+}
+```
+
+Each world entity can have its own `SqliteWorld`, so several files can be
+open at once. Removing the component or despawning its world stops its
+worker threads after the writes already sent. One-cell markers placed directly into chunk data are
 saved as the built-in `<block:bones3:air>` (see
 [Built-in pack](assets.md#built-in-pack)). Use
 `PackLoadOptions::with_air(handle)` with `SqliteWorld::open_with_options` to
@@ -303,7 +329,7 @@ request and any save, load or deletion in flight. With auto-save enabled it
 then saves every unsaved chunk and actor; without it, it discards them with a
 warning. It despawns the world's chunks and actors, which unloads them, and
 stops the worker threads. `WorldFileEvent::Closed` reports when the file is
-no longer open. Remove the resource after that event. Requests made after
+no longer open. Remove the component after that event. Requests made after
 `close()` fail with `WorldFileError::NotOpen`. The `BWorld` entity is not
 despawned. `is_open()` is `true` only between a successful open and
 `close()`.

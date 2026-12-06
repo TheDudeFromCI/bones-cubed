@@ -132,7 +132,10 @@ pub(crate) fn update_document(world: &mut World) {
 
 /// Closes the open world, if any, before opening the selected one.
 fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
-    match world.get_resource_mut::<SqliteWorld>() {
+    let file = editor
+        .active_world
+        .and_then(|root| world.get_mut::<SqliteWorld>(root));
+    match file {
         Some(mut file) => {
             editor.status = "Closing world...".into();
             editor.closing = Some(ClosingWorld {
@@ -150,7 +153,8 @@ fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
 
 fn poll_close(world: &mut World, editor: &mut Editor) {
     let request = editor.closing.as_ref().unwrap().request;
-    let mut file = world.resource_mut::<SqliteWorld>();
+    let root = editor.active_world.unwrap();
+    let mut file = world.get_mut::<SqliteWorld>(root).unwrap();
     let mut result = None;
     while let Some(event) = file.poll() {
         if let WorldFileEvent::Closed(id, closed) = event
@@ -168,7 +172,6 @@ fn poll_close(world: &mut World, editor: &mut Editor) {
         report_error(editor, format!("Could not close the open world: {error}"));
         return;
     }
-    world.remove_resource::<SqliteWorld>();
     if let Some(old) = editor.active_world.take() {
         despawn_world(world, old);
     }
@@ -196,9 +199,9 @@ fn open_selection(
     let root = world.spawn((BWorld::default(), Visibility::Hidden)).id();
     let assets = world.resource::<EditorAssets>();
     let file = if create {
-        SqliteWorld::open(&path, root)
+        SqliteWorld::open(&path)
     } else {
-        SqliteWorld::open_existing(&path, root, assets.pack_options())
+        SqliteWorld::open_existing(&path, assets.pack_options())
     };
     let file = match file {
         Ok(file) => file,
@@ -208,7 +211,7 @@ fn open_selection(
         }
     };
 
-    world.insert_resource(file);
+    world.entity_mut(root).insert(file);
     editor.status = if create {
         "Creating world..."
     } else {
@@ -227,8 +230,8 @@ fn open_selection(
 }
 
 fn poll_world(world: &mut World, editor: &mut Editor) {
-    let mut file = world.resource_mut::<SqliteWorld>();
     let pending = editor.pending.as_mut().unwrap();
+    let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
     let mut ready = false;
     let mut failure = None;
     while let Some(event) = file.poll() {
@@ -256,7 +259,6 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
 
     if let Some(error) = failure {
         let pending = editor.pending.take().unwrap();
-        world.remove_resource::<SqliteWorld>();
         despawn_world(world, pending.root);
         report_error(
             editor,

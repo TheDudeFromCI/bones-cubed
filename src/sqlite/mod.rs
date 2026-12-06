@@ -92,7 +92,7 @@ impl Plugin for SqliteWorldPlugin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(u64);
 
-/// Result of an operation requested through the world file resource.
+/// Result of an operation requested through a [`SqliteWorld`].
 #[derive(Debug)]
 pub enum WorldFileEvent {
     Opened(Result<()>),
@@ -163,10 +163,14 @@ enum OpenState {
     Closed,
 }
 
-/// Connects one world entity to a SQLite file. Keep required pack handles alive
-/// and poll results from this resource.
-#[derive(Resource)]
+/// Connects a world to a SQLite file. Insert it on the [`BWorld`] entity it
+/// saves and loads, keep required pack handles alive, and poll results from
+/// it. Each world can have its own file open at the same time.
+///
+/// [`BWorld`]: crate::world::world::BWorld
+#[derive(Component)]
 pub struct SqliteWorld {
+    /// The entity this file is inserted on, set before each update.
     world: Entity,
     /// Set from the pack options, or from the built-in air on the first update.
     air: Option<Handle<Block>>,
@@ -229,35 +233,25 @@ enum Reply {
 impl SqliteWorld {
     /// Opens or creates a world on a worker thread. One-cell markers placed
     /// directly into a chunk are saved as the built-in `<block:bones3:air>`.
-    pub fn open(path: impl Into<PathBuf>, world: Entity) -> Result<Self> {
-        Self::open_with_options(path, world, PackLoadOptions::default())
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_with_options(path, PackLoadOptions::default())
     }
 
     /// Opens a world with explicit pack load options.
     pub fn open_with_options(
         path: impl Into<PathBuf>,
-        world: Entity,
         pack_options: PackLoadOptions,
     ) -> Result<Self> {
-        Self::start(path.into(), world, pack_options, true)
+        Self::start(path.into(), pack_options, true)
     }
 
     /// Opens an existing world without creating or initializing a file.
     /// Supported older world versions are still migrated on open.
-    pub fn open_existing(
-        path: impl Into<PathBuf>,
-        world: Entity,
-        pack_options: PackLoadOptions,
-    ) -> Result<Self> {
-        Self::start(path.into(), world, pack_options, false)
+    pub fn open_existing(path: impl Into<PathBuf>, pack_options: PackLoadOptions) -> Result<Self> {
+        Self::start(path.into(), pack_options, false)
     }
 
-    fn start(
-        path: PathBuf,
-        world: Entity,
-        mut pack_options: PackLoadOptions,
-        create: bool,
-    ) -> Result<Self> {
+    fn start(path: PathBuf, mut pack_options: PackLoadOptions, create: bool) -> Result<Self> {
         let (jobs, input) = unbounded();
         let (output, replies) = unbounded();
         let (reads, read_input) = unbounded::<ReadJob>();
@@ -335,9 +329,9 @@ impl SqliteWorld {
                                 Reply::Loaded(id, storage.load(pos, &force_missing, true))
                             }
                         };
-                        if output.send(reply).is_err() {
-                            break;
-                        }
+                        // Keep writing after the file is dropped, so every
+                        // write already sent still commits.
+                        let _ = output.send(reply);
                     }
                     // Both job senders are gone once the reader stops, so the
                     // reader has already finished or is about to.
@@ -348,7 +342,7 @@ impl SqliteWorld {
                 let _ = stopped.send(Reply::Closed);
             })?;
         Ok(Self {
-            world,
+            world: Entity::PLACEHOLDER,
             air: pack_options.air.take(),
             open_state: OpenState::Opening,
             pack_options,
@@ -418,7 +412,7 @@ impl SqliteWorld {
     /// [`WorldFileError::NotOpen`]. The world entity itself is not despawned.
     ///
     /// When auto-save is disabled, unsaved changes are discarded with a
-    /// warning. Remove the resource after [`WorldFileEvent::Closed`].
+    /// warning. Remove the component after [`WorldFileEvent::Closed`].
     pub fn close(&mut self) -> RequestId {
         self.request(Request::Close)
     }

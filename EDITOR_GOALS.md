@@ -139,6 +139,10 @@ if new information changes it.
 - [x] `SqliteWorld::close()`: wait for in-flight saves, unload every chunk,
       then report a `WorldFileEvent::Closed`. Closing should not depend on
       dropping the resource at the right moment.
+- [x] Several worlds open at once. `SqliteWorld` is a component on its
+      `BWorld` entity instead of a resource, so each world has its own file
+      and worker threads. Dropping it (removal or despawn) still commits
+      every write already sent to the worker.
 - [ ] Public chunk creation: `SqliteWorld::request_chunk(pos)` loads the
       chunk if the index has it, otherwise creates it through the world's
       generator and marks it `Unsaved`. Both report the same event.
@@ -263,6 +267,14 @@ No input handling and no tools in this crate.
 - [x] Despawning a chunk with `MarkedForDeletion` removes the chunk row and
       its actors' rows, and updates the chunk index.
 - [x] Chunk index is correct after open, save, deletion and on an empty world.
+- [x] Writes already sent commit after the file is dropped.
+- [x] Multi-world (`tests/multi_world.rs`): a ground world and an airship
+      world rotated 45° with a sub-block offset. Chunks, blocks and fixed
+      actors at the same positions stay separate. Free actors follow their
+      own world's pose. Each world saves to its own file in its own local
+      coordinates. Airship actors unload and reload on their own. Closing or
+      despawning the ground leaves the airship open. Deleting on the airship
+      leaves the ground's rows alone.
 - [ ] Chunk index is correct after chunk creation (with `request_chunk`).
 - [x] `close()` with a pending save waits for it and loses nothing.
 - [x] `<block:bones3:air>` round-trips through save and load.

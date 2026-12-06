@@ -95,8 +95,11 @@ With `render` enabled, a block edit follows this path.
 ## SQLite world files
 
 The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
-The ECS side tracks chunk and actor changes, takes save snapshots, and applies
-worker results in `Last`. Despawning never deletes rows by itself. An
+`SqliteWorld` is a component on the `BWorld` entity it serves, with its own
+worker threads, so each world can have a file open. The ECS side tracks chunk
+and actor changes, takes save snapshots, and applies worker results in
+`Last`, taking each world's file out of its entity while it runs. The writer
+finishes every write it was sent, even after the file is dropped. Despawning never deletes rows by itself. An
 observer on `Despawn<MarkedForDeletion>` records marked actors by UUID and
 marked chunks by position, with the actors despawned with them. The next
 update sends the deletions in their own transaction. A chunk deletion removes
