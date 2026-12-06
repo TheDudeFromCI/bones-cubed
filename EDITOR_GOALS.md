@@ -68,8 +68,16 @@ if new information changes it.
 - Library setting keys use the `bones3.` prefix. Other keys belong to apps.
 - `bones3.lock-chunks` (default `false`): when `true`, no new chunks can be
   created, so the world cannot expand. Existing chunks still load and edit.
-- `bones3.max-world-size` (default `null`): a radius around the origin.
-  Chunks cannot be created outside it. `null` disables the limit.
+- `bones3.max-world-size` (default `null`): a cuboid. Chunks cannot be
+  created outside it. `null` disables the limit. Values:
+  - `3`: a radius, the same half-extent on every axis (7×7×7).
+  - `(1,2,1)`: half-extents not counting the origin, centered on the origin
+    (3×5×3).
+  - `(1,2,3,4,5,6)`: two corners, A `(1,2,3)` to B `(4,5,6)`.
+- Chunks already in the file outside `bones3.max-world-size` still load. The
+  limit only stops new chunks being created.
+- Edits are clipped to the chunks that exist or can be created. Cells in
+  locked or out-of-bounds chunks are skipped, not an error.
 - Asset packs move to their own generic library, which Bones³ depends on.
   It owns `.pack` files, versions, dependencies, content IDs and the content
   registry, with content kinds registered by each app. Bones³ registers its
@@ -137,9 +145,11 @@ if new information changes it.
 - [ ] `bones3.lock-chunks`: chunk creation (`request_chunk` and generators)
       fails with a clear error when `true`. Loading existing chunks still
       works.
-- [ ] `bones3.max-world-size`: chunk creation fails outside the radius.
-      `null` disables the limit. Chunks already in the file outside the
-      radius still load (to confirm, see *Needs discussion*).
+- [ ] `bones3.max-world-size`: parse the radius, half-extent and two-corner
+      forms and `null` into one bounds type. Chunk creation fails outside
+      it. Chunks already in the file outside it still load.
+- [ ] `EditQueue` clips edits to chunks that exist or can be created, and
+      the history records only the cells that changed.
 - [ ] Invalid setting values (not a boolean, not a number or `null`) are an
       error when the world opens, not a silent default.
 - [ ] Embedded `bones3` pack (Bevy embedded assets) defining
@@ -234,10 +244,14 @@ No input handling and no tools in this crate.
 - [ ] `request_chunk` generates a missing chunk with the world's generator.
 - [ ] Settings round-trip, and version 2 worlds migrate.
 - [ ] `bones3.lock-chunks` blocks creation but not loading.
-- [ ] `bones3.max-world-size` blocks creation outside the radius, allows it
-      inside, and `null` removes the limit. Test the boundary chunks.
-- [ ] An edit that needs a chunk that cannot be created behaves as decided
-      (see *Needs discussion*).
+- [ ] `bones3.max-world-size` parses all three forms and `null`, and rejects
+      other values. `3` gives 7×7×7, `(1,2,1)` gives 3×5×3.
+- [ ] Creation is allowed on the boundary chunks and refused one chunk past
+      them, for each form. `null` removes the limit.
+- [ ] Chunks in the file outside the bounds still load.
+- [ ] An edit crossing a locked or out-of-bounds chunk is clipped: cells
+      inside change, cells outside are untouched, and undo restores only the
+      changed cells.
 - [ ] Edits wait for their chunks, then apply in queue order.
 - [ ] Undo and redo restore exact blocks for single, cuboid and
       multi-chunk edits, including across an unload and reload.
@@ -245,13 +259,10 @@ No input handling and no tools in this crate.
 
 ## Needs discussion
 
-- [ ] **`bones3.max-world-size` details.** Is the radius in chunks or
-      blocks? Measured as a sphere (Euclidean), a cube (largest axis) or a
-      cylinder (X and Z only, unlimited height)? Do chunks already in the
-      file outside the radius still load?
-- [ ] **Edits that reach chunks that cannot be created** (locked, or outside
-      the radius). Reject the whole edit, or clip it to the chunks that
-      exist?
+- [ ] **`bones3.max-world-size` details to confirm.** Assumed so far:
+      values are in chunk coordinates (not blocks); both corners in the
+      two-corner form are inclusive; corners may be given in any order and
+      are sorted; negative half-extents are invalid.
 - [ ] **Auto-save and preferences.** With the editor kept small: a
       preferences file (OS config folder or `./editor.ron`), or command line
       flags only?
