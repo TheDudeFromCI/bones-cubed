@@ -7,7 +7,6 @@ use bevy::asset::{AssetApp, AssetPlugin};
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
-use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
 use document::{Editor, choose_world, update_document};
 use neko_maid::prelude::*;
@@ -19,7 +18,6 @@ struct ContentRoot(PathBuf);
 
 #[derive(Resource)]
 struct EditorAssets {
-    air: Handle<Block>,
     packs: Vec<Handle<bones_cubed::world::pack::Pack>>,
 }
 
@@ -115,10 +113,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, content_root: Res<Con
             Vec::new()
         }
     };
-    commands.insert_resource(EditorAssets {
-        air: assets.load("editor://air.block"),
-        packs,
-    });
+    commands.insert_resource(EditorAssets { packs });
     commands.insert_resource(Editor::new(camera));
 }
 

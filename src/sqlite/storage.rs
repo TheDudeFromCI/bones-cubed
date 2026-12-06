@@ -89,6 +89,11 @@ pub(super) struct SaveBatch {
     pub chunks: Vec<ChunkRow>,
     pub actors: Vec<ActorRow>,
     pub deleted_actors: Vec<[u8; 16]>,
+    /// Chunks to delete with the actor rows saved in them.
+    pub deleted_chunks: Vec<ChunkPos>,
+    /// Actor rows that survive a chunk deletion because the actor is still
+    /// live in another chunk.
+    pub kept_actors: HashSet<[u8; 16]>,
     pub manifest: Manifest,
 }
 
@@ -171,10 +176,6 @@ impl Storage {
     }
 
     pub fn chunk_positions(&self) -> Result<Vec<ChunkPos>> {
-        let version = self
-            .0
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        check_existing_version(version)?;
         let mut statement = self
             .0
             .prepare("SELECT x, y, z FROM chunks ORDER BY x, y, z")?;
@@ -190,6 +191,9 @@ impl Storage {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         write_manifest(&tx, batch.manifest)?;
+        for pos in batch.deleted_chunks {
+            delete_chunk(&tx, pos, &batch.kept_actors)?;
+        }
         for chunk in &batch.chunks {
             write_chunk(&tx, chunk)?;
         }
@@ -291,6 +295,27 @@ impl Storage {
             actors,
         })
     }
+}
+
+fn delete_chunk(tx: &Transaction<'_>, pos: ChunkPos, kept: &HashSet<[u8; 16]>) -> Result<()> {
+    let [x, y, z] = pos.to_array();
+    tx.execute(
+        "DELETE FROM chunks WHERE x = ?1 AND y = ?2 AND z = ?3",
+        [x, y, z],
+    )?;
+    let uuids: Vec<[u8; 16]> = {
+        let mut statement = tx.prepare_cached(
+            "SELECT uuid FROM actors INDEXED BY actors_by_chunk
+             WHERE chunk_x = ?1 AND chunk_y = ?2 AND chunk_z = ?3",
+        )?;
+        statement
+            .query_map([x, y, z], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    for uuid in uuids.iter().filter(|uuid| !kept.contains(*uuid)) {
+        tx.execute("DELETE FROM actors WHERE uuid = ?1", [uuid])?;
+    }
+    Ok(())
 }
 
 fn check_existing_version(version: i64) -> Result<()> {

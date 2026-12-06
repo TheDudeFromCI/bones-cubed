@@ -48,7 +48,17 @@ if new information changes it.
   stored next to the world.
 - Worlds open in Safe mode only.
 - Edit operations (shapes, history, queueing) live in a library crate,
-  re-exported from the root crate and feature gated. Tools live in the editor.
+  re-exported from the root crate, with no feature gate. Tools live in the
+  editor.
+- The library's core edit is a generic *region modify* action: a region
+  primitive plus a filter that picks the block for each cell. Default
+  primitives: cube, sphere, hollow, walls, cylinder, cone. Apps define their
+  own filters (for example, fill a cuboid with 50% grass and 50% dirt) and
+  their own actions. The editor adds tools such as flood fill this way.
+- The library has several default gizmos. The editor can add its own for
+  specific tools.
+- Undo history keeps 256 entries by default, configurable on the editor's
+  command line.
 - One `Edit` is one undo entry, whatever its shape (single block, cuboid fill,
   procedural).
 - Chunks are loaded before they are created, whenever the world file has them.
@@ -56,7 +66,7 @@ if new information changes it.
 - New worlds are finite: a flat plane of a chosen size (in chunks) of a chosen
   block. The library keeps a generator trait so infinite worlds can come
   later, outside the editor.
-- `Ctrl+S` saves. Auto-save is an option.
+- `Ctrl+S` saves. Auto-save is a command line option, enabled by default.
 - World settings live in the world file in a `world_settings` table with two
   string columns, `key` and `value`. They are read when the world opens and
   kept in memory.
@@ -89,14 +99,14 @@ if new information changes it.
 
 ## Known bugs
 
-- [ ] **Despawning a chunk or world deletes saved actors.**
+- [x] **Despawning a chunk or world deletes saved actors.**
       `track_changes` (`src/sqlite/runtime.rs`) treats any actor that was live
       last frame and is gone now as deleted, so unload, despawn and delete look
       the same. Unloading a world must always be safe. The editor currently
       works around it by dropping the old `SqliteWorld` before despawning the
       old world (`editor/src/document.rs`, `poll_world`). Remove the
       workaround once fixed.
-- [ ] **The editor's air block cannot be saved.** `editor://air.block` is not
+- [x] **The editor's air block cannot be saved.** `editor://air.block` is not
       listed in any pack, so it has no content ID. Saving a chunk that
       contains it should fail with `WorldFileError::UnlistedAsset`. Needs a
       test to confirm. Fixed by the embedded `bones3` pack below.
@@ -110,23 +120,23 @@ if new information changes it.
 
 ### SQLite worlds
 
-- [ ] Keep a chunk index in memory. Read every chunk position once when the
+- [x] Keep a chunk index in memory. Read every chunk position once when the
       world opens (worker `Opened` reply), keep it as a set in `SqliteWorld`
       (about 12 bytes per chunk), and update it after saves and chunk
       creation. Public API: `contains_chunk(pos)` and `chunk_positions()`.
-- [ ] Remove `list_world_chunks` once the index replaces it, and update
+- [x] Remove `list_world_chunks` once the index replaces it, and update
       `docs/worlds-and-chunks.md`.
-- [ ] Add `MarkedForDeletion`, a sparse-set marker component defined in the
+- [x] Add `MarkedForDeletion`, a sparse-set marker component defined in the
       library. Despawning an actor with it deletes its row. Despawning a
       chunk with it deletes the chunk row and the rows of the actors in it.
       Anything despawned without it (chunk, actor or the whole world) is an
       unload, and its rows stay.
-- [ ] Replace the "missing since last frame means deleted" check in
+- [x] Replace the "missing since last frame means deleted" check in
       `track_changes` with despawn tracking that reads `MarkedForDeletion`.
-- [ ] Keep the chunk index correct when a chunk is deleted.
-- [ ] Remove `warn_on_chunk_despawn` and the matching *Known limitations*
+- [x] Keep the chunk index correct when a chunk is deleted.
+- [x] Remove `warn_on_chunk_despawn` and the matching *Known limitations*
       entry in `docs/architecture.md` once despawning is safe.
-- [ ] `SqliteWorld::close()`: wait for in-flight saves, unload every chunk,
+- [x] `SqliteWorld::close()`: wait for in-flight saves, unload every chunk,
       then report a `WorldFileEvent::Closed`. Closing should not depend on
       dropping the resource at the right moment.
 - [ ] Public chunk creation: `SqliteWorld::request_chunk(pos)` loads the
@@ -152,9 +162,13 @@ if new information changes it.
       the history records only the cells that changed.
 - [ ] Invalid setting values (not a boolean, not a number or `null`) are an
       error when the world opens, not a silent default.
-- [ ] Embedded `bones3` pack (Bevy embedded assets) defining
+- [x] Embedded `bones3` pack (Bevy embedded assets) defining
       `<block:bones3:air>`, registered by the library. Use it as the default
       air for `SqliteWorld` and generators, and remove `editor/assets/air.block`.
+- [ ] Opening waits for packs at `<name>/<name>.pack` on the default asset
+      source (`packs_loading` in `src/sqlite/runtime.rs`). Packs under
+      `packs://` must be passed with `PackLoadOptions::with_pack`, or the
+      lookup should learn about other sources.
 - [ ] Opening a world whose manifest lacks some loaded packs: report it so
       the editor can warn and ask before the manifest is updated.
 
@@ -163,7 +177,7 @@ if new information changes it.
 No input handling and no tools in this crate.
 
 - [ ] New crate in `crates/edit`, added to the workspace and re-exported from
-      `src/lib.rs` behind a feature.
+      `src/lib.rs`. No feature gate.
 - [ ] `Edit` trait: `region()` returns every block the edit may touch;
       `apply()` runs only once every chunk in the region is loaded.
 - [ ] `EditWriter`: wraps `BChunkWriter` and records replaced blocks. Large
@@ -172,17 +186,24 @@ No input handling and no tools in this crate.
       the order they were queued, and never lets a later edit run before an
       earlier one that is still waiting.
 - [ ] History: undo and redo as edits. Undoing a change in an unloaded chunk
-      reloads it first. Configurable history limit (to discuss).
-- [ ] Edit shapes: single block, cuboid fill, replace (A to B in a region),
-      hollow and walls, sphere and cylinder, line, clipboard (copy, cut,
-      paste, rotate and mirror before pasting).
+      reloads it first. History limit in entries, 256 by default.
+- [ ] Region modify action: a region primitive and a filter. One action is
+      one undo entry.
+- [ ] Default primitives: cube, sphere, hollow, walls, cylinder, cone.
+      Decide whether hollow and walls are primitives of their own or
+      modifiers that apply to any primitive.
+- [ ] Filter trait for choosing each cell's block. Filters can read the
+      cell's current block, so "replace A with B" is a filter. Default
+      filters: a single block, and a weighted random mix of blocks (seeded,
+      so redo gives the same result).
+- [ ] Public extension points so apps can add their own primitives,
+      filters and actions.
 - [ ] Fixed actor edits: place and remove a fixed actor as an undoable edit.
       Check that removing one fully restores its footprint cells.
 - [ ] Batch large edits by chunk so each chunk is marked dirty once. Measure
       a 64³ fill.
-- [ ] Region outline gizmos (draw only, behind the `gizmos` feature), for
-      the editor's selection and brush previews. Or keep them in the editor
-      (see *Needs discussion*).
+- [ ] Default gizmos (draw only, behind the `gizmos` feature): an outline
+      for each default primitive, for selections and brush previews.
 
 ### Docs to update with the library work
 
@@ -207,38 +228,44 @@ No input handling and no tools in this crate.
       `bones3.max-world-size` and optionally `bones3.lock-chunks`.
 - [ ] Settings panel to view and change `bones3.lock-chunks` and
       `bones3.max-world-size` for the open world.
-- [ ] Keep loading every chunk on open (current behaviour), switched to the
+- [x] Keep loading every chunk on open (current behaviour), switched to the
       chunk index once it exists.
 - [ ] Test and fix the camera once worlds have content.
 - [ ] Tool bar and palette panel (blocks and fixed actors) from
       `Pack::resolve_placement`, grouped by pack, with search.
-- [ ] Tools, defined in the editor: place, erase, eyedropper, box fill,
-      then replace, hollow, brushes, line and clipboard. Each turns input and
-      drags into one library edit.
+- [ ] Tools, defined in the editor: place, erase, eyedropper, and one tool
+      per default primitive. Each turns input and drags into one library
+      action, for example "fill a cuboid from A to B with this block".
+- [ ] Editor-defined actions built on the library's extension points:
+      flood fill, line, clipboard (copy, cut, paste, rotate and mirror
+      before pasting).
+- [ ] Tool-specific gizmos where the defaults are not enough.
 - [ ] Place and remove fixed actors.
 - [ ] Selection and brush previews.
 - [ ] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo.
 - [ ] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
       world switch with unsaved changes.
-- [ ] Auto-save option. Form to discuss (see *Needs discussion*).
+- [ ] Command line options: auto-save (enabled by default, with a way to
+      turn it off), undo history size (default 256), packs folder.
 - [ ] Recent worlds list.
 - [ ] Stats panel: chunk count, block counts, content manifest.
-- [ ] Use the closing API instead of the drop-then-despawn workaround.
+- [x] Use the closing API instead of the drop-then-despawn workaround.
 - [ ] Docs: editor usage in `docs/contributing.md` or its own guide; check
       the README example list.
 
 ## Tests to add
 
-- [ ] Despawning a chunk keeps its actors' rows.
-- [ ] Despawning the world keeps its actors' rows.
-- [ ] Despawning an actor without `MarkedForDeletion` keeps its row; with it,
+- [x] Despawning a chunk keeps its actors' rows.
+- [x] Despawning the world keeps its actors' rows.
+- [x] Despawning an actor without `MarkedForDeletion` keeps its row; with it,
       the row is removed.
-- [ ] Despawning a chunk with `MarkedForDeletion` removes the chunk row and
+- [x] Despawning a chunk with `MarkedForDeletion` removes the chunk row and
       its actors' rows, and updates the chunk index.
-- [ ] Chunk index is correct after open, save, create and on an empty world.
-- [ ] `close()` with a pending save waits for it and loses nothing.
-- [ ] `<block:bones3:air>` round-trips through save and load.
+- [x] Chunk index is correct after open, save, deletion and on an empty world.
+- [ ] Chunk index is correct after chunk creation (with `request_chunk`).
+- [x] `close()` with a pending save waits for it and loses nothing.
+- [x] `<block:bones3:air>` round-trips through save and load.
 - [ ] World settings round-trip, and keys from other apps are preserved.
 - [ ] `request_chunk` loads an existing chunk instead of generating it.
 - [ ] `request_chunk` generates a missing chunk with the world's generator.
@@ -263,15 +290,6 @@ No input handling and no tools in this crate.
       values are in chunk coordinates (not blocks); both corners in the
       two-corner form are inclusive; corners may be given in any order and
       are sorted; negative half-extents are invalid.
-- [ ] **Auto-save and preferences.** With the editor kept small: a
-      preferences file (OS config folder or `./editor.ron`), or command line
-      flags only?
-- [ ] **Edit crate features.** With tools in the editor, are the earlier
-      tiers (none, basic, extended) still needed, or is one `edit` feature
-      enough?
-- [ ] **Region gizmos.** In the library's `gizmos` feature (reusable by
-      Awgen) or in the editor?
-- [ ] **Undo history limit**, by entry count or memory.
 
 ## Follow-up work
 

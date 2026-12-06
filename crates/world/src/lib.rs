@@ -4,7 +4,9 @@ use bones_cubed_actor::ActorSystemSets;
 #[cfg(feature = "render")]
 use bones_cubed_tileset::TilesetSystemSet;
 
+pub mod builtin;
 pub mod chunk;
+pub mod deletion;
 pub mod fixed_actor;
 #[cfg(feature = "gizmos")]
 pub mod gizmos;
@@ -26,6 +28,7 @@ impl Plugin for WorldPlugin {
         app_.init_asset::<pack::Pack>()
             .init_asset_loader::<pack::PackAssetLoader>()
             .init_resource::<pack::ContentRegistry>()
+            .register_type::<deletion::MarkedForDeletion>()
             .add_systems(
                 PreUpdate,
                 pack::update_content_registry.after(bevy::asset::AssetTrackingSystems),
@@ -46,6 +49,8 @@ impl Plugin for WorldPlugin {
         #[cfg(not(feature = "render"))]
         app_.init_asset::<pack::HeadlessPackAsset>()
             .init_asset_loader::<pack::HeadlessPackAssetLoader>();
+
+        builtin::register(app_);
 
         #[cfg(feature = "render")]
         app_.add_plugins(MeshPickingPlugin)

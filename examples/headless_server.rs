@@ -90,11 +90,8 @@ mod server {
         }
         let world = commands.spawn(BWorld::default()).id();
         let air = assets.load("terrain/blocks/air.block");
-        commands.spawn((
-            ChildOf(world),
-            BChunk::new(ChunkPos::default(), air.clone()),
-        ));
-        let file = SqliteWorld::open(&start.path, world, air).expect("start SQLite worker");
+        commands.spawn((ChildOf(world), BChunk::new(ChunkPos::default(), air)));
+        let file = SqliteWorld::open(&start.path, world).expect("start SQLite worker");
         println!("Saving to {}", start.path.display());
         commands.insert_resource(file);
         commands.insert_resource(Edit {

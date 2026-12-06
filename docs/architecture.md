@@ -43,7 +43,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
@@ -88,18 +88,27 @@ With `render` enabled, a block edit follows this path.
 
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
-- In an open SQLite world, despawning a chunk directly deletes the saved rows
-  for actors despawned with it. Use `SqliteWorld::unload` to preserve their rows.
+- In an open SQLite world, despawning a chunk directly discards its unsaved
+  changes, and a fixed actor crossing into it stays unloaded until its anchor
+  chunk loads again. `SqliteWorld::unload` avoids both.
 
 ## SQLite world files
 
 The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
 The ECS side tracks chunk and actor changes, takes save snapshots, and applies
-worker results in `Last`. It sends actor row deletions by UUID when an actor
-despawns. Chunk saves leave existing actor rows in place. Chunk unloading
-releases the live actor entities and preserves their saved rows. A despawn
-observer warns when a chunk of the open world is despawned directly. With
+worker results in `Last`. Despawning never deletes rows by itself. An
+observer on `Despawn<MarkedForDeletion>` records marked actors by UUID and
+marked chunks by position, with the actors despawned with them. The next
+update sends the deletions in their own transaction. A chunk deletion removes
+the chunk row and the actor rows saved in that chunk, except those of actors
+still live. Chunk saves leave existing actor rows in place. Chunk unloading
+releases the live actor entities and preserves their saved rows. With
 auto-save enabled, unload waits for a successful write of modified entities.
+The worker reads every chunk position when the world opens. The ECS side
+keeps them as the chunk index and updates it when saves and deletions
+commit. Closing waits for everything in flight, unloads the world and drops
+the job senders. The reader stops, then the writer, which reports that both
+connections have closed.
 A WAL writer commits one transaction per save request. A separate WAL reader
 serves loads while a write for another chunk is pending. Loads that delete
 missing actors in force mode complete on the writer. The ECS queue keeps

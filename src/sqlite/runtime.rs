@@ -30,7 +30,9 @@ use crate::actor::scene::ActorInstance;
 use crate::actor::{ActorStateRegistry, ActorUuid, ActorVarieties, PreparedActorState};
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentKind};
+use crate::world::builtin::BuiltinContent;
 use crate::world::chunk::BChunk;
+use crate::world::deletion::MarkedForDeletion;
 use crate::world::fixed_actor::{FixedActor, FixedActorTypes};
 use crate::world::pack::{ContentRegistry, Pack, version_is_compatible};
 use crate::world::param::BChunkWriter;
@@ -66,6 +68,8 @@ pub(super) struct PendingFixed {
 pub(super) struct InFlightSave {
     flags: Vec<(Entity, Unsaved)>,
     deletes: HashSet<ActorUuid>,
+    deleted_chunks: Vec<ChunkPos>,
+    saved_chunks: Vec<ChunkPos>,
     fixed_rows: Vec<ActorRow>,
     purpose: SavePurpose,
     chunks: HashSet<ChunkPos>,
@@ -86,10 +90,17 @@ enum SavePurpose {
     Report,
     Delete,
     Unload(ChunkPos),
+    Close,
 }
 
 fn save_completed(file: &mut SqliteWorld, purpose: SavePurpose, id: RequestId, result: Result<()>) {
     match purpose {
+        SavePurpose::Close => match result {
+            Ok(()) => file.requests.push_front((id, Request::Close)),
+            Err(error) => file
+                .events
+                .push_back(WorldFileEvent::Closed(id, Err(error))),
+        },
         SavePurpose::Unload(pos) => match result {
             Ok(()) => file.requests.push_front((id, Request::Unload(pos))),
             Err(error) => file
@@ -104,33 +115,47 @@ fn save_completed(file: &mut SqliteWorld, purpose: SavePurpose, id: RequestId, r
     }
 }
 
-pub(super) fn warn_on_chunk_despawn(
-    trigger: On<Despawn<BChunk>>,
-    file: Option<Res<SqliteWorld>>,
+/// Records chunks and actors of the open world that are despawned with
+/// [`MarkedForDeletion`]. Anything despawned without it is only unloaded.
+pub(super) fn record_deletion(
+    trigger: On<Despawn<MarkedForDeletion>>,
+    file: Option<ResMut<SqliteWorld>>,
     chunks: Query<(&BChunk, &ChildOf, Option<&Children>)>,
-    actors: Query<(), With<ActorInstance>>,
+    actors: Query<(&ActorUuid, &ChildOf), With<ActorInstance>>,
 ) {
     // The SQLite runtime scopes the resource out while it unloads a chunk.
-    let Some(file) = file else {
+    let Some(mut file) = file else {
         return;
     };
-    let Ok((chunk, parent, children)) = chunks.get(trigger.entity) else {
-        return;
-    };
-    if parent.parent() != file.world {
+    if matches!(file.open_state, OpenState::Closing(_) | OpenState::Closed) {
         return;
     }
-    let removed: HashSet<_> = chunk
-        .blocks()
-        .filter_map(|(pos, _)| chunk.get_fixed_actor(pos))
-        .chain(children.into_iter().flat_map(|children| children.iter()))
-        .filter(|&entity| actors.contains(entity))
-        .collect();
-    warn!(
-        "SQLite chunk {} despawned without SqliteWorld::unload. This will delete {} actor(s).",
-        chunk.pos(),
-        removed.len()
-    );
+    let world = file.world;
+    if let Ok((chunk, parent, children)) = chunks.get(trigger.entity) {
+        if parent.parent() != world {
+            return;
+        }
+        file.pending_chunk_deletes.insert(chunk.pos());
+        // Actors despawned with the chunk are deleted with it, including
+        // fixed actors anchored in a neighbouring chunk.
+        let removed: HashSet<_> = chunk
+            .blocks()
+            .filter_map(|(pos, _)| chunk.get_fixed_actor(pos))
+            .chain(children.into_iter().flat_map(|children| children.iter()))
+            .filter_map(|entity| actors.get(entity).ok())
+            .map(|(&uuid, _)| uuid)
+            .collect();
+        file.pending_deletes.extend(removed);
+    } else if let Ok((&uuid, parent)) = actors.get(trigger.entity) {
+        let parent = parent.parent();
+        let in_world = parent == world
+            || chunks
+                .get(parent)
+                .is_ok_and(|(_, chunk_parent, _)| chunk_parent.parent() == world);
+        if in_world {
+            file.pending_deletes.insert(uuid);
+        }
+    }
 }
 
 pub(super) fn update(ecs: &mut World) {
@@ -138,11 +163,26 @@ pub(super) fn update(ecs: &mut World) {
         return;
     }
     ecs.resource_scope(|ecs, mut file: Mut<SqliteWorld>| {
-        track_changes(ecs, &mut file);
+        if file.air.is_none() {
+            file.air = Some(ecs.resource::<BuiltinContent>().air().clone());
+        }
+        if !matches!(file.open_state, OpenState::Closing(_) | OpenState::Closed) {
+            track_changes(ecs, &mut file);
+        }
         let mut deletion_failed = false;
         while let Ok(reply) = file.replies.try_recv() {
             match reply {
-                Reply::Opened(Ok(manifest)) => file.open_state = OpenState::Validating(manifest),
+                Reply::Opened(Ok((manifest, chunks))) => {
+                    file.chunk_index = chunks.into_iter().collect();
+                    file.open_state = OpenState::Validating(manifest);
+                }
+                Reply::Closed => {
+                    file.worker_stopped = true;
+                    if let OpenState::Closing(id) = file.open_state {
+                        file.open_state = OpenState::Closed;
+                        file.events.push_back(WorldFileEvent::Closed(id, Ok(())));
+                    }
+                }
                 Reply::Opened(Err(error)) => {
                     file.open_state = OpenState::Failed;
                     file.events.push_back(WorldFileEvent::Opened(Err(error)));
@@ -151,10 +191,16 @@ pub(super) fn update(ecs: &mut World) {
                     if let Some(save) = file.saves.remove(&id) {
                         if let Err(error) = &result {
                             error!("SQLite save {id:?} failed: {error}");
-                            deletion_failed |= !save.deletes.is_empty();
+                            deletion_failed |=
+                                !save.deletes.is_empty() || !save.deleted_chunks.is_empty();
                             restore_flags(ecs, save.flags);
                             file.pending_deletes.extend(save.deletes);
+                            file.pending_chunk_deletes.extend(save.deleted_chunks);
                         } else {
+                            for pos in &save.deleted_chunks {
+                                file.chunk_index.remove(pos);
+                            }
+                            file.chunk_index.extend(save.saved_chunks);
                             for uuid in save.deletes {
                                 file.fixed_rows.remove(&uuid);
                                 file.saved_actor_chunks.remove(&uuid);
@@ -202,18 +248,8 @@ pub(super) fn update(ecs: &mut World) {
         }
         let force_missing = match &file.open_state {
             OpenState::Ready(missing) => Arc::clone(missing),
-            OpenState::Failed => {
-                while let Some((id, request)) = file.requests.pop_front() {
-                    let error = Err(WorldFileError::NotOpen);
-                    let event = match request {
-                        Request::Load(_) => WorldFileEvent::Loaded(id, error),
-                        Request::Unload(_) => {
-                            WorldFileEvent::Unloaded(id, Err(WorldFileError::NotOpen))
-                        }
-                        Request::Save(_) => WorldFileEvent::Saved(id, Err(WorldFileError::NotOpen)),
-                    };
-                    file.events.push_back(event);
-                }
+            OpenState::Failed | OpenState::Closed => {
+                fail_requests(&mut file);
                 return;
             }
             _ => return,
@@ -275,7 +311,9 @@ pub(super) fn update(ecs: &mut World) {
             }
         }
 
-        if !deletion_failed && !file.pending_deletes.is_empty() {
+        if !deletion_failed
+            && (!file.pending_deletes.is_empty() || !file.pending_chunk_deletes.is_empty())
+        {
             let id = file.next_request_id();
             start_save(
                 ecs,
@@ -289,12 +327,41 @@ pub(super) fn update(ecs: &mut World) {
         // Keep blocked requests queued, and prevent later requests for the
         // same chunk from overtaking them.
         let mut deferred = HashSet::new();
-        for _ in 0 .. file.requests.len() {
+        // Requests after a close that is waiting stay queued behind it.
+        let mut closing = false;
+        let total = file.requests.len();
+        for index in 0 .. total {
             let (id, request) = file.requests.pop_front().unwrap();
+            if closing {
+                file.requests.push_back((id, request));
+                continue;
+            }
             match request {
+                Request::Close => {
+                    // Requests pushed back so far in this pass are still
+                    // waiting.
+                    let waiting = file.requests.len() - (total - index - 1);
+                    closing = true;
+                    if waiting > 0 || !close_ready(&file) {
+                        file.requests.push_back((id, Request::Close));
+                        continue;
+                    }
+                    match close_selection(ecs, &file) {
+                        Some(selection) if file.auto_save.is_some() => {
+                            start_save(ecs, &mut file, id, &selection, SavePurpose::Close);
+                        }
+                        unsaved => {
+                            if unsaved.is_some() {
+                                warn!("Discarding unsaved changes while closing the SQLite world");
+                            }
+                            close(ecs, &mut file, id);
+                        }
+                    }
+                }
                 Request::Load(pos) => {
                     if deferred.contains(&pos)
                         || is_loading(&file, pos)
+                        || file.pending_chunk_deletes.contains(&pos)
                         || file.saves.values().any(|save| save.chunks.contains(&pos))
                         || file
                             .pending_deletes
@@ -389,6 +456,7 @@ pub(super) fn update(ecs: &mut World) {
         }
 
         if let Some(settings) = file.auto_save
+            && file.is_open()
             && let Some(selection) = auto_save_selection(ecs, &file, settings, &deferred)
         {
             let id = file.next_request_id();
@@ -397,17 +465,104 @@ pub(super) fn update(ecs: &mut World) {
     });
 }
 
+/// Fails queued requests of a world that did not open or has closed. A close
+/// request on a world that failed to open stops its worker threads.
+fn fail_requests(file: &mut SqliteWorld) {
+    while let Some((id, request)) = file.requests.pop_front() {
+        let error = WorldFileError::NotOpen;
+        let event = match request {
+            Request::Close if matches!(file.open_state, OpenState::Failed) => {
+                stop_worker(file);
+                if file.worker_stopped {
+                    file.open_state = OpenState::Closed;
+                    WorldFileEvent::Closed(id, Ok(()))
+                } else {
+                    file.open_state = OpenState::Closing(id);
+                    return;
+                }
+            }
+            Request::Close => WorldFileEvent::Closed(id, Err(error)),
+            Request::Load(_) => WorldFileEvent::Loaded(id, Err(error)),
+            Request::Unload(_) => WorldFileEvent::Unloaded(id, Err(error)),
+            Request::Save(_) => WorldFileEvent::Saved(id, Err(error)),
+        };
+        file.events.push_back(event);
+    }
+}
+
+/// Whether nothing is in flight that closing would cut short.
+fn close_ready(file: &SqliteWorld) -> bool {
+    file.saves.is_empty()
+        && file.loading.is_empty()
+        && file.awaiting_assets.is_empty()
+        && file.pending_deletes.is_empty()
+        && file.pending_chunk_deletes.is_empty()
+}
+
+/// Every unsaved chunk and actor of the world, if there are any.
+fn close_selection(ecs: &mut World, file: &SqliteWorld) -> Option<SaveSelection> {
+    let mut query = ecs.query_filtered::<(&BChunk, &ChildOf), With<Unsaved>>();
+    let chunks: Vec<_> = query
+        .iter(ecs)
+        .filter(|(_, parent)| parent.parent() == file.world)
+        .map(|(chunk, _)| chunk.pos())
+        .collect();
+    let actors: Vec<_> = file
+        .live_actors
+        .keys()
+        .copied()
+        .filter(|&entity| ecs.get::<Unsaved>(entity).is_some())
+        .collect();
+    (!chunks.is_empty() || !actors.is_empty()).then_some(SaveSelection::Entities { chunks, actors })
+}
+
+/// Unloads every chunk and actor of the world and stops the worker threads.
+/// The close completes when the worker reports that its connections closed.
+fn close(ecs: &mut World, file: &mut SqliteWorld, id: RequestId) {
+    let actors: Vec<_> = file.live_actors.drain().map(|(entity, _)| entity).collect();
+    for entity in actors {
+        if let Ok(entity) = ecs.get_entity_mut(entity) {
+            entity.despawn();
+        }
+    }
+    let mut query = ecs.query::<(Entity, &ChildOf, Has<BChunk>)>();
+    let chunks: Vec<_> = query
+        .iter(ecs)
+        .filter(|(_, parent, is_chunk)| *is_chunk && parent.parent() == file.world)
+        .map(|(entity, ..)| entity)
+        .collect();
+    for chunk in chunks {
+        if let Ok(chunk) = ecs.get_entity_mut(chunk) {
+            chunk.despawn();
+        }
+    }
+    file.awaiting_footprint.clear();
+    file.fixed_rows.clear();
+    file.saved_actor_chunks.clear();
+    stop_worker(file);
+    file.open_state = OpenState::Closing(id);
+}
+
+/// Drops the job senders. The reader stops first, then the writer, which
+/// replies with [`Reply::Closed`] once both connections have closed.
+fn stop_worker(file: &mut SqliteWorld) {
+    file.jobs = crossbeam_channel::unbounded().0;
+    file.reads = crossbeam_channel::unbounded().0;
+}
+
 fn packs_loading(ecs: &World, manifest: &Manifest, file: &SqliteWorld) -> bool {
     let server = ecs.resource::<AssetServer>();
     let loading = |id: UntypedAssetId| {
         server.load_state(id).is_loading()
             || (server.is_loaded(id) && server.recursive_dependency_load_state(id).is_loading())
     };
-    if file
-        .pack_options
-        .wait_for
-        .iter()
-        .any(|handle| loading(handle.id().untyped()))
+    let builtin = ecs.resource::<BuiltinContent>().pack().id().untyped();
+    if loading(builtin)
+        || file
+            .pack_options
+            .wait_for
+            .iter()
+            .any(|handle| loading(handle.id().untyped()))
     {
         return true;
     }
@@ -623,12 +778,18 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
     let live_uuids: HashSet<_> = live.values().map(|actor| actor.uuid).collect();
     file.pending_deletes
         .retain(|uuid| !live_uuids.contains(uuid));
-    file.pending_deletes.extend(
-        file.live_actors
-            .values()
-            .map(|actor| actor.uuid)
-            .filter(|uuid| !live_uuids.contains(uuid)),
-    );
+    // An actor that disappeared without `MarkedForDeletion` was unloaded.
+    // Its saved row stays, and it returns when its anchor chunk loads again.
+    let unloaded: Vec<_> = file
+        .live_actors
+        .values()
+        .map(|actor| actor.uuid)
+        .filter(|uuid| !live_uuids.contains(uuid) && !file.pending_deletes.contains(uuid))
+        .collect();
+    for uuid in unloaded {
+        file.fixed_rows.remove(&uuid);
+        file.saved_actor_chunks.remove(&uuid);
+    }
     file.live_actors = live;
     file.tracked_changes = true;
 
@@ -796,6 +957,23 @@ fn prepare_save(
                 batch.deleted_actors.push(*uuid.0.as_bytes());
             }
         }
+        for &pos in &file.pending_chunk_deletes {
+            if !is_loading(file, pos) {
+                chunks.insert(pos);
+                batch.deleted_chunks.push(pos);
+            }
+        }
+        // Rows of live actors survive a chunk deletion, wherever they are
+        // saved, unless the actor is also being deleted.
+        if !batch.deleted_chunks.is_empty() {
+            let deleted: HashSet<_> = batch.deleted_actors.iter().copied().collect();
+            batch.kept_actors = file
+                .live_actors
+                .values()
+                .map(|actor| *actor.uuid.0.as_bytes())
+                .filter(|uuid| !deleted.contains(uuid))
+                .collect();
+        }
     }
     Ok(PreparedSave {
         batch,
@@ -831,9 +1009,14 @@ fn submit_save(
              chunks,
              actor_chunks,
          }| {
-            if matches!(purpose, SavePurpose::Delete) && batch.deleted_actors.is_empty() {
+            if matches!(purpose, SavePurpose::Delete)
+                && batch.deleted_actors.is_empty()
+                && batch.deleted_chunks.is_empty()
+            {
                 return Ok(());
             }
+            let deleted_chunks = batch.deleted_chunks.clone();
+            let saved_chunks = batch.chunks.iter().map(|row| row.pos).collect();
             let fixed_rows = batch
                 .actors
                 .iter()
@@ -857,11 +1040,15 @@ fn submit_save(
                 })
                 .collect();
             file.pending_deletes.retain(|uuid| !deletes.contains(uuid));
+            file.pending_chunk_deletes
+                .retain(|pos| !deleted_chunks.contains(pos));
             file.saves.insert(
                 id,
                 InFlightSave {
                     flags,
                     deletes,
+                    deleted_chunks,
+                    saved_chunks,
                     fixed_rows,
                     purpose,
                     chunks,
@@ -897,7 +1084,7 @@ fn snapshot(
     expand_footprints: bool,
 ) -> Result<(SaveBatch, Vec<Entity>)> {
     let world = file.world;
-    let air = &file.air;
+    let air = file.air();
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
@@ -972,6 +1159,8 @@ fn snapshot(
             chunks,
             actors: rows,
             deleted_actors: Vec::new(),
+            deleted_chunks: Vec::new(),
+            kept_actors: HashSet::new(),
             manifest,
         },
         entities,
@@ -1228,7 +1417,7 @@ fn block_handle(
     if let OpenState::Ready(missing) = &file.open_state
         && missing.contains(id)
     {
-        return Ok(file.air.clone());
+        return Ok(file.air().clone());
     }
     handle(registry, id)
 }

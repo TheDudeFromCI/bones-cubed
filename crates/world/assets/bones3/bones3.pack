@@ -1,0 +1,8 @@
+Pack(
+    name: "bones3",
+    version: "1.0.0",
+    description: "Content built into Bones³.",
+    blocks: [
+        "<block:bones3:air>",
+    ],
+)
