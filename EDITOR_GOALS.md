@@ -57,6 +57,14 @@ if new information changes it.
   block. The library keeps a generator trait so infinite worlds can come
   later, outside the editor.
 - `Ctrl+S` saves. Auto-save is an option.
+- World settings live in the world file in a `world_settings` table with two
+  string columns, `key` and `value`. They are read when the world opens and
+  kept in memory.
+- Deleting actors and chunks is explicit: the library defines a sparse-set
+  `MarkedForDeletion` component. An actor or chunk despawned without it is
+  treated as unloaded, never deleted.
+- Air is defined in the library as an embedded asset, in a virtual pack named
+  `bones3` (`<block:bones3:air>`).
 - Moved out of the Bones³ roadmap (to Awgen or separate libraries):
   collision between actors and blocks, pathfinding, actor-to-actor
   interactions. Bones³ keeps grid ray casts and solid fixed actors.
@@ -73,7 +81,7 @@ if new information changes it.
 - [ ] **The editor's air block cannot be saved.** `editor://air.block` is not
       listed in any pack, so it has no content ID. Saving a chunk that
       contains it should fail with `WorldFileError::UnlistedAsset`. Needs a
-      test to confirm, then a fix (see *Needs discussion*: built-in air).
+      test to confirm. Fixed by the embedded `bones3` pack below.
 - [ ] **New worlds render as a blank screen.** An empty world has no chunks,
       so there is nothing to look at and the camera cannot be checked. Fixed
       by the flat generator below.
@@ -90,9 +98,14 @@ if new information changes it.
       creation. Public API: `contains_chunk(pos)` and `chunk_positions()`.
 - [ ] Remove `list_world_chunks` once the index replaces it, and update
       `docs/worlds-and-chunks.md`.
-- [ ] Make actor deletion explicit, for example `SqliteWorld::delete_actor`
-      or a `DeleteActor` marker. Despawning a chunk, an actor or the world is
-      then always an unload.
+- [ ] Add `MarkedForDeletion`, a sparse-set marker component defined in the
+      library. Despawning an actor with it deletes its row. Despawning a
+      chunk with it deletes the chunk row and the rows of the actors in it.
+      Anything despawned without it (chunk, actor or the whole world) is an
+      unload, and its rows stay.
+- [ ] Replace the "missing since last frame means deleted" check in
+      `track_changes` with despawn tracking that reads `MarkedForDeletion`.
+- [ ] Keep the chunk index correct when a chunk is deleted.
 - [ ] Remove `warn_on_chunk_despawn` and the matching *Known limitations*
       entry in `docs/architecture.md` once despawning is safe.
 - [ ] `SqliteWorld::close()`: wait for in-flight saves, unload every chunk,
@@ -104,9 +117,17 @@ if new information changes it.
 - [ ] `WorldGenerator` trait. First implementation: `FlatGenerator` (size in
       chunks, floor block, floor height), returning air outside its bounds.
       Infinite generation comes later and is not part of the editor.
-- [ ] Store world settings (generator and its parameters, maybe bounds) in
-      the world file. Likely a `world_settings` table, format version 3, with
-      a migration from version 2. See *Needs discussion*.
+- [ ] `world_settings` table (`key TEXT PRIMARY KEY, value TEXT`), format
+      version 3, with a migration from version 2. Read when the world opens
+      and kept in memory on `SqliteWorld`. Public API to get and set values;
+      changed values are written with the next save.
+- [ ] Store the generator and its parameters as settings, so the world
+      reopens with the same generator.
+- [ ] Decide the setting key names and document them (for example a
+      `bones3.` prefix for library keys, leaving others to apps).
+- [ ] Embedded `bones3` pack (Bevy embedded assets) defining
+      `<block:bones3:air>`, registered by the library. Use it as the default
+      air for `SqliteWorld` and generators, and remove `editor/assets/air.block`.
 - [ ] Opening a world whose manifest lacks some loaded packs: report it so
       the editor can warn and ask before the manifest is updated.
 
@@ -181,10 +202,14 @@ No input handling and no tools in this crate.
 
 - [ ] Despawning a chunk keeps its actors' rows.
 - [ ] Despawning the world keeps its actors' rows.
-- [ ] Explicit deletion removes the row.
+- [ ] Despawning an actor without `MarkedForDeletion` keeps its row; with it,
+      the row is removed.
+- [ ] Despawning a chunk with `MarkedForDeletion` removes the chunk row and
+      its actors' rows, and updates the chunk index.
 - [ ] Chunk index is correct after open, save, create and on an empty world.
 - [ ] `close()` with a pending save waits for it and loses nothing.
-- [ ] Air round-trips through save and load.
+- [ ] `<block:bones3:air>` round-trips through save and load.
+- [ ] World settings round-trip, and keys from other apps are preserved.
 - [ ] `request_chunk` loads an existing chunk instead of generating it.
 - [ ] `request_chunk` generates a missing chunk with the world's generator.
 - [ ] Settings round-trip, and version 2 worlds migrate.
@@ -195,15 +220,16 @@ No input handling and no tools in this crate.
 
 ## Needs discussion
 
-- [ ] **World settings storage.** A `world_settings` table (format
-      version 3)? Are finite worlds bounded, so edits outside are blocked,
-      or is the size only how the world starts? A free-form key/value table
-      would also let Awgen store its own settings without a format change.
-- [ ] **Explicit actor deletion outside the editor.** Despawn becomes unload
-      for games too. Games that despawn an NPC and expect its row to go
-      would need to call the delete API.
-- [ ] **Built-in air.** `<block:core:air>` from a pack embedded in the
-      library, or each game's pack provides air and the world names which?
+- [ ] **Finite world bounds.** Are finite worlds bounded, so edits outside
+      the size are blocked, or is the size only how the world starts?
+- [ ] **Splitting asset packs into their own library.** Content IDs and
+      pack manifests are used by every asset loader (`block`, `actor`,
+      `tileset`) and by the SQLite format, so a pack library would be a
+      dependency of Bones³, not only of the editor. Proposal: a generic
+      library owns `.pack` files, versions, dependencies, content IDs and the
+      content registry, with content kinds registered by each app. Bones³
+      registers its kinds and keeps the placement palette. Timing: after this
+      branch merges, so the editor work is not blocked.
 - [ ] **Auto-save and preferences.** With the editor kept small: a
       preferences file (OS config folder or `./editor.ron`), or command line
       flags only?
