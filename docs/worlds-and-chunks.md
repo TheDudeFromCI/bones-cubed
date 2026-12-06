@@ -273,6 +273,12 @@ ECS plugin takes save snapshots and applies loaded chunks in `Last`.
 SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
+Use `bones_cubed::sqlite::list_world_chunks` to read the saved chunk
+positions without opening a writable connection. It reads synchronously
+and works with both current and version 1 worlds. Use
+`SqliteWorld::open_existing` when opening a file must never create or
+initialize it. Opening a version 1 world still migrates it.
+
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose
 the database file.
