@@ -121,11 +121,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
       cells a fixed actor occupies. Today those cells are never solid, so
       collision and pathfinding would pass through closed doors.
-- [ ] **Mid:** Collision between free-moving actors and blocks.
-- [ ] **Mid:** Pathfinding for actors across the block grid.
-- [ ] **Mid:** Actor-to-actor interactions, where two actors perform an
-      action together, often a pair of synchronised animations. For example,
-      an NPC opening a door.
 
 **Saving and loading**
 
@@ -140,13 +135,27 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **World editor**
 
-- [ ] **High:** An editor for building world files during development, using
-      the same file format that games load at runtime. This depends on the
-      save format.
+- [ ] **High:** Editing primitives for any app built on Bones³: edits of any
+      shape (single blocks, cuboids, procedural), undo and redo, and edits
+      that wait for their chunks to load or be created. The library handles
+      no input.
+- [ ] **High:** A small standalone editor for quickly making and viewing
+      finite worlds that fit in memory, using the same file format that games
+      load at runtime. It places blocks and fixed actors only.
 
 **Release**
 
 - [ ] **Low:** Publish to crates.io.
+
+**Out of scope**
+
+Bones³ is a world library. These belong in a game engine or separate
+libraries built on top of it, using the ray casts and solidity data above:
+
+- Collision between free-moving actors and blocks.
+- Pathfinding for actors across the block grid.
+- Actor-to-actor interactions, such as a pair of synchronised animations
+  for an NPC opening a door.
 
 ## Quick Start
 

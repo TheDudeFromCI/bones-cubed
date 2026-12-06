@@ -7,6 +7,30 @@ branch. When every section is empty, delete this file and merge `editor` into
 Status marks: `[ ]` open, `[~]` in progress, `[x]` done (remove done items
 once their PR merges into `editor`).
 
+## Scope
+
+Bones³ is one of several standalone libraries behind Awgen, a game engine
+built on Bevy. It must stay independent and self-contained, but still useful
+enough that Awgen does not reimplement its features.
+
+**Boundary rule:** Bones³ owns the world's data and every correct way to read,
+change and store it. Game meaning, input and the full editing experience
+belong to Awgen. Two tests for a feature:
+
+1. Could another engine on Bevy use it unchanged? If not, it is Awgen's.
+2. Would leaving it out make it easy to corrupt or lose world data? Then it
+   belongs in Bones³, even if it is large.
+
+**The Bones³ editor** is a small, standalone app to quickly make and view
+worlds. It is not Awgen's editor and stays small:
+
+- Finite worlds that fit in memory only. Every chunk is loaded. No streaming.
+- Blocks and fixed actors only. No dynamic actors, no markers, no
+  editor-only content.
+- The editor reads Bevy input directly and defines its own tools. Tools turn
+  input (including drags) into library edits, for example "fill a cuboid
+  from A to B with this block".
+
 ## Decisions already made
 
 Recorded so they are not re-litigated. Move an item to *Needs discussion* only
@@ -15,24 +39,27 @@ if new information changes it.
 - One world open at a time.
 - Everything targets Bevy 0.20. All dependencies (NekoMaid included) move
   together when Bevy updates.
+- Library crates never handle input and never depend on NekoMaid, `rfd` or
+  other editor UI. Only the editor binary does.
 - The editor only uses public world APIs. Anything it needs that the library
   lacks becomes a public library API first.
 - Packs load from `./packs` in the current working directory, configurable on
   the command line, registered as the `packs://` asset source. They are not
   stored next to the world.
 - Worlds open in Safe mode only.
-- Edit tools live in a library crate, re-exported from the root crate and
-  feature gated: no tools, basic tools, extended tools.
-- Editor gizmos live in the root library, feature gated.
+- Edit operations (shapes, history, queueing) live in a library crate,
+  re-exported from the root crate and feature gated. Tools live in the editor.
 - One `Edit` is one undo entry, whatever its shape (single block, cuboid fill,
-  procedural). Mouse drags are handled by the tool, not by the history.
+  procedural).
 - Chunks are loaded before they are created, whenever the world file has them.
   Edits that need chunks that are still loading or generating wait in a queue.
-- Chunks load within a configurable radius of the camera and unload after
-  staying outside it for a while. Small finite worlds stay fully loaded.
-- New worlds pick a generator: Finite (flat plane, size in chunks, chosen
-  block) or Infinite (shown, disabled for now).
-- `Ctrl+S` saves. Auto-save is a preference.
+- New worlds are finite: a flat plane of a chosen size (in chunks) of a chosen
+  block. The library keeps a generator trait so infinite worlds can come
+  later, outside the editor.
+- `Ctrl+S` saves. Auto-save is an option.
+- Moved out of the Bones³ roadmap (to Awgen or separate libraries):
+  collision between actors and blocks, pathfinding, actor-to-actor
+  interactions. Bones³ keeps grid ray casts and solid fixed actors.
 
 ## Known bugs
 
@@ -49,10 +76,7 @@ if new information changes it.
       test to confirm, then a fix (see *Needs discussion*: built-in air).
 - [ ] **New worlds render as a blank screen.** An empty world has no chunks,
       so there is nothing to look at and the camera cannot be checked. Fixed
-      by world generators below.
-- [ ] **The editor loads every chunk on open** (`MAX_IN_FLIGHT` loop in
-      `editor/src/document.rs`). Large worlds will not fit in memory. Replace
-      with radius-based loading.
+      by the flat generator below.
 - [ ] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
       not `./packs`. Replace as described under *Editor*.
 
@@ -79,7 +103,7 @@ if new information changes it.
       generator and marks it `Unsaved`. Both report the same event.
 - [ ] `WorldGenerator` trait. First implementation: `FlatGenerator` (size in
       chunks, floor block, floor height), returning air outside its bounds.
-      Infinite generation comes later.
+      Infinite generation comes later and is not part of the editor.
 - [ ] Store world settings (generator and its parameters, maybe bounds) in
       the world file. Likely a `world_settings` table, format version 3, with
       a migration from version 2. See *Needs discussion*.
@@ -88,10 +112,10 @@ if new information changes it.
 
 ### Edit crate (`bones-cubed-edit`, re-exported as `bones_cubed::edit`)
 
+No input handling and no tools in this crate.
+
 - [ ] New crate in `crates/edit`, added to the workspace and re-exported from
-      `src/lib.rs`.
-- [ ] Features: `edit` (core, headless), `edit-tools` (tool framework, needs
-      `render`), `edit-tools-basic`, `edit-tools-extended`. Names to confirm.
+      `src/lib.rs` behind a feature.
 - [ ] `Edit` trait: `region()` returns every block the edit may touch;
       `apply()` runs only once every chunk in the region is loaded.
 - [ ] `EditWriter`: wraps `BChunkWriter` and records replaced blocks. Large
@@ -101,16 +125,16 @@ if new information changes it.
       earlier one that is still waiting.
 - [ ] History: undo and redo as edits. Undoing a change in an unloaded chunk
       reloads it first. Configurable history limit (to discuss).
-- [ ] `Tool` trait and active-tool resource. Tools own their input handling,
-      including mouse drags, and produce `Edit`s.
-- [ ] Tool preview gizmos (selection box, brush outline), behind the tool
-      features.
-- [ ] Basic tools: place, erase, eyedropper, box fill.
-- [ ] Extended tools: replace (A to B in a selection), hollow and walls,
-      sphere, cube and cylinder brushes with a radius, line, clipboard (copy,
-      cut, paste, rotate and mirror before pasting).
+- [ ] Edit shapes: single block, cuboid fill, replace (A to B in a region),
+      hollow and walls, sphere and cylinder, line, clipboard (copy, cut,
+      paste, rotate and mirror before pasting).
+- [ ] Fixed actor edits: place and remove a fixed actor as an undoable edit.
+      Check that removing one fully restores its footprint cells.
 - [ ] Batch large edits by chunk so each chunk is marked dirty once. Measure
       a 64³ fill.
+- [ ] Region outline gizmos (draw only, behind the `gizmos` feature), for
+      the editor's selection and brush previews. Or keep them in the editor
+      (see *Needs discussion*).
 
 ### Docs to update with the library work
 
@@ -121,7 +145,6 @@ if new information changes it.
 - [ ] `docs/getting-started.md`: new Cargo features.
 - [ ] A guide for the edit crate, linked from the README docs table, if it
       does not fit an existing guide.
-- [ ] README roadmap: update the *World editor* item.
 
 ## Editor: missing or to change
 
@@ -132,19 +155,22 @@ if new information changes it.
 - [ ] Safe-mode open with a warning when the editor has packs the world's
       manifest lacks: opening will add them to the manifest. Confirm button
       to proceed. Missing packs or content is an error.
-- [ ] New world dialog: generator choice (Finite with size and block,
-      Infinite disabled).
-- [ ] Radius-based chunk loading around the camera, with delayed unloading.
-      Keep the whole world loaded below a configurable size.
+- [ ] New world dialog: size in chunks and floor block. Finite only.
+- [ ] Keep loading every chunk on open (current behaviour), switched to the
+      chunk index once it exists.
 - [ ] Test and fix the camera once worlds have content.
-- [ ] Tool bar and block palette panel from `Pack::resolve_placement`,
-      grouped by pack, with search.
+- [ ] Tool bar and palette panel (blocks and fixed actors) from
+      `Pack::resolve_placement`, grouped by pack, with search.
+- [ ] Tools, defined in the editor: place, erase, eyedropper, box fill,
+      then replace, hollow, brushes, line and clipboard. Each turns input and
+      drags into one library edit.
+- [ ] Place and remove fixed actors.
+- [ ] Selection and brush previews.
 - [ ] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo.
 - [ ] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
       world switch with unsaved changes.
-- [ ] Preferences: auto-save on or off and its delay, load radius, unload
-      delay. Storage location to discuss.
+- [ ] Auto-save option. Form to discuss (see *Needs discussion*).
 - [ ] Recent worlds list.
 - [ ] Stats panel: chunk count, block counts, content manifest.
 - [ ] Use the closing API instead of the drop-then-despawn workaround.
@@ -165,31 +191,36 @@ if new information changes it.
 - [ ] Edits wait for their chunks, then apply in queue order.
 - [ ] Undo and redo restore exact blocks for single, cuboid and
       multi-chunk edits, including across an unload and reload.
+- [ ] Undo and redo of fixed actor placement and removal.
 
 ## Needs discussion
 
 - [ ] **World settings storage.** A `world_settings` table (format
       version 3)? Are finite worlds bounded, so edits outside are blocked,
-      or is the size only how the world starts?
+      or is the size only how the world starts? A free-form key/value table
+      would also let Awgen store its own settings without a format change.
 - [ ] **Explicit actor deletion outside the editor.** Despawn becomes unload
       for games too. Games that despawn an NPC and expect its row to go
       would need to call the delete API.
-- [ ] **Preferences location.** OS config folder (via `dirs`) or
-      `./editor.ron` next to `packs/`?
 - [ ] **Built-in air.** `<block:core:air>` from a pack embedded in the
       library, or each game's pack provides air and the world names which?
-- [ ] **Feature names** for the edit crate and tool tiers.
+- [ ] **Auto-save and preferences.** With the editor kept small: a
+      preferences file (OS config folder or `./editor.ron`), or command line
+      flags only?
+- [ ] **Edit crate features.** With tools in the editor, are the earlier
+      tiers (none, basic, extended) still needed, or is one `edit` feature
+      enough?
+- [ ] **Region gizmos.** In the library's `gizmos` feature (reusable by
+      Awgen) or in the editor?
 - [ ] **Undo history limit**, by entry count or memory.
 
-## Postponed
+## Out of scope
 
-Out of scope for this branch unless we decide otherwise.
+Not planned for the Bones³ editor:
 
-- Actors in the editor: placing dynamic and fixed actors, selecting, moving,
-  rotating, deleting, an inspector, `ActorState` editing, undo for actor
-  edits. Scope needs discussing first, because actors carry game code.
-- Editor-only content (spawn markers, trigger volumes, an `editor` pack).
-  Depends on the actor scope.
-- Y-slice / layer view.
-- Play-testing on a copy of the world made with `copy_world`.
-- Infinite world generation.
+- Dynamic actors, markers, trigger volumes and other editor-only content.
+- Editing actor gameplay state (`ActorState`).
+- Chunk streaming and infinite worlds in the editor. Streaming stays on the
+  library roadmap.
+- Play-testing, Y-slice / layer view, project management. These belong in
+  Awgen.
