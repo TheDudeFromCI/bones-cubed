@@ -115,9 +115,15 @@ pub(super) struct LoadBatch {
 }
 
 impl Storage {
-    pub fn open(path: &Path) -> Result<Self> {
-        let mut connection = Connection::open(path)?;
+    pub fn open(path: &Path, create: bool) -> Result<Self> {
+        let mut flags = OpenFlags::default();
+        flags.set(OpenFlags::SQLITE_OPEN_CREATE, create);
+        let mut connection = Connection::open_with_flags(path, flags)?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        if !create {
+            let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            check_existing_version(version)?;
+        }
         let journal: String =
             connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         if journal != "wal" {
@@ -126,7 +132,7 @@ impl Storage {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
-            0 => {
+            0 if create => {
                 let populated: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
                     [],
@@ -162,6 +168,21 @@ impl Storage {
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?))
+    }
+
+    pub fn chunk_positions(&self) -> Result<Vec<ChunkPos>> {
+        let version = self
+            .0
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        check_existing_version(version)?;
+        let mut statement = self
+            .0
+            .prepare("SELECT x, y, z FROM chunks ORDER BY x, y, z")?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(ChunkPos::new(row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn save(&mut self, batch: SaveBatch) -> Result<()> {
@@ -269,6 +290,13 @@ impl Storage {
             },
             actors,
         })
+    }
+}
+
+fn check_existing_version(version: i64) -> Result<()> {
+    match version {
+        1 | VERSION => Ok(()),
+        _ => Err(WorldFileError::Version(version)),
     }
 }
 

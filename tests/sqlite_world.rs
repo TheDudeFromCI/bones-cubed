@@ -39,6 +39,7 @@ use bones_cubed::sqlite::{
     WorldFileError,
     WorldFileEvent,
     copy_world,
+    list_world_chunks,
 };
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
@@ -234,6 +235,40 @@ fn unload(app: &mut App, pos: ChunkPos) {
 }
 
 #[test]
+fn existing_world_open_does_not_create_or_initialize_files() {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("world.sqlite");
+    let mut app = application(false);
+    let parent = app.world_mut().spawn(BWorld::default()).id();
+
+    assert!(list_world_chunks(&path).is_err());
+    assert!(!path.exists());
+    for exists in [false, true] {
+        if exists {
+            std::fs::File::create(&path).unwrap();
+        }
+        app.insert_resource(
+            SqliteWorld::open_existing(
+                &path,
+                parent,
+                Handle::default(),
+                PackLoadOptions::default(),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(event(&mut app), WorldFileEvent::Opened(Err(_))));
+        if exists {
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        } else {
+            assert!(!path.exists());
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn world_round_trip_with_cross_chunk_fixed_actor() {
     let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
@@ -309,6 +344,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
     app.world_mut().get_mut::<Health>(fixed).unwrap().0 = 43;
     saved(&mut app);
+    assert_eq!(list_world_chunks(&path).unwrap(), [lower, upper]);
 
     app.world_mut()
         .get_mut::<Transform>(moving)
@@ -884,6 +920,13 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
          PRAGMA user_version = 1;",
         )
         .unwrap();
+    assert_eq!(list_world_chunks(&legacy_path).unwrap(), [pos]);
+    assert_eq!(
+        legacy
+            .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
     let mut migrated =
         open_manifest(&legacy_path, "1.0.0", false, PackLoadOptions::default()).unwrap();
     load(&mut migrated, pos).unwrap();

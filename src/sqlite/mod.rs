@@ -217,15 +217,35 @@ impl SqliteWorld {
         air: Handle<Block>,
         pack_options: PackLoadOptions,
     ) -> Result<Self> {
+        Self::start(path.into(), world, air, pack_options, true)
+    }
+
+    /// Opens an existing world without creating or initializing a file.
+    /// Supported older world versions are still migrated on open.
+    pub fn open_existing(
+        path: impl Into<PathBuf>,
+        world: Entity,
+        air: Handle<Block>,
+        pack_options: PackLoadOptions,
+    ) -> Result<Self> {
+        Self::start(path.into(), world, air, pack_options, false)
+    }
+
+    fn start(
+        path: PathBuf,
+        world: Entity,
+        air: Handle<Block>,
+        pack_options: PackLoadOptions,
+        create: bool,
+    ) -> Result<Self> {
         let (jobs, input) = unbounded();
         let (output, replies) = unbounded();
         let (reads, read_input) = unbounded::<ReadJob>();
         let writes = jobs.clone();
-        let path = path.into();
         thread::Builder::new()
             .name("bones-cubed-sqlite".into())
             .spawn(move || {
-                let mut storage = match Storage::open(&path) {
+                let mut storage = match Storage::open(&path, create) {
                     Ok(storage) => storage,
                     Err(error) => {
                         let _ = output.send(Reply::Opened(Err(error)));
@@ -371,6 +391,12 @@ impl SqliteWorld {
             .expect("too many SQLite world requests");
         id
     }
+}
+
+/// Lists the saved chunk positions in an existing world without migrating it.
+/// This reads the SQLite file synchronously.
+pub fn list_world_chunks(path: impl AsRef<Path>) -> Result<Vec<ChunkPos>> {
+    Storage::open_reader(path.as_ref())?.chunk_positions()
 }
 
 /// Copies a SQLite world to a writable path, including committed WAL data.

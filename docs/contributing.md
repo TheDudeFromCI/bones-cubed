@@ -3,11 +3,30 @@
 ## Building
 
 ```sh
-cargo build                     # whole workspace
+cargo build --workspace         # whole workspace
 cargo build --features gizmos   # include the debug gizmos
 ```
 
 Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
+
+## Running the world editor
+
+```sh
+cargo run -p bones-cubed-editor
+```
+
+Use **Open World** to load a SQLite world and its saved chunks. Opening
+another file replaces the current world after loading succeeds. Use **New
+World** to pick a path and save an empty SQLite world. Choose an unused
+filename. Drag with the right mouse button to pan, drag with the middle
+button to orbit, and scroll to zoom.
+
+The editor loads packs from `assets/<pack>/*.pack`. Set `BEVY_ASSET_ROOT` to
+the directory containing your own `assets/` folder to open worlds that use
+other packs. The editor's own assets are in `editor/assets/`. On Linux the
+file chooser uses an XDG desktop portal or Zenity.
+Packs that use custom materials need their material plugins registered in
+the editor, just as they do in a game.
 
 ## Running the examples
 
@@ -53,6 +72,7 @@ cargo +nightly fmt --all
 assets/        Example assets: blocks, tilesets, actors, shaders
 crates/        Workspace sub-crates (see architecture.md)
 docs/          This documentation
+editor/        Desktop world editor and its UI assets
 examples/      Runnable examples
 src/           Top-level `bones-cubed` crate (plugin + re-exports)
 tests/         Integration tests
