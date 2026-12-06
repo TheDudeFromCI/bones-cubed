@@ -65,6 +65,16 @@ if new information changes it.
   treated as unloaded, never deleted.
 - Air is defined in the library as an embedded asset, in a virtual pack named
   `bones3` (`<block:bones3:air>`).
+- Library setting keys use the `bones3.` prefix. Other keys belong to apps.
+- `bones3.lock-chunks` (default `false`): when `true`, no new chunks can be
+  created, so the world cannot expand. Existing chunks still load and edit.
+- `bones3.max-world-size` (default `null`): a radius around the origin.
+  Chunks cannot be created outside it. `null` disables the limit.
+- Asset packs move to their own generic library, which Bones³ depends on.
+  It owns `.pack` files, versions, dependencies, content IDs and the content
+  registry, with content kinds registered by each app. Bones³ registers its
+  kinds and keeps the placement palette. Done as a follow-up branch after
+  `editor` merges (see *Follow-up work*).
 - Moved out of the Bones³ roadmap (to Awgen or separate libraries):
   collision between actors and blocks, pathfinding, actor-to-actor
   interactions. Bones³ keeps grid ray casts and solid fixed actors.
@@ -123,8 +133,15 @@ if new information changes it.
       changed values are written with the next save.
 - [ ] Store the generator and its parameters as settings, so the world
       reopens with the same generator.
-- [ ] Decide the setting key names and document them (for example a
-      `bones3.` prefix for library keys, leaving others to apps).
+- [ ] Document every `bones3.` key, its type, default and meaning.
+- [ ] `bones3.lock-chunks`: chunk creation (`request_chunk` and generators)
+      fails with a clear error when `true`. Loading existing chunks still
+      works.
+- [ ] `bones3.max-world-size`: chunk creation fails outside the radius.
+      `null` disables the limit. Chunks already in the file outside the
+      radius still load (to confirm, see *Needs discussion*).
+- [ ] Invalid setting values (not a boolean, not a number or `null`) are an
+      error when the world opens, not a silent default.
 - [ ] Embedded `bones3` pack (Bevy embedded assets) defining
       `<block:bones3:air>`, registered by the library. Use it as the default
       air for `SqliteWorld` and generators, and remove `editor/assets/air.block`.
@@ -176,7 +193,10 @@ No input handling and no tools in this crate.
 - [ ] Safe-mode open with a warning when the editor has packs the world's
       manifest lacks: opening will add them to the manifest. Confirm button
       to proceed. Missing packs or content is an error.
-- [ ] New world dialog: size in chunks and floor block. Finite only.
+- [ ] New world dialog: size in chunks and floor block. Finite only. Sets
+      `bones3.max-world-size` and optionally `bones3.lock-chunks`.
+- [ ] Settings panel to view and change `bones3.lock-chunks` and
+      `bones3.max-world-size` for the open world.
 - [ ] Keep loading every chunk on open (current behaviour), switched to the
       chunk index once it exists.
 - [ ] Test and fix the camera once worlds have content.
@@ -213,6 +233,11 @@ No input handling and no tools in this crate.
 - [ ] `request_chunk` loads an existing chunk instead of generating it.
 - [ ] `request_chunk` generates a missing chunk with the world's generator.
 - [ ] Settings round-trip, and version 2 worlds migrate.
+- [ ] `bones3.lock-chunks` blocks creation but not loading.
+- [ ] `bones3.max-world-size` blocks creation outside the radius, allows it
+      inside, and `null` removes the limit. Test the boundary chunks.
+- [ ] An edit that needs a chunk that cannot be created behaves as decided
+      (see *Needs discussion*).
 - [ ] Edits wait for their chunks, then apply in queue order.
 - [ ] Undo and redo restore exact blocks for single, cuboid and
       multi-chunk edits, including across an unload and reload.
@@ -220,16 +245,13 @@ No input handling and no tools in this crate.
 
 ## Needs discussion
 
-- [ ] **Finite world bounds.** Are finite worlds bounded, so edits outside
-      the size are blocked, or is the size only how the world starts?
-- [ ] **Splitting asset packs into their own library.** Content IDs and
-      pack manifests are used by every asset loader (`block`, `actor`,
-      `tileset`) and by the SQLite format, so a pack library would be a
-      dependency of Bones³, not only of the editor. Proposal: a generic
-      library owns `.pack` files, versions, dependencies, content IDs and the
-      content registry, with content kinds registered by each app. Bones³
-      registers its kinds and keeps the placement palette. Timing: after this
-      branch merges, so the editor work is not blocked.
+- [ ] **`bones3.max-world-size` details.** Is the radius in chunks or
+      blocks? Measured as a sphere (Euclidean), a cube (largest axis) or a
+      cylinder (X and Z only, unlimited height)? Do chunks already in the
+      file outside the radius still load?
+- [ ] **Edits that reach chunks that cannot be created** (locked, or outside
+      the radius). Reject the whole edit, or clip it to the chunks that
+      exist?
 - [ ] **Auto-save and preferences.** With the editor kept small: a
       preferences file (OS config folder or `./editor.ron`), or command line
       flags only?
@@ -239,6 +261,22 @@ No input handling and no tools in this crate.
 - [ ] **Region gizmos.** In the library's `gizmos` feature (reusable by
       Awgen) or in the editor?
 - [ ] **Undo history limit**, by entry count or memory.
+
+## Follow-up work
+
+Planned for after `editor` merges, in their own branches.
+
+- **Asset pack library.** Move `.pack` loading, versions, dependencies,
+  content IDs and `ContentRegistry` out of `crates/world/src/pack.rs` and
+  `crates/common/src/content.rs` into a generic library.
+  - Replace the closed `ContentKind` enum with kinds that apps register
+    (name, folder, extension).
+  - Replace the fixed `blocks`, `actors`, `tilesets` and `assets` lists in
+    `.pack` files with one content map keyed by kind. This breaks the pack
+    format: update the sample packs in `assets/` and `docs/assets.md`.
+  - Support embedded packs, and move the `bones3` pack over.
+  - `Pack::resolve_placement` and `PlacementEntry` stay in Bones³.
+  - Update `docs/architecture.md`, `docs/assets.md` and the README.
 
 ## Out of scope
 
