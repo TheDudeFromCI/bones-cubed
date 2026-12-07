@@ -132,6 +132,8 @@ impl ShapeMode {
 pub(crate) struct Tools {
     pub tool: Tool,
     pub mode: ShapeMode,
+    /// How many blocks thick the line tool draws.
+    pub thickness: u32,
 }
 
 impl Default for Tools {
@@ -139,11 +141,21 @@ impl Default for Tools {
         Self {
             tool: Tool::Place,
             mode: ShapeMode::Fill,
+            thickness: 1,
         }
     }
 }
 
 impl Tools {
+    /// Makes lines `steps` blocks thicker, or thinner if negative, from 1
+    /// to [`MAX_LINE_THICKNESS`]. Returns whether the thickness changed.
+    fn thicken(&mut self, steps: i32) -> bool {
+        let thickness = (self.thickness as i32 + steps).clamp(1, MAX_LINE_THICKNESS as i32) as u32;
+        let changed = thickness != self.thickness;
+        self.thickness = thickness;
+        changed
+    }
+
     /// Applies a `{ name, value }` event from the toolbar. Returns whether
     /// it was one of the tool settings.
     fn apply(&mut self, name: &str, value: &Value) -> bool {
@@ -255,8 +267,6 @@ enum Wheel {
     Height,
     /// The height of both ends of a line.
     BothEnds,
-    /// The thickness of a line.
-    Thickness,
 }
 
 /// A shape being dragged out.
@@ -293,12 +303,22 @@ impl Drag {
         }
     }
 
-    /// Moves the end of the drag.
-    fn set_end(&mut self, end: BlockPos) {
-        if end != self.end {
+    /// Sets how many blocks thick a line is.
+    fn set_thickness(&mut self, thickness: u32) {
+        if thickness != self.thickness {
+            self.thickness = thickness;
+            self.line = None;
+        }
+    }
+
+    /// Moves the end of the drag. Returns whether it moved.
+    fn set_end(&mut self, end: BlockPos) -> bool {
+        let moved = end != self.end;
+        if moved {
             self.end = end;
             self.line = None;
         }
+        moved
     }
 
     /// Adds scrolled lines. For [`Wheel::Height`], each whole line raises
@@ -316,14 +336,6 @@ impl Drag {
         match wheel {
             Wheel::Height => self.extra += steps,
             Wheel::BothEnds => self.lift += steps,
-            Wheel::Thickness => {
-                let thickness =
-                    (self.thickness as i32 + steps).clamp(1, MAX_LINE_THICKNESS as i32) as u32;
-                if thickness == self.thickness {
-                    return false;
-                }
-                self.thickness = thickness;
-            }
         }
         self.line = None;
         true
@@ -334,8 +346,8 @@ impl Drag {
     }
 
     /// The line for this drag: from where it started to where it ends,
-    /// with both ends lifted, the far end raised or lowered, and the
-    /// thickness set with the wheel.
+    /// with both ends lifted and the far end raised or lowered with the
+    /// wheel, at the line tool's thickness.
     fn line(&mut self) -> Line {
         self.line
             .get_or_insert_with(|| {
@@ -541,6 +553,14 @@ pub(crate) fn use_tools(
         if keys.just_pressed(KeyCode::Escape) {
             state.drag = None;
         }
+        // `[` and `]` make lines thinner and thicker.
+        if tools.tool == Tool::Line {
+            let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
+                - i32::from(keys.just_pressed(KeyCode::BracketLeft));
+            if steps != 0 && tools.thicken(steps) && state.drag.is_none() {
+                editor.status = format!("Lines are {} blocks thick", tools.thickness);
+            }
+        }
     }
 
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -564,18 +584,17 @@ pub(crate) fn use_tools(
 
     // Shapes are dragged out with the left button.
     if let Some(drag) = &mut state.drag {
-        if let Some(hovered) = hovered {
-            drag.set_end(target(hovered, drag.erase));
-        }
-        // A line's wheel also sets its thickness, or lifts both its ends.
-        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        // A line's length shows as it is dragged.
+        let moved = hovered.is_some_and(|hovered| drag.set_end(target(hovered, drag.erase)));
+        // With Ctrl, a line's wheel lifts both its ends.
         let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         let wheel = match tools.tool {
-            Tool::Line if alt => Wheel::Thickness,
             Tool::Line if ctrl => Wheel::BothEnds,
             _ => Wheel::Height,
         };
-        if drag.scroll(lines, wheel) {
+        let thicker = tools.tool == Tool::Line && tools.thickness != drag.thickness;
+        drag.set_thickness(tools.thickness);
+        if drag.scroll(lines, wheel) || thicker || (moved && tools.tool == Tool::Line) {
             editor.status = drag.describe(tools.tool);
         }
         if !mouse.pressed(MouseButton::Left) {
@@ -696,7 +715,11 @@ pub(crate) fn use_tools(
             let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
             // A flood fill starts at the clicked block itself.
             let pos = target(hovered, erase || tools.tool == Tool::Flood);
-            let shape: Arc<dyn Shape> = Arc::new(Cuboid(BlockBox::single(pos)));
+            // The line tool shows how thick it draws.
+            let shape: Arc<dyn Shape> = match tools.tool {
+                Tool::Line => Arc::new(Line::new(pos, pos, tools.thickness)),
+                _ => Arc::new(Cuboid(BlockBox::single(pos))),
+            };
             (shape, erase)
         }),
     };
@@ -779,17 +802,14 @@ mod tests {
     }
 
     #[test]
-    fn the_wheel_thickens_lines_and_lifts_both_ends() {
+    fn lines_thicken_and_the_wheel_lifts_both_ends() {
         let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
         drag.set_end(BlockPos::new(8, 0, 0));
         assert_eq!(drag.line().len(), 9);
-        assert!(drag.scroll(2.0, Wheel::Thickness));
-        assert_eq!(drag.thickness, 3);
+        drag.set_thickness(3);
         assert!(drag.line().contains(BlockPos::new(4, 1, 1)));
-        // It is never thinner than one block.
-        assert!(drag.scroll(-5.0, Wheel::Thickness));
-        assert!(!drag.scroll(-1.0, Wheel::Thickness));
-        assert_eq!(drag.thickness, 1);
+        drag.set_thickness(1);
+        assert!(!drag.line().contains(BlockPos::new(4, 1, 1)));
 
         // Both ends rise together; the far end rises on its own.
         assert!(drag.scroll(3.0, Wheel::BothEnds));
@@ -853,8 +873,17 @@ mod tests {
             Tools {
                 tool: Tool::Sphere,
                 mode: ShapeMode::Walls,
+                thickness: 1,
             }
         );
+        // Lines are 1 to 16 blocks thick.
+        assert!(tools.thicken(2));
+        assert_eq!(tools.thickness, 3);
+        assert!(tools.thicken(-5));
+        assert!(!tools.thicken(-1));
+        assert_eq!(tools.thickness, 1);
+        tools.thicken(100);
+        assert_eq!(tools.thickness, MAX_LINE_THICKNESS);
         // Unknown names are ignored.
         tools.apply("tool", &Value::from("hammer"));
         assert_eq!(tools.tool, Tool::Sphere);

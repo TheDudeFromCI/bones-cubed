@@ -530,7 +530,7 @@ layout div {
       text: if $world-open && $tool == "flood-fill"
         then "Click: fill the connected blocks  |  Shift: fill with air  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $tool == "line"
-        then "Drag to draw  |  Scroll: far end height  |  Ctrl+scroll: both ends  |  Alt+scroll: thickness  |  Shift: erase"
+        then "Drag to draw  |  [ ]: thickness  |  Scroll: far end height  |  Ctrl+scroll: both ends  |  Shift: erase"
         else if $world-open && ($tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone")
         then "Drag to draw  |  Scroll while dragging: height  |  Shift: erase  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $layer == "markers" && $schematic-open
