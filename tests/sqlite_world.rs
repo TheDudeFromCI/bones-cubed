@@ -126,6 +126,8 @@ fn application_with_packs(load_packs: bool, terrain_version: &str, omit_content:
         BonesCubedPlugin,
         SqliteWorldPlugin,
     ));
+    #[cfg(feature = "gizmos")]
+    app.init_asset::<bevy::gizmos::GizmoAsset>();
     #[cfg(feature = "render")]
     app.init_asset::<StandardMaterial>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
