@@ -299,35 +299,48 @@ mod tests {
             app.update();
             nodes(app)
         };
-        let item = |index: f64, label: &str, fixed: bool| {
+        let item = |index: f64, label: &str, fixed: bool, swatch: &str| {
             Value::dict([
                 ("index", Value::from(index)),
                 ("label", Value::from(label)),
                 ("fixed", Value::from(fixed)),
+                ("swatch", Value::from(swatch)),
             ])
         };
-        let groups = Value::list([
-            Value::dict([
-                ("name", Value::from("terrain")),
-                (
-                    "items",
-                    Value::list([item(0.0, "Grass", false), item(1.0, "Dirt", false)]),
-                ),
-            ]),
-            Value::dict([
-                ("name", Value::from("placement")),
-                ("items", Value::list([item(2.0, "Door", true)])),
-            ]),
-        ]);
+        let groups = |swatch: &str| {
+            Value::list([
+                Value::dict([
+                    ("name", Value::from("terrain")),
+                    (
+                        "items",
+                        Value::list([item(0.0, "Grass", false, ""), item(1.0, "Dirt", false, "")]),
+                    ),
+                ]),
+                Value::dict([
+                    ("name", Value::from("placement")),
+                    ("items", Value::list([item(2.0, "Door", true, "")])),
+                ]),
+                Value::dict([
+                    ("name", Value::from("markers")),
+                    (
+                        "items",
+                        Value::list([item(3.0, "Any solid", false, swatch)]),
+                    ),
+                ]),
+            ])
+        };
         let open = set(
             &mut app,
             vec![
                 ("world-open", Value::from(true)),
-                ("palette-groups", groups),
+                ("palette-groups", groups("any_solid")),
                 ("palette-selected", Value::from(1.0)),
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        let plain = set(&mut app, vec![("palette-groups", groups(""))]);
+        assert_eq!(plain + 1, open, "a marker entry has a color swatch");
+        set(&mut app, vec![("palette-groups", groups("any_solid"))]);
         let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
         assert!(shape > open, "shape tools show their mode and height");
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
