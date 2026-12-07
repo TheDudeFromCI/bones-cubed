@@ -26,10 +26,11 @@ var world-open = false;
 var tool = "place";
 var shape-mode = "fill";
 
-// The palette: `[{ name, items: [{ index, label, fixed, swatch }] }]`.
+// The palette: `[{ name, items: [{ index, label, fixed, icon, swatch }] }]`.
 var palette-groups = [];
 var palette-selected = null;
 var palette-label = "Nothing selected";
+var palette-tooltip = null;
 
 // The clipboard, set by the editor.
 var has-selection = false;
@@ -126,10 +127,27 @@ style text-input {
 }
 style text-input +focused { border-color: #4165ab; }
 style p +group { font-size: 12px; color: #8fa1b8; margin-top: 6px; }
+style div +palette-items {
+  flex-wrap: wrap;
+  gap: 4px;
+}
 style button +entry {
+  width: 100%;
   padding: 5px;
   padding-left: 8px;
   border-radius: 4px;
+}
+style button +entry +palette-icon {
+  width: 46px;
+  height: 46px;
+  padding: 0px;
+  justify-content: center;
+  align-items: center;
+  background-color: #202d3d;
+}
+style img +palette-icon-image {
+  width: 42px;
+  height: 42px;
 }
 style button +entry +hover { background-color: #2c394b; }
 style button +entry +selected { background-color: #344f90; }
@@ -145,6 +163,16 @@ style div +swatch-any { background-color: #ebebeb; }
 style div +swatch-any_solid { background-color: #ff9628; }
 style div +swatch-any_non_solid { background-color: #3cc8ff; }
 style div +swatch-any_non_air { background-color: #e646dc; }
+style div +palette-tooltip {
+  position: absolute;
+  max-width: 220px;
+  padding: 4px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 4px;
+  background-color: #101722;
+  global-z-index: 100;
+}
 
 style div +paste-panel {
   position: absolute;
@@ -387,7 +415,12 @@ layout div {
 
   with div if $world-open && $dialog == "" {
     class palette;
-    with p { font-size: 16px; text: $palette-label; }
+    with p {
+      font-size: 16px;
+      line-break: nowrap;
+      overflow: clip;
+      text: $palette-label;
+    }
     with text-input {
       placeholder: "Search blocks...";
       on changed { emit { name: "search", value: $value }; }
@@ -401,27 +434,44 @@ layout div {
         with div for local group of $palette-groups {
           flex-direction: column;
           with p { class group; text: $group["name"]; }
-          with button for local item of $group["items"] {
-            class entry;
-            class selected if $item["index"] == $palette-selected;
-            class swatched if $item["swatch"] != "";
-            on click { emit { name: "palette", value: $item["index"] }; }
-            with div if $item["swatch"] != "" {
-              class swatch;
-              class swatch-any if $item["swatch"] == "any";
-              class swatch-any_solid if $item["swatch"] == "any_solid";
-              class swatch-any_non_solid if $item["swatch"] == "any_non_solid";
-              class swatch-any_non_air if $item["swatch"] == "any_non_air";
-            }
-            with p {
-              class fixed if $item["fixed"];
-              text: $item["label"];
+          with div {
+            class palette-items;
+            with button for local item of $group["items"] {
+              class entry;
+              class palette-icon if $item["icon"] != null;
+              class swatched if $item["swatch"] != "";
+              class selected if $item["index"] == $palette-selected;
+              on hover if $item["icon"] != null { emit { name: "palette-hover", value: $item["label"] }; }
+              on leave { emit { name: "palette-hover", value: null }; }
+              on click { emit { name: "palette", value: $item["index"] }; }
+              with img if $item["icon"] != null {
+                class palette-icon-image;
+                src: $item["icon"];
+              }
+              with div if $item["swatch"] != "" {
+                class swatch;
+                class swatch-any if $item["swatch"] == "any";
+                class swatch-any_solid if $item["swatch"] == "any_solid";
+                class swatch-any_non_solid if $item["swatch"] == "any_non_solid";
+                class swatch-any_non_air if $item["swatch"] == "any_non_air";
+              }
+              with p if $item["icon"] == null {
+                class fixed if $item["fixed"];
+                text: $item["label"];
+              }
             }
           }
         }
         with p if len($palette-groups) == 0 { class hint; text: "No blocks match"; }
       }
     }
+  }
+
+  with div if $world-open && $dialog == "" && $palette-tooltip != null {
+    class palette-tooltip;
+    right: $palette-tooltip["right"];
+    bottom: $palette-tooltip["bottom"];
+    with p { text: $palette-tooltip["label"]; }
   }
 
   // Lining up a paste: the schematic shows as a second world.

@@ -375,13 +375,18 @@ fn set_setting_checks_bones3_keys() {
     let (dir, path) = temp_world("set-setting");
     let mut app = application(false, true);
     // Settings cannot change before the world opens.
-    let mut unopened = SqliteWorld::open(&path).unwrap();
+    let world = app
+        .world_mut()
+        .spawn((BWorld::default(), SqliteWorld::open(&path).unwrap()))
+        .id();
     assert!(matches!(
-        unopened.set_setting("awgen.key", "value"),
+        file_mut(&mut app, world).set_setting("awgen.key", "value"),
         Err(WorldFileError::NotOpen)
     ));
-    drop(unopened);
-    let world = open_ok(&mut app, &path);
+    let WorldFileEvent::Opened(result) = event(&mut app, world) else {
+        panic!("expected open completion");
+    };
+    result.unwrap();
     let mut world_file = file_mut(&mut app, world);
     for (key, value) in [
         (keys::LOCK_CHUNKS, "yes"),
