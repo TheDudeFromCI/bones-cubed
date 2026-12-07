@@ -332,6 +332,9 @@ mod tests {
                 "settings",
                 vec![("settings-error", Value::from("invalid size"))],
             ),
+            ("settings", vec![("size-mode", Value::from("radius"))]),
+            ("settings", vec![("size-mode", Value::from("cuboid"))]),
+            ("settings", vec![("size-mode", Value::from("region"))]),
             (
                 "stats",
                 vec![
