@@ -345,18 +345,26 @@ impl Drag {
         shape_bounds(self.anchor, self.end, self.extra)
     }
 
+    /// Whether the drag is only a click: it ends where it started, and the
+    /// wheel did not move either end.
+    fn is_click(&self) -> bool {
+        self.end == self.anchor && self.extra == 0 && self.lift == 0
+    }
+
+    /// The far end of the line for this drag.
+    fn line_end(&self) -> BlockPos {
+        BlockPos(*self.end + IVec3::Y * (self.lift + self.extra))
+    }
+
     /// The line for this drag: from where it started to where it ends,
     /// with both ends lifted and the far end raised or lowered with the
     /// wheel, at the line tool's thickness.
     fn line(&mut self) -> Line {
+        let end = self.line_end();
         self.line
             .get_or_insert_with(|| {
                 let lift = IVec3::Y * self.lift;
-                Line::new(
-                    BlockPos(*self.anchor + lift),
-                    BlockPos(*self.end + lift + IVec3::Y * self.extra),
-                    self.thickness,
-                )
+                Line::new(BlockPos(*self.anchor + lift), end, self.thickness)
             })
             .clone()
     }
@@ -387,6 +395,56 @@ pub(crate) struct ToolState {
     preview: Option<Entity>,
     /// The latest flood fill, to report how many blocks it changed.
     flood: Option<EditId>,
+    /// The latest edit, if it is a line, which a click continues.
+    last_line: Option<LastLine>,
+}
+
+/// A line a click can continue: the latest edit of its world.
+struct LastLine {
+    world: Entity,
+    /// Where the next segment starts.
+    end: BlockPos,
+    /// The segments queued but not applied yet. Any other edit that applies
+    /// means the latest edit is no longer a line.
+    pending: Vec<EditId>,
+    /// The segment a click would add, kept while it does not change.
+    next: Option<(BlockPos, u32, Line)>,
+}
+
+impl LastLine {
+    fn new(world: Entity, end: BlockPos, id: EditId) -> Self {
+        Self {
+            world,
+            end,
+            pending: vec![id],
+            next: None,
+        }
+    }
+
+    /// The segment from the end of the line to `to`.
+    fn segment(&mut self, to: BlockPos, thickness: u32) -> Line {
+        match &self.next {
+            Some((pos, size, line)) if *pos == to && *size == thickness => line.clone(),
+            _ => {
+                let line = Line::new(self.end, to, thickness);
+                self.next = Some((to, thickness, line.clone()));
+                line
+            }
+        }
+    }
+
+    /// Notes a finished edit, undo or redo. Returns whether the latest
+    /// edit is still this line.
+    fn follow(&mut self, event: &EditEvent) -> bool {
+        match event {
+            EditEvent::Applied(id, _) => {
+                let len = self.pending.len();
+                self.pending.retain(|pending| pending != id);
+                self.pending.len() < len
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Handles the tool and palette events of the toolbar.
@@ -496,6 +554,7 @@ pub(crate) fn use_tools(
         root.and_then(|root| Some((root, worlds.get_mut(root).ok()?)))
     else {
         state.drag = None;
+        state.last_line = None;
         wheel.clear();
         buttons.clear();
         if let Some(preview) = state.preview.take() {
@@ -504,8 +563,22 @@ pub(crate) fn use_tools(
         return;
     };
 
+    // Only the open world's latest line can be continued.
+    if state
+        .last_line
+        .as_ref()
+        .is_some_and(|line| line.world != root)
+    {
+        state.last_line = None;
+    }
+
     // Report what the edits did.
     while let Some(event) = queue.poll() {
+        if let Some(line) = &mut state.last_line
+            && !line.follow(&event)
+        {
+            state.last_line = None;
+        }
         let message = match event {
             EditEvent::Applied(id, summary) if Some(id) == state.flood => {
                 state.flood = None;
@@ -605,19 +678,49 @@ pub(crate) fn use_tools(
                 let size = bounds.size();
                 editor.status = format!("Selected {} x {} x {} blocks", size.x, size.y, size.z);
             }
-            let shape = drag.shape(tools.tool, tools.mode);
-            match (shape, palette.selected()) {
+            // A click with the line tool continues the latest line from
+            // its end, and does nothing if the latest edit is not a line.
+            let continuing = tools.tool == Tool::Line && drag.is_click();
+            let shape: Option<Box<dyn Shape>> = if continuing {
+                match &mut state.last_line {
+                    Some(line) => Some(Box::new(line.segment(drag.anchor, tools.thickness))),
+                    None => {
+                        editor.status =
+                            "Drag to draw a line. A click continues the latest line.".into();
+                        None
+                    }
+                }
+            } else {
+                drag.shape(tools.tool, tools.mode)
+            };
+            let filled = match (shape, palette.selected()) {
                 (Some(shape), _) if drag.erase => {
-                    queue.push(RegionModify::new(shape, SingleBlock(air.clone())));
+                    Some(queue.push(RegionModify::new(shape, SingleBlock(air.clone()))))
                 }
                 (Some(_), Some(entry)) if entry.fixed => {
                     editor.status = "Shapes cannot be filled with fixed actors".into();
+                    None
                 }
                 (Some(shape), Some(entry)) => {
-                    queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone())));
+                    Some(queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone()))))
                 }
-                (Some(_), None) => editor.status = "Select a block in the palette first".into(),
-                (None, _) => {}
+                (Some(_), None) => {
+                    editor.status = "Select a block in the palette first".into();
+                    None
+                }
+                (None, _) => None,
+            };
+            match filled {
+                Some(id) if tools.tool == Tool::Line => match &mut state.last_line {
+                    Some(line) if continuing => {
+                        line.end = drag.anchor;
+                        line.next = None;
+                        line.pending.push(id);
+                    }
+                    _ => state.last_line = Some(LastLine::new(root, drag.line_end(), id)),
+                },
+                Some(_) => state.last_line = None,
+                None => {}
             }
         }
     } else if let Some(hovered) = hovered
@@ -703,7 +806,18 @@ pub(crate) fn use_tools(
     }
 
     // The outline of what a click or drag would change.
+    let state = &mut *state;
+    let continuation = state
+        .last_line
+        .as_mut()
+        .filter(|_| tools.tool == Tool::Line);
     let preview = match &mut state.drag {
+        // Clicking continues the latest line.
+        Some(drag) if drag.is_click() && continuation.is_some() => {
+            let line = continuation.unwrap().segment(drag.anchor, tools.thickness);
+            let shape: Arc<dyn Shape> = Arc::new(line);
+            Some((shape, drag.erase))
+        }
         Some(drag) if tools.tool == Tool::Select => {
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
             Some((shape, false))
@@ -716,8 +830,9 @@ pub(crate) fn use_tools(
             // A flood fill starts at the clicked block itself.
             let pos = target(hovered, erase || tools.tool == Tool::Flood);
             // The line tool shows how thick it draws.
-            let shape: Arc<dyn Shape> = match tools.tool {
-                Tool::Line => Arc::new(Line::new(pos, pos, tools.thickness)),
+            let shape: Arc<dyn Shape> = match (tools.tool, continuation) {
+                (Tool::Line, Some(line)) => Arc::new(line.segment(pos, tools.thickness)),
+                (Tool::Line, None) => Arc::new(Line::new(pos, pos, tools.thickness)),
                 _ => Arc::new(Cuboid(BlockBox::single(pos))),
             };
             (shape, erase)
@@ -818,6 +933,43 @@ mod tests {
         assert!(line.contains(BlockPos::new(0, 3, 0)));
         assert!(line.contains(BlockPos::new(8, 5, 0)));
         assert!(!line.contains(BlockPos::new(0, 0, 0)));
+    }
+
+    #[test]
+    fn only_the_latest_edit_can_be_continued_as_a_line() {
+        use bones_cubed::edit::queue::EditSummary;
+
+        let mut queue = EditQueue::default();
+        let mut edit = || queue.push(RegionModify::single(BlockPos::default(), default()));
+        let (first, second, other) = (edit(), edit(), edit());
+        let applied = |id| EditEvent::Applied(id, EditSummary::default());
+
+        let mut line = LastLine::new(Entity::PLACEHOLDER, BlockPos::new(4, 0, 0), first);
+        let segment = line.segment(BlockPos::new(4, 0, 6), 1);
+        assert!(segment.contains(BlockPos::new(4, 0, 0)));
+        assert!(segment.contains(BlockPos::new(4, 0, 6)));
+        assert_eq!(segment.len(), 7);
+        assert!(line.segment(BlockPos::new(4, 0, 6), 3).len() > 7);
+
+        // A second segment may be queued before the first one applies.
+        line.pending.push(second);
+        assert!(line.follow(&applied(first)));
+        assert!(line.follow(&applied(second)));
+        // Any other edit, or an undo, ends the line.
+        assert!(!line.follow(&applied(other)));
+        assert!(!line.follow(&EditEvent::Undone(other, EditSummary::default())));
+    }
+
+    #[test]
+    fn clicks_are_drags_that_go_nowhere() {
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        assert!(drag.is_click());
+        drag.scroll(1.0, Wheel::BothEnds);
+        assert!(!drag.is_click());
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        drag.set_end(BlockPos::new(2, 1, 1));
+        assert!(!drag.is_click());
+        assert_eq!(drag.line_end(), BlockPos::new(2, 1, 1));
     }
 
     #[test]
