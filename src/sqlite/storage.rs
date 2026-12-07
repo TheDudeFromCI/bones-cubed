@@ -10,14 +10,14 @@ use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 2);
+    INSERT INTO meta VALUES (1, 3);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
@@ -41,6 +41,13 @@ const SCHEMA: &str = "
         )
     ) WITHOUT ROWID;
     CREATE INDEX actors_by_chunk ON actors (chunk_x, chunk_y, chunk_z);
+";
+
+const SETTINGS_SCHEMA: &str = "
+    CREATE TABLE world_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
 ";
 
 const MANIFEST_SCHEMA: &str = "
@@ -95,7 +102,12 @@ pub(super) struct SaveBatch {
     /// live in another chunk.
     pub kept_actors: HashSet<[u8; 16]>,
     pub manifest: Manifest,
+    /// Settings to write, or to remove when the value is `None`.
+    pub settings: Settings,
 }
+
+/// World settings by key, in key order.
+pub(super) type Settings = BTreeMap<String, Option<String>>;
 
 pub(super) struct ChunkRow {
     pub pos: ChunkPos,
@@ -148,9 +160,10 @@ impl Storage {
                 }
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(MANIFEST_SCHEMA)?;
+                tx.execute_batch(SETTINGS_SCHEMA)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
-            1 | VERSION => {
+            1 | 2 | VERSION => {
                 let meta_version: i64 =
                     tx.query_row("SELECT format_version FROM meta WHERE id = 1", [], |row| {
                         row.get(0)
@@ -160,6 +173,9 @@ impl Storage {
                 }
                 if version == 1 {
                     migrate_manifest(&tx)?;
+                }
+                if version <= 2 {
+                    migrate_settings(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -191,6 +207,16 @@ impl Storage {
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         write_manifest(&tx, batch.manifest)?;
+        for (key, value) in batch.settings {
+            match value {
+                Some(value) => tx.execute(
+                    "INSERT INTO world_settings VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![key, value],
+                )?,
+                None => tx.execute("DELETE FROM world_settings WHERE key = ?1", [key])?,
+            };
+        }
         for pos in batch.deleted_chunks {
             delete_chunk(&tx, pos, &batch.kept_actors)?;
         }
@@ -205,6 +231,13 @@ impl Storage {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn settings(&self) -> Result<BTreeMap<String, String>> {
+        let mut statement = self.0.prepare("SELECT key, value FROM world_settings")?;
+        Ok(statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn manifest(&self) -> Result<Manifest> {
@@ -320,7 +353,7 @@ fn delete_chunk(tx: &Transaction<'_>, pos: ChunkPos, kept: &HashSet<[u8; 16]>) -
 
 fn check_existing_version(version: i64) -> Result<()> {
     match version {
-        1 | VERSION => Ok(()),
+        1 | 2 | VERSION => Ok(()),
         _ => Err(WorldFileError::Version(version)),
     }
 }
@@ -356,6 +389,14 @@ fn migrate_manifest(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "ALTER TABLE meta DROP COLUMN required_packs; UPDATE meta SET format_version = 2;",
     )?;
+    tx.pragma_update(None, "user_version", 2)?;
+    Ok(())
+}
+
+/// Version 3 adds the `world_settings` table.
+fn migrate_settings(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(SETTINGS_SCHEMA)?;
+    tx.execute_batch("UPDATE meta SET format_version = 3;")?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }

@@ -251,7 +251,8 @@ fn open(mut commands: Commands, world: Entity) {
 
 Each world entity can have its own `SqliteWorld`, so several files can be
 open at once. Removing the component or despawning its world stops its
-worker threads after the writes already sent. One-cell markers placed directly into chunk data are
+worker threads after the writes already sent. One-cell markers placed
+directly into chunk data are
 saved as the built-in `<block:bones3:air>` (see
 [Built-in pack](assets.md#built-in-pack)). Use
 `PackLoadOptions::with_air(handle)` with `SqliteWorld::open_with_options` to
@@ -275,6 +276,95 @@ world. Its actors are read by chunk position. A fixed actor's anchor chunk
 reports as loaded once its blocks and free actors are ready. Its footprint
 is restored when every occupied chunk has loaded. While a fixed actor waits
 for another chunk, saving writes the chunk cells and preserves the actor row.
+
+### Creating chunks
+
+`SqliteWorld::request_chunk(pos)` makes sure a chunk is loaded and reports
+it with `WorldFileEvent::Loaded`, like `load`:
+
+- A chunk that is already loaded is reported as it is.
+- A chunk the file has (see [Chunk index and closing](#chunk-index-and-closing))
+  is loaded.
+- Otherwise a new chunk is spawned as a child of the world, filled by the
+  world's generator, and flagged `Unsaved`. It joins the chunk index once it
+  is saved.
+
+Creating a chunk fails with `WorldFileError::ChunksLocked` when
+`bones3.lock-chunks` is `true`, and with `WorldFileError::OutOfBounds`
+outside `bones3.max-world-size` (see [World settings](#world-settings)).
+Loading a chunk the file already has is never refused, even outside the
+bounds. A request waits for earlier requests, loads, saves and deletions of
+the same chunk.
+
+A generator implements `bones_cubed::world::generator::WorldGenerator`. It
+fills a new chunk, which starts as the world's air, before the chunk spawns.
+Without a generator, new chunks stay air. The world plugin registers
+`FlatGenerator`, which fills every block with `0 <= y < height` with one
+block:
+
+```rust
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::sqlite::SqliteWorld;
+use bones_cubed::world::generator::FlatGenerator;
+use bones_cubed::world::pack::ContentRegistry;
+use bones_cubed::world::pos::ChunkPos;
+
+fn grow(file: &mut SqliteWorld, registry: &ContentRegistry, grass: Handle<Block>) {
+    let floor = FlatGenerator::new(registry, grass, 1).expect("grass is in a loaded pack");
+    file.set_generator(Some(Arc::new(floor))).unwrap();
+    file.request_chunk(ChunkPos::new(0, 0, 0));
+}
+```
+
+`set_generator` saves the generator's kind and parameters as world settings.
+When the world opens again, the factory registered under that kind in the
+`WorldGenerators` resource rebuilds it. Register your own generator with
+`WorldGenerators::register(kind, factory)` before opening worlds that use
+it. Generators run on the main thread when the chunk is created.
+
+### World settings
+
+A world file stores string settings by key. They are read when the world
+opens and kept in memory. Read them with `setting(key)` and `settings()`,
+and change them with `set_setting(key, value)` and `remove_setting(key)`.
+Changes are written with the next save of any kind, including auto-saves.
+Settings cannot change before the world has opened
+(`WorldFileError::NotOpen`).
+
+Keys without the `bones3.` prefix belong to apps and are never interpreted.
+Bones³ reads these keys, listed in `bones_cubed::sqlite::keys`:
+
+| Key | Value | Default | Meaning |
+| --- | ----- | ------- | ------- |
+| `bones3.lock-chunks` | `true` or `false` | `false` | `true` stops new chunks being created. Existing chunks still load and edit. Typed API: `chunks_locked()`, `set_chunks_locked(bool)`. |
+| `bones3.max-world-size` | `null`, a radius, half-extents or two corners | `null` | The cuboid of chunks new chunks can be created in. Chunks already in the file outside it still load. Typed API: `bounds()`, `set_bounds(Option<WorldBounds>)`. |
+| `bones3.generator` | A generator kind, such as `flat` | unset | The world generator. Unset means new chunks are air. Set it with `set_generator`. |
+| `bones3.generator.<name>` | Generator-specific | | One per generator parameter. `flat` uses `block` (a block content ID) and `height` (layers from `y = 0` up). |
+
+`bones3.max-world-size` is counted in chunks:
+
+| Value | Bounds |
+| ----- | ------ |
+| `null` | No limit. |
+| `3` | A radius: the same half-extent on every axis, `-3..=3`, so 7×7×7 chunks. |
+| `(1,2,1)` | Half-extents around the origin chunk, not counting it: 3×5×3 chunks. |
+| `(1,2,3,4,5,6)` | Two corners, `(1,2,3)` to `(4,5,6)`, both inclusive, in any order. |
+
+Negative radii and half-extents are invalid. `WorldBounds` in
+`bones_cubed::world::bounds` holds parsed bounds; `set_bounds` writes the
+two-corner form.
+
+`set_setting` checks `bones3.` keys and applies them at once. It refuses
+invalid values, unknown `bones3.` keys and the generator keys, with
+`WorldFileError::Setting`. When a world opens, an invalid value or a
+generator that cannot be rebuilt fails the open with
+`WorldFileError::Setting`. Unknown `bones3.` keys from newer versions are
+kept and logged.
+
+### Unloading
 
 Prefer `SqliteWorld::unload(pos)` to unload chunks of a world with an open
 `SqliteWorld`. It unloads the chunk, free actors in that chunk, and fixed actors
@@ -346,7 +436,7 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a version 1 world still migrates it.
+initialize it. Opening a version 1 or 2 world still migrates it to version 3.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose
@@ -379,8 +469,15 @@ Safe pack problems together in `WorldFileEvent::Opened`.
 Use `SqliteWorld::open_with_options` and `PackLoadOptions` to allow a known
 incompatibility. Use `with_mode("terrain", PackLoadMode::Force)` for a named
 pack, or `with_default_mode(PackLoadMode::Force)` to change the default.
-`with_pack(handle)` lets opening wait for a pack requested under a custom
-filename or asset source. Keep the pack handles alive for the open world.
+Opening waits for the world's packs that are still loading from
+`<name>/<name>.pack` on the default asset source. `with_pack_source(source)`
+also looks at `<source>://<name>/<name>.pack`, and `with_pack(handle)` waits
+for a pack requested under any other path. Keep the pack handles alive for
+the open world.
+
+`manifest_packs()` lists the packs in the world file's manifest. A save adds
+the packs of the content it writes, so compare this list with the loaded
+packs to warn before a save adds packs to a world.
 
 Force mode logs a warning for an incompatible or missing pack and for each
 missing block or actor ID. As chunks load, missing blocks use the world's

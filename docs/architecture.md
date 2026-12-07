@@ -43,7 +43,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
@@ -88,6 +88,8 @@ With `render` enabled, a block edit follows this path.
 
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
+- World generators run on the main thread, in `Last`, when
+  `SqliteWorld::request_chunk` creates a chunk.
 - In an open SQLite world, despawning a chunk directly discards its unsaved
   changes, and a fixed actor crossing into it stays unloaded until its anchor
   chunk loads again. `SqliteWorld::unload` avoids both.
@@ -99,7 +101,8 @@ The optional `bones_cubed::sqlite` module owns the SQLite schema and worker.
 worker threads, so each world can have a file open. The ECS side tracks chunk
 and actor changes, takes save snapshots, and applies worker results in
 `Last`, taking each world's file out of its entity while it runs. The writer
-finishes every write it was sent, even after the file is dropped. Despawning never deletes rows by itself. An
+finishes every write it was sent, even after the file is dropped.
+Despawning never deletes rows by itself. An
 observer on `Despawn<MarkedForDeletion>` records marked actors by UUID and
 marked chunks by position, with the actors despawned with them. The next
 update sends the deletions in their own transaction. A chunk deletion removes
@@ -118,11 +121,16 @@ missing actors in force mode complete on the writer. The ECS queue keeps
 requests for each chunk in order and accounts for actor rows moved between
 chunks and fixed actors shared by multiple chunks.
 When opening a world, the ECS validates its saved manifest against registered
-packs before it accepts chunk operations.
+packs, then checks the `bones3.` settings and rebuilds the generator, before
+it accepts chunk operations. Settings live in memory on `SqliteWorld`;
+changed keys are written in the next save transaction and restored as
+unsaved if that save fails. `request_chunk` loads a chunk that is in the
+chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 2. The version also appears in `PRAGMA user_version`. |
+| `meta` | Single row with format version 3. The version also appears in `PRAGMA user_version`. Versions 1 and 2 are migrated when they open. |
+| `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |

@@ -114,9 +114,11 @@ if new information changes it.
       listed in any pack, so it has no content ID. Saving a chunk that
       contains it should fail with `WorldFileError::UnlistedAsset`. Needs a
       test to confirm. Fixed by the embedded `bones3` pack below.
-- [ ] **New worlds render as a blank screen.** An empty world has no chunks,
-      so there is nothing to look at and the camera cannot be checked. Fixed
-      by the flat generator below.
+- [x] **New worlds render as a blank screen.** An empty world has no chunks,
+      so there is nothing to look at and the camera cannot be checked. New
+      worlds now get a placeholder 5×2×5 chunk world with one layer of
+      `<block:terrain:grass>` (`editor/src/document.rs`), until the new world
+      dialog replaces it. Not yet checked in the running editor.
 - [ ] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
       not `./packs`. Replace as described under *Editor*.
 
@@ -147,38 +149,43 @@ if new information changes it.
       `BWorld` entity instead of a resource, so each world has its own file
       and worker threads. Dropping it (removal or despawn) still commits
       every write already sent to the worker.
-- [ ] Public chunk creation: `SqliteWorld::request_chunk(pos)` loads the
+- [x] Public chunk creation: `SqliteWorld::request_chunk(pos)` loads the
       chunk if the index has it, otherwise creates it through the world's
       generator and marks it `Unsaved`. Both report the same event.
-- [ ] `WorldGenerator` trait. First implementation: `FlatGenerator` (size in
-      chunks, floor block, floor height), returning air outside its bounds.
-      Infinite generation comes later and is not part of the editor.
-- [ ] `world_settings` table (`key TEXT PRIMARY KEY, value TEXT`), format
+- [x] `WorldGenerator` trait. First implementation: `FlatGenerator` (floor
+      block, floor height from `y = 0`). It has no size of its own: a finite
+      world's size is `bones3.max-world-size`. Infinite generation comes
+      later and is not part of the editor.
+- [x] `world_settings` table (`key TEXT PRIMARY KEY, value TEXT`), format
       version 3, with a migration from version 2. Read when the world opens
       and kept in memory on `SqliteWorld`. Public API to get and set values;
       changed values are written with the next save.
-- [ ] Store the generator and its parameters as settings, so the world
+- [x] Store the generator and its parameters as settings, so the world
       reopens with the same generator.
-- [ ] Document every `bones3.` key, its type, default and meaning.
-- [ ] `bones3.lock-chunks`: chunk creation (`request_chunk` and generators)
+- [x] Document every `bones3.` key, its type, default and meaning.
+- [x] `bones3.lock-chunks`: chunk creation (`request_chunk` and generators)
       fails with a clear error when `true`. Loading existing chunks still
       works.
-- [ ] `bones3.max-world-size`: parse the radius, half-extent and two-corner
+- [x] `bones3.max-world-size`: parse the radius, half-extent and two-corner
       forms and `null` into one bounds type. Chunk creation fails outside
       it. Chunks already in the file outside it still load.
 - [ ] `EditQueue` clips edits to chunks that exist or can be created, and
       the history records only the cells that changed.
-- [ ] Invalid setting values (not a boolean, not a number or `null`) are an
+- [x] Invalid setting values (not a boolean, not a number or `null`) are an
       error when the world opens, not a silent default.
 - [x] Embedded `bones3` pack (Bevy embedded assets) defining
       `<block:bones3:air>`, registered by the library. Use it as the default
       air for `SqliteWorld` and generators, and remove `editor/assets/air.block`.
-- [ ] Opening waits for packs at `<name>/<name>.pack` on the default asset
+- [x] Opening waits for packs at `<name>/<name>.pack` on the default asset
       source (`packs_loading` in `src/sqlite/runtime.rs`). Packs under
       `packs://` must be passed with `PackLoadOptions::with_pack`, or the
-      lookup should learn about other sources.
-- [ ] Opening a world whose manifest lacks some loaded packs: report it so
-      the editor can warn and ask before the manifest is updated.
+      lookup should learn about other sources. Done:
+      `PackLoadOptions::with_pack_source("packs")`; opening also waits for
+      packs named in generator parameters.
+- [x] Opening a world whose manifest lacks some loaded packs: report it so
+      the editor can warn and ask before the manifest is updated. Done:
+      `SqliteWorld::manifest_packs()`; the editor compares it with its
+      loaded packs.
 
 ### Edit crate (`bones-cubed-edit`, re-exported as `bones_cubed::edit`)
 
@@ -217,8 +224,8 @@ No input handling and no tools in this crate.
 
 - [ ] `docs/architecture.md`: new crate in the crate graph and tables, new
       plugins and system sets, removed limitation.
-- [ ] `docs/worlds-and-chunks.md`: chunk index, `request_chunk`, generators,
-      `close()`, explicit actor deletion.
+- [x] `docs/worlds-and-chunks.md`: chunk index, `request_chunk`, generators,
+      `close()`, explicit actor deletion, world settings.
 - [ ] `docs/getting-started.md`: new Cargo features.
 - [ ] A guide for the edit crate, linked from the README docs table, if it
       does not fit an existing guide.
@@ -233,7 +240,11 @@ No input handling and no tools in this crate.
       manifest lacks: opening will add them to the manifest. Confirm button
       to proceed. Missing packs or content is an error.
 - [ ] New world dialog: size in chunks and floor block. Finite only. Sets
-      `bones3.max-world-size` and optionally `bones3.lock-chunks`.
+      `bones3.max-world-size`, the flat generator and optionally
+      `bones3.lock-chunks`. Replaces the `NEW_WORLD_*` placeholders in
+      `editor/src/document.rs`.
+- [ ] Use `PackLoadOptions::with_pack_source("packs")` once packs load from
+      `packs://`.
 - [ ] Settings panel to view and change `bones3.lock-chunks` and
       `bones3.max-world-size` for the open world.
 - [x] Keep loading every chunk on open (current behaviour), switched to the
@@ -279,19 +290,19 @@ No input handling and no tools in this crate.
       coordinates. Airship actors unload and reload on their own. Closing or
       despawning the ground leaves the airship open. Deleting on the airship
       leaves the ground's rows alone.
-- [ ] Chunk index is correct after chunk creation (with `request_chunk`).
+- [x] Chunk index is correct after chunk creation (with `request_chunk`).
 - [x] `close()` with a pending save waits for it and loses nothing.
 - [x] `<block:bones3:air>` round-trips through save and load.
-- [ ] World settings round-trip, and keys from other apps are preserved.
-- [ ] `request_chunk` loads an existing chunk instead of generating it.
-- [ ] `request_chunk` generates a missing chunk with the world's generator.
-- [ ] Settings round-trip, and version 2 worlds migrate.
-- [ ] `bones3.lock-chunks` blocks creation but not loading.
-- [ ] `bones3.max-world-size` parses all three forms and `null`, and rejects
+- [x] World settings round-trip, and keys from other apps are preserved.
+- [x] `request_chunk` loads an existing chunk instead of generating it.
+- [x] `request_chunk` generates a missing chunk with the world's generator.
+- [x] Settings round-trip, and version 2 worlds migrate.
+- [x] `bones3.lock-chunks` blocks creation but not loading.
+- [x] `bones3.max-world-size` parses all three forms and `null`, and rejects
       other values. `3` gives 7×7×7, `(1,2,1)` gives 3×5×3.
-- [ ] Creation is allowed on the boundary chunks and refused one chunk past
+- [x] Creation is allowed on the boundary chunks and refused one chunk past
       them, for each form. `null` removes the limit.
-- [ ] Chunks in the file outside the bounds still load.
+- [x] Chunks in the file outside the bounds still load.
 - [ ] An edit crossing a locked or out-of-bounds chunk is clipped: cells
       inside change, cells outside are untouched, and undo restores only the
       changed cells.
