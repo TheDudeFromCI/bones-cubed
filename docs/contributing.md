@@ -39,9 +39,10 @@ uses this repository's sample packs. Its own UI assets are in
 | `-h`, `--help` | Prints the options. |
 
 The editor's buttons are icons. Hover over one to see what it does and its
-shortcut. The bar along the top holds the file buttons (open, new, save) and
-the open document's name. Once a document is open, it also holds undo and
-redo, copy, cut and paste, and saving or loading a schematic. The rail on
+shortcut. The bar along the top holds the file buttons (open, new, recent
+files, save) and the open document's name. Once a document is open, it also
+holds undo and redo, copy, cut and paste, saving or loading a schematic,
+Layer Slice, stats and, for a world, its settings. The rail on
 the left holds the tools. The status bar along the bottom shows the latest
 message on the left and the mouse and key controls for the current tool on
 the right.
@@ -51,6 +52,13 @@ another file closes the current world first. If the editor has packs the
 world's manifest does not list, it asks before opening, because saving
 content from them adds them to the manifest. Packs or content the world
 needs but the editor lacks are an error.
+
+**Recent files** lists the last 10 worlds and schematics opened, newest
+first. Click one to open it. Files that no longer exist are not listed. The
+list is kept in `bones-cubed-editor/recent.txt` in the user's config folder:
+`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support`
+on macOS and `%APPDATA%` on Windows. The open and save dialogs start in the
+folder of the newest file.
 
 **New** opens a dialog for a finite world: its size in chunks
 (centered on the origin along X and Z, from `y = 0` up), a floor block and
@@ -73,6 +81,17 @@ file for **New**, or closing the window while the world has unsaved changes
 asks first: **Save** saves it and goes on, **Don't Save** drops the changes
 and goes on, and **Cancel** keeps the world open. **New** asks only after its
 file has been chosen.
+
+**World settings** shows the open world's `bones3.lock-chunks` and
+`bones3.max-world-size` (see
+[World settings](worlds-and-chunks.md#world-settings)). **Apply** sets them,
+or shows the error for a size that does not parse and changes nothing. Like
+other changes, they are written with the next save.
+
+**Stats** shows the open document's loaded chunks and the number of blocks
+of each type (air is not counted, and the 12 most common types are listed).
+For a world, it also shows the chunks in its file and the packs in its
+manifest. The counts are taken when the panel opens.
 
 ### Editing
 

@@ -212,6 +212,7 @@ pub(crate) fn open_schematic(
     editor.active_world = Some(root);
     editor.world_name = file_name(&path);
     editor.status = format!("Opened {}", path.display());
+    editor.recent.add(&path);
     editor.schematic = Some(SchematicDocument {
         path,
         bounds,

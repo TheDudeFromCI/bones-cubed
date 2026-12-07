@@ -10,9 +10,21 @@ var world-name = "No world open";
 var modified = false;
 var status = "";
 var busy = false;
-// The panel under the toolbar: "", "new-world", "unlisted-packs" or
-// "unsaved".
+// The panel under the toolbar: "", "new-world", "unlisted-packs",
+// "unsaved", "settings", "stats" or "recent".
 var dialog = "";
+
+// The world settings panel.
+var settings-lock = false;
+var settings-size = "null";
+var settings-error = "";
+
+// The stats panel: `[{ label, value }]`.
+var stats-rows = [];
+var stats-blocks = [];
+
+// The recent files: `[{ name, path }]`, newest first.
+var recent-files = [];
 
 // New world settings, set by the editor when the dialog opens.
 var new-width = 5;
@@ -195,6 +207,22 @@ style p +keys {
 style p { font-size: 14px; color: #e7edf5; }
 style p +hint { color: #b9c7d8; }
 style p +label { width: 190px; }
+style p +error { color: #ff9b8f; }
+style p +stat-value { width: 220px; }
+style div +stats-table {
+  flex-direction: column;
+  row-gap: 4px;
+}
+style button +recent-entry {
+  width: 420px;
+  padding: 6px;
+  padding-left: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  border-radius: 4px;
+}
+style button +recent-entry +hover { background-color: #2c394b; }
+style p +recent-path { font-size: 12px; color: #8fa1b8; }
 
 style div +panel {
   padding: 12px;
@@ -361,6 +389,12 @@ layout div {
       on click { emit "new"; }
     }
     with icon-button {
+      icon: "recent-worlds";
+      tip: "Recent files";
+      off: $busy;
+      on click { emit "recent"; }
+    }
+    with icon-button {
       icon: "save";
       tip: "Save (Ctrl+S)";
       off: !$world-open;
@@ -457,6 +491,19 @@ layout div {
           class neko-tooltip-below;
           text: "Enter the highest block Y to show";
         }
+      }
+      with div { class divider; }
+      with icon-button {
+        icon: "world-stats";
+        tip: "Stats";
+        off: $busy;
+        on click { emit "stats"; }
+      }
+      with icon-button if !$schematic-open {
+        icon: "settings";
+        tip: "World settings";
+        off: $busy;
+        on click { emit "settings"; }
       }
     }
   }
@@ -698,6 +745,98 @@ layout div {
         class tool;
         on click { emit "cancel"; }
         with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $dialog == "settings" {
+    class panel;
+    with p { font-size: 16px; text: "World Settings"; }
+    with setting {
+      label: "Lock chunks";
+      with checkbox {
+        value: $settings-lock;
+        class checked if $value;
+        on changed { emit { name: "settings-lock", value: $value }; }
+        with p if $value { text: "x"; }
+      }
+    }
+    with setting {
+      label: "Max world size (chunks)";
+      with text-input {
+        width: 200px;
+        value: $settings-size;
+        on changed { emit { name: "settings-size", value: $value }; }
+      }
+    }
+    with p {
+      class hint;
+      width: 420px;
+      text: "Locked chunks stop new chunks being created. The size is null for no limit, a radius such as 3, half-extents such as (1,2,1), or two corners such as (-2,0,-2,2,1,2). Chunks the world already has stay.";
+    }
+    with p if $settings-error != "" { class error; width: 420px; text: $settings-error; }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "apply-settings"; }
+        with p { text: "Apply"; }
+      }
+      with button {
+        class tool;
+        on click { emit "close-panel"; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $dialog == "stats" {
+    class panel;
+    with p { font-size: 16px; text: "Stats"; }
+    with div {
+      class stats-table;
+      with div for local row of $stats-rows {
+        class row;
+        with p { class label; text: $row["label"]; }
+        with p { class stat-value; text: $row["value"]; }
+      }
+    }
+    with p if len($stats-blocks) > 0 { class group; text: "Blocks"; }
+    with div {
+      class stats-table;
+      with div for local row of $stats-blocks {
+        class row;
+        with p { class label; text: $row["label"]; }
+        with p { class stat-value; text: $row["value"]; }
+      }
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        on click { emit "close-panel"; }
+        with p { text: "Close"; }
+      }
+    }
+  }
+
+  with div if $dialog == "recent" {
+    class panel;
+    with p { font-size: 16px; text: "Recent Files"; }
+    with button for local file of $recent-files {
+      class recent-entry;
+      on click { emit { name: "open-recent", value: $file["path"] }; }
+      with p { text: $file["name"]; }
+      with p { class recent-path; text: $file["path"]; }
+    }
+    with p if len($recent-files) == 0 { class hint; text: "No recent files"; }
+    with div {
+      class row;
+      with button {
+        class tool;
+        on click { emit "close-panel"; }
+        with p { text: "Close"; }
       }
     }
   }

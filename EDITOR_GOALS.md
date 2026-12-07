@@ -279,7 +279,7 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       created).
 - [x] Use `PackLoadOptions::with_pack_source("packs")` once packs load from
       `packs://`.
-- [ ] Settings panel to view and change `bones3.lock-chunks` and
+- [x] Settings panel to view and change `bones3.lock-chunks` and
       `bones3.max-world-size` for the open world.
 - [x] Keep loading every chunk on open (current behaviour), switched to the
       chunk index once it exists.
@@ -338,8 +338,10 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
 - [x] Command line options: auto-save (enabled by default, with a way to
       turn it off), undo history size (default 256), packs folder:
       `--packs`, `--no-auto-save`, `--history`.
-- [ ] Recent worlds list.
-- [ ] Stats panel: chunk count, block counts, content manifest.
+- [x] Recent worlds list (worlds and schematics, kept in the user's config
+      folder).
+- [x] Stats panel: chunk count, block counts, content manifest
+      (`BChunk::block_counts`).
 - [x] Use the closing API instead of the drop-then-despawn workaround.
 - [~] Docs: editor usage in `docs/contributing.md` or its own guide; check
       the README example list. Options, dialogs, tools and shortcuts are in

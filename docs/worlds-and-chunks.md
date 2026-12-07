@@ -57,7 +57,8 @@ below). `tests/multi_world.rs` covers these cases.
 
 `BChunk::new(pos, fill)` creates a chunk filled with one block handle. The
 chunk keeps a count of each block type it contains. It uses this count to wait
-for every block asset to load before meshing.
+for every block asset to load before meshing. `unique_block_types()` lists the
+types, and `block_counts()` pairs each type with its number of cells.
 
 ### Rendering
 
