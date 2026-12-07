@@ -9,6 +9,16 @@ cargo build --features gizmos   # include the debug gizmos
 
 Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
 
+The dev profile in `Cargo.toml` keeps line tables for the workspace crates
+(file and line numbers in panics and backtraces) and drops debug info for
+dependencies. This keeps `target/` small, since every test and example links
+all of Bevy. To inspect variables in a debugger, turn full debug info back on
+for one build:
+
+```sh
+cargo build --config 'profile.dev.debug=true'
+```
+
 ## Running the world editor
 
 ```sh
