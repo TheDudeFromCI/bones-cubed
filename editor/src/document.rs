@@ -11,6 +11,8 @@ use bevy::window::WindowCloseRequested;
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::schematic::format::EXTENSION;
 use bones_cubed::sqlite::{RequestId, SqliteWorld, Unsaved, WorldFileEvent};
+use bones_cubed::world::builtin::BuiltinContent;
+use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::generator::WorldGenerator;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::picking::PickableWorld;
@@ -770,7 +772,8 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
             queue,
             PickableWorld::default(),
         ));
-        frame_camera(world, editor.camera, pending.framing);
+        let framing = content_framing(world, pending.root).unwrap_or(pending.framing);
+        frame_camera(world, editor.camera, framing);
         editor.world_name = file_name(&pending.path);
         editor.recent.add(&pending.path);
         let action = if pending.create.is_some() {
@@ -805,6 +808,21 @@ pub(crate) fn despawn_world(world: &mut World, root: Entity) {
     // Chunk removal observers still need the BWorld while its children despawn.
     world.entity_mut(root).despawn_related::<Children>();
     world.despawn(root);
+}
+
+/// The camera framing of the world's chunks that hold more than air, or
+/// `None` if every chunk is empty.
+fn content_framing(world: &mut World, root: Entity) -> Option<(Vec3, f32)> {
+    let air = world.resource::<BuiltinContent>().air().clone();
+    let chunks: Vec<ChunkPos> = world
+        .query::<(&BChunk, &ChildOf)>()
+        .iter(world)
+        .filter(|(chunk, parent)| {
+            parent.parent() == root && chunk.block_counts().any(|(block, _)| *block != air)
+        })
+        .map(|(chunk, _)| chunk.pos())
+        .collect();
+    (!chunks.is_empty()).then(|| frame_chunks(&chunks))
 }
 
 fn frame_chunks(chunks: &[ChunkPos]) -> (Vec3, f32) {
@@ -1152,6 +1170,33 @@ mod tests {
         assert_ne!(reopened, root);
         assert_eq!(chunk_count(&app, reopened), 6);
         assert_eq!(block_at(&app, reopened, BlockPos::new(16, 0, 0)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_world_frames_the_chunks_with_blocks() {
+        use bevy_panorbit_camera::PanOrbitCamera;
+
+        let dir = temp_dir();
+        let mut app = editor();
+        // Two chunks high, with a floor in the lower one only.
+        select(
+            &mut app,
+            &dir.join("tall.sqlite"),
+            Some(NewWorld {
+                size: UVec3::new(1, 2, 1),
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        open_world(&mut app);
+        let camera = app.world().resource::<Editor>().camera();
+        let focus = app.world().get::<PanOrbitCamera>(camera).unwrap().focus;
+        assert_eq!(focus, Vec3::splat(8.0));
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();

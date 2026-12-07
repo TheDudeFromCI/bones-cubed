@@ -206,6 +206,7 @@ to edit and save a world headlessly.
 | [Schematics](docs/schematics.md) | Copying, saving and pasting boxes of blocks, markers, the `.b3schem` format. |
 | [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
 | [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |
+| [World Editor](docs/editor.md) | Running the editor: options, tools, shortcuts, schematics. |
 | [Architecture](docs/architecture.md) | Crate layout, plugins, system sets, data flow. |
 | [Contributing](docs/contributing.md) | Building, examples, tests, formatting. |
 
