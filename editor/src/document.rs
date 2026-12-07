@@ -726,6 +726,87 @@ mod tests {
     }
 
     #[test]
+    fn flood_fills_stay_in_the_selection_and_stop_at_other_blocks() {
+        use bones_cubed::edit::queue::EditEvent;
+        use bones_cubed::edit::shape::BlockBox;
+
+        use crate::actions::{FloodFill, flood_bounds};
+        use crate::tools::FLOOD_RADIUS;
+
+        let dir = temp_dir();
+        let mut app = editor();
+        select(
+            &mut app,
+            &dir.join("flood.sqlite"),
+            Some(NewWorld {
+                size: UVec3::new(3, 1, 2),
+                floor_height: 2,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        let block = |name: &str| {
+            app.world()
+                .resource::<ContentRegistry>()
+                .handle(&name.parse().unwrap())
+                .unwrap()
+                .clone()
+                .typed::<Block>()
+        };
+        let (grass, dirt) = (
+            block("<block:terrain:grass>"),
+            block("<block:terrain:dirt>"),
+        );
+        let fill = |app: &mut App, start: BlockPos, block: &Handle<Block>, selection| {
+            let bounds = flood_bounds(start, selection, FLOOD_RADIUS);
+            let world = app.world().get::<BWorld>(root).unwrap();
+            let chunks = bounds
+                .chunks()
+                .filter(|chunk| world.get_chunk(*chunk).is_some())
+                .collect();
+            let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+            let id = queue.push(FloodFill {
+                start,
+                block: block.clone(),
+                bounds,
+                chunks,
+            });
+            wait(app, "flood fill", |world| {
+                world.get::<EditQueue>(root).unwrap().is_idle()
+            });
+            let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+            match queue.poll() {
+                Some(EditEvent::Applied(applied, summary)) if applied == id => summary.changed,
+                event => panic!("unexpected {event:?}"),
+            }
+        };
+
+        // Inside a selection, the fill stays in it.
+        let selection = BlockBox::from_corners(BlockPos::new(-3, 0, -3), BlockPos::new(3, 1, 3));
+        assert_eq!(
+            fill(&mut app, BlockPos::new(0, 1, 0), &dirt, Some(selection)),
+            98
+        );
+        assert_eq!(block_at(&app, root, BlockPos::new(3, 0, 3)), dirt);
+        assert_eq!(block_at(&app, root, BlockPos::new(4, 0, 3)), grass);
+
+        // Outside it, the fill goes around the dirt, through the whole floor
+        // in reach, and not into the air above it.
+        let floor = 48 * 32 * 2;
+        let air = block_at(&app, root, BlockPos::new(0, 2, 0));
+        assert_eq!(
+            fill(&mut app, BlockPos::new(10, 0, 10), &air, None),
+            floor - 98
+        );
+        assert_eq!(block_at(&app, root, BlockPos::new(-16, 1, -16)), air);
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), dirt);
+        // Filling a block with itself changes nothing.
+        assert_eq!(fill(&mut app, BlockPos::new(0, 0, 0), &dirt, None), 0);
+    }
+
+    #[test]
     fn new_worlds_use_the_dialog_settings_and_reopen() {
         let dir = temp_dir();
         let path = dir.join("new.sqlite");
