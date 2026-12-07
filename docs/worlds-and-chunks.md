@@ -296,6 +296,12 @@ Loading a chunk the file already has is never refused, even outside the
 bounds. A request waits for earlier requests, loads, saves and deletions of
 the same chunk.
 
+`SqliteWorld::is_chunk_pending(pos)` is `true` while a `load` or
+`request_chunk` for the chunk is queued or in flight. `SqliteWorldPlugin`
+also makes `SqliteWorld` a chunk source for [edit queues](editing.md#chunks-and-clipping),
+which load and create the chunks their edits need this way. Their requests
+are not reported by `poll`.
+
 A generator implements `bones_cubed::world::generator::WorldGenerator`. It
 fills a new chunk, which starts as the world's air, before the chunk spawns.
 Without a generator, new chunks stay air. The world plugin registers

@@ -38,6 +38,9 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   between clips.
 - **Fixed actors** occupy one or more voxel cells and can be placed, removed, and
   interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
+- **Undoable edits**: queue shape fills, filters and fixed actor edits, with
+  undo and redo. Edits wait for their chunks to load. See
+  [Editing](docs/editing.md).
 - **Headless servers**: turn off the default `render` feature to load, edit
   and save worlds without rendering.
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
@@ -88,6 +91,8 @@ worlds at runtime, and build worlds in an editor.
       opens, with Safe and Force load modes per pack.
 - [x] Headless servers: a default `render` feature that can be turned off.
 - [x] Debug gizmos (`gizmos` feature).
+- [x] Queued, undoable edits (`bones_cubed::edit`): shapes, filters, fixed
+      actors, undo history.
 - [x] Workspace split into crates, on Bevy 0.20.
 
 ### Left to do
@@ -196,6 +201,7 @@ to edit and save a world headlessly.
 | [Getting Started](docs/getting-started.md) | Installation, the plugin, your first chunk. |
 | [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor`, `.pack` and `.bbmodel` files. |
 | [Worlds & Chunks](docs/worlds-and-chunks.md) | Coordinates, editing blocks, remeshing, picking, gizmos. |
+| [Editing](docs/editing.md) | Queued, undoable edits: shapes, filters, fixed actors, undo and redo. |
 | [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
 | [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |
 | [Architecture](docs/architecture.md) | Crate layout, plugins, system sets, data flow. |

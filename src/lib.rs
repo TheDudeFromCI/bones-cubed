@@ -4,6 +4,7 @@ use bevy::prelude::*;
 pub use bones_cubed_actor as actor;
 pub use bones_cubed_block as block;
 pub use bones_cubed_common as common;
+pub use bones_cubed_edit as edit;
 pub use bones_cubed_tileset as tileset;
 pub use bones_cubed_world as world;
 
@@ -19,7 +20,8 @@ impl Plugin for BonesCubedPlugin {
         app_.add_plugins(actor::ActorPlugin)
             .add_plugins(tileset::TilesetPlugin)
             .add_plugins(block::BlockPlugin)
-            .add_plugins(world::WorldPlugin);
+            .add_plugins(world::WorldPlugin)
+            .add_plugins(edit::EditPlugin);
 
         #[cfg(feature = "gizmos")]
         app_.add_plugins(utils::gizmos::B3GizmosPlugin);
