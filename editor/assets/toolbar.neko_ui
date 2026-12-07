@@ -30,7 +30,7 @@ var shape-mode = "fill";
 var palette-groups = [];
 var palette-selected = null;
 var palette-label = "Nothing selected";
-var palette-hovered = null;
+var palette-tooltip = null;
 
 // The clipboard, set by the editor.
 var has-selection = false;
@@ -152,6 +152,16 @@ style img +block-icon-image {
 style button +entry +hover { background-color: #2c394b; }
 style button +entry +selected { background-color: #344f90; }
 style p +fixed { color: #b9c7d8; }
+style div +palette-tooltip {
+  position: absolute;
+  max-width: 220px;
+  padding: 4px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 4px;
+  background-color: #101722;
+  global-z-index: 100;
+}
 
 style div +paste-panel {
   position: absolute;
@@ -190,9 +200,6 @@ layout div {
   width: 100%;
   height: 100%;
   flex-direction: column;
-  on changed($world-open) { set palette-hovered = null; }
-  on changed($dialog) { set palette-hovered = null; }
-  on changed($layer) { set palette-hovered = null; }
 
   // The root covers the window. Only the panels need a background.
   with div {
@@ -397,19 +404,15 @@ layout div {
 
   with div if $world-open && $dialog == "" {
     class palette;
-    on leave { set palette-hovered = null; }
     with p {
       font-size: 16px;
       line-break: nowrap;
       overflow: clip;
-      text: if $palette-hovered == null then $palette-label else $palette-hovered["label"];
+      text: $palette-label;
     }
     with text-input {
       placeholder: "Search blocks...";
-      on changed {
-        set palette-hovered = null;
-        emit { name: "search", value: $value };
-      }
+      on changed { emit { name: "search", value: $value }; }
     }
     with scroll-pane {
       id: "palette-scroll";
@@ -426,8 +429,8 @@ layout div {
               class entry;
               class block-icon if $item["icon"] != null;
               class selected if $item["index"] == $palette-selected;
-              on hover { set palette-hovered = $item; }
-              on leave if $palette-hovered["index"] == $item["index"] { set palette-hovered = null; }
+              on hover { emit { name: "palette-hover", value: $item["label"] }; }
+              on leave { emit { name: "palette-hover", value: null }; }
               on click { emit { name: "palette", value: $item["index"] }; }
               with img if $item["icon"] != null {
                 class block-icon-image;
@@ -443,6 +446,13 @@ layout div {
         with p if len($palette-groups) == 0 { class hint; text: "No blocks match"; }
       }
     }
+  }
+
+  with div if $world-open && $dialog == "" && $palette-tooltip != null {
+    class palette-tooltip;
+    right: $palette-tooltip["right"];
+    bottom: $palette-tooltip["bottom"];
+    with p { text: $palette-tooltip["label"]; }
   }
 
   // Lining up a paste: the schematic shows as a second world.

@@ -96,6 +96,7 @@ fn main() {
                 clipboard::use_clipboard,
                 save_indicator::track_saves,
                 tools::show_tools,
+                palette::show_tooltip,
                 clipboard::show_clipboard,
                 update_toolbar,
             )

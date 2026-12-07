@@ -1,11 +1,17 @@
-//! Renders the palette's block models into static UI textures.
+//! Renders palette models into static UI textures.
 
-use bevy::camera::primitives::Aabb;
+use std::f32::consts::PI;
+
+use bevy::camera::primitives::MeshAabb;
 use bevy::prelude::*;
+use bones_cubed::actor::asset::Actor;
+use bones_cubed::actor::blockbench::BlockbenchModel;
 use bones_cubed::block::asset::Block;
 use bones_cubed::block::models::culling::Culling;
 use bones_cubed::common::mesh::TerrainMesh;
+use bones_cubed::tileset::Tileset;
 use bones_cubed::tileset::material::UseTileset;
+use bones_cubed::world::fixed_actor::FixedActorTypes;
 use neko_maid::prelude::*;
 
 use crate::palette::Palette;
@@ -19,14 +25,27 @@ pub(crate) struct PendingIcon {
     block: AssetId<Block>,
 }
 
+enum IconMaterial {
+    Tileset(Handle<Tileset>),
+    ActorAtlas(Handle<Image>),
+}
+
 pub(crate) fn render_icons(
     mut commands: Commands,
     mut pending: Local<Option<PendingIcon>>,
     mut ready: MessageReader<Neko3dViewReady>,
     mut palette: ResMut<Palette>,
     blocks: Res<Assets<Block>>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (fixed_types, actors, models): (
+        Res<FixedActorTypes>,
+        Res<Assets<Actor>>,
+        Res<Assets<BlockbenchModel>>,
+    ),
+    (mut images, mut meshes, mut materials): (
+        ResMut<Assets<Image>>,
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<StandardMaterial>>,
+    ),
 ) {
     for result in ready.read() {
         if let Some(icon) = pending.as_ref()
@@ -43,33 +62,36 @@ pub(crate) fn render_icons(
     // NekoMaid releases the temporary scene on completion. Reuse the layer
     // for the next block and keep only the finished texture in the palette.
     // The visible palette can switch between pack blocks and schematic markers.
-    let Some((id, block)) = palette
+    let Some((entry, block)) = palette
         .entries
         .iter()
-        .filter(|entry| !entry.fixed && !palette.icons.contains_key(&entry.block.id()))
-        .find_map(|entry| {
-            blocks
-                .get(&entry.block)
-                .map(|block| (entry.block.id(), block))
-        })
+        .filter(|entry| !palette.icons.contains_key(&entry.block.id()))
+        .find_map(|entry| blocks.get(&entry.block).map(|block| (entry, block)))
     else {
         return;
     };
-    let Some(tileset) = block.model().tileset() else {
+    let id = entry.block.id();
+    let (geometry, pose) = if let Some(actor) = fixed_types.actor(&entry.block) {
+        let Some(model) = actors
+            .get(actor)
+            .and_then(|actor| models.get(actor.model()))
+        else {
+            return;
+        };
+        // Match the facing used by actor instances in the world.
+        let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
+        (actor_icon_mesh(model, &meshes), pose)
+    } else {
+        (block_icon_mesh(block), Transform::IDENTITY)
+    };
+    let Some((mesh, material, bounds)) = geometry
+        .and_then(|(mesh, material)| mesh.get_aabb().map(|bounds| (mesh, material, bounds)))
+    else {
         palette.icons.insert(id, None);
         return;
     };
-    let mut terrain = TerrainMesh::new();
-    block
-        .model()
-        .append_model(Culling::empty(), Transform::IDENTITY, &mut terrain);
-    let bounds = Aabb::enclosing(terrain.positions().iter().copied().map(Vec3::from));
-    let Some(bounds) = bounds.filter(|_| terrain.tri_count() > 0) else {
-        palette.icons.insert(id, None);
-        return;
-    };
-    let center = Vec3::from(bounds.center);
-    // Fit custom models as well as cubes, leaving padding around the icon.
+    let center = pose.transform_point(Vec3::from(bounds.center));
+    // Frame the model's bounds with padding, including tall actors and props.
     let distance = 3.0 * bounds.half_extents.length().max(0.1);
     let direction = Vec3::new(1.0, 0.85, 1.0).normalize();
     let camera =
@@ -77,11 +99,20 @@ pub(crate) fn render_icons(
 
     let view = Neko3dView::new(&mut images, UVec2::splat(ICON_SIZE), ICON_LAYER);
     let scene = view.spawn_once(&mut commands, camera, |scene| {
-        scene.spawn((
-            Mesh3d(meshes.add(terrain)),
-            UseTileset(tileset.clone()),
-            view.layers(),
-        ));
+        let mut model = scene.spawn((Mesh3d(meshes.add(mesh)), pose, view.layers()));
+        match material {
+            IconMaterial::Tileset(tileset) => {
+                model.insert(UseTileset(tileset));
+            }
+            IconMaterial::ActorAtlas(atlas) => {
+                model.insert(MeshMaterial3d(materials.add(StandardMaterial {
+                    base_color_texture: Some(atlas),
+                    alpha_mode: AlphaMode::Mask(0.05),
+                    perceptual_roughness: 1.0,
+                    ..default()
+                })));
+            }
+        }
         scene.spawn((
             DirectionalLight {
                 illuminance: 12_000.0,
@@ -92,4 +123,25 @@ pub(crate) fn render_icons(
         ));
     });
     *pending = Some(PendingIcon { scene, block: id });
+}
+
+fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
+    let tileset = block.model().tileset()?.clone();
+    let mut terrain = TerrainMesh::new();
+    block
+        .model()
+        .append_model(Culling::empty(), Transform::IDENTITY, &mut terrain);
+    (terrain.tri_count() > 0).then(|| (terrain.into(), IconMaterial::Tileset(tileset)))
+}
+
+fn actor_icon_mesh(model: &BlockbenchModel, meshes: &Assets<Mesh>) -> Option<(Mesh, IconMaterial)> {
+    if !model.has_geometry() {
+        return None;
+    }
+    // The model's vertices are already in the bind pose. Remove the skinning
+    // attributes from this copy so it can render without an animated rig.
+    let mut mesh = meshes.get(model.mesh())?.clone();
+    mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
+    mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
+    Some((mesh, IconMaterial::ActorAtlas(model.atlas().clone())))
 }

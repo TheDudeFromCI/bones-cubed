@@ -2,6 +2,8 @@
 
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use bevy::window::PrimaryWindow;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
@@ -26,7 +28,7 @@ pub(crate) struct Palette {
     pub selected: Option<usize>,
     /// Only entries whose name or pack contains this are listed.
     pub search: String,
-    /// Cached captures by block, including blocks with no renderable geometry.
+    /// Cached captures by backing block, including entries with no geometry.
     pub icons: HashMap<AssetId<Block>, Option<Handle<Image>>>,
     /// Every pack has loaded or failed, and the palette is complete.
     built: bool,
@@ -189,6 +191,51 @@ pub(crate) fn build_palette(
     palette.selected = (!entries.is_empty()).then_some(0);
     palette.entries = entries;
     palette.built = true;
+}
+
+/// The tooltip lives outside the scroll pane so the pane cannot clip it.
+pub(crate) fn show_tooltip(
+    mut hover: Local<Option<(Entity, String)>>,
+    mut events: MessageReader<NekoEvent>,
+    nodes: Query<(&ComputedNode, &UiGlobalTransform)>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut toolbar: Single<&mut NekoUITree>,
+) {
+    for event in events.read() {
+        if event.value.get("name").and_then(Value::as_str) != Some("palette-hover") {
+            continue;
+        }
+        let Some(entity) = event.element else {
+            continue;
+        };
+        if let Some(name) = event.value.get("value").and_then(Value::as_str) {
+            *hover = Some((entity, name.to_owned()));
+        } else if hover
+            .as_ref()
+            .is_some_and(|(current, _)| *current == entity)
+        {
+            *hover = None;
+        }
+    }
+
+    let tooltip = hover.as_ref().and_then(|(entity, name)| {
+        let (node, position) = nodes.get(*entity).ok()?;
+        let inverse_scale = node.inverse_scale_factor();
+        let right = (window.physical_width() as f32 - position.translation.x - node.size().x / 2.0)
+            * inverse_scale;
+        let bottom = (window.physical_height() as f32 - position.translation.y
+            + node.size().y / 2.0)
+            * inverse_scale;
+        Some(Value::dict([
+            ("label", Value::from(name.as_str())),
+            ("right", Value::from(Val::Px(right.max(8.0)))),
+            ("bottom", Value::from(Val::Px(bottom + 6.0))),
+        ]))
+    });
+    if tooltip.is_none() {
+        *hover = None;
+    }
+    toolbar.set_var("palette-tooltip", tooltip.unwrap_or(Value::Null));
 }
 
 #[cfg(test)]
