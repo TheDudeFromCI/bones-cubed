@@ -79,6 +79,15 @@ gizmos = ["render", "bones-cubed-world/gizmos"]
 # Individual tool settings can still be overridden by setting the appropriate fields in the `B3GizmosSettings` resource.
 gizmos-all = ["gizmos", "bones-cubed-world/gizmos-all"]
 
+# Keep dev builds small: every test and example links all of Bevy, and full
+# debug info makes each binary over 1 GB. Only applies when building this
+# workspace, not to projects that depend on it.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [[example]]
 name = "save_load"
 required-features = ["render", "sqlite"]

@@ -84,7 +84,7 @@ pub struct SqliteWorldPlugin;
 impl Plugin for SqliteWorldPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Last, runtime::update)
-            .add_observer(runtime::warn_on_chunk_despawn);
+            .add_observer(runtime::record_deletion);
     }
 }
 
@@ -92,13 +92,16 @@ impl Plugin for SqliteWorldPlugin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RequestId(u64);
 
-/// Result of an operation requested through the world file resource.
+/// Result of an operation requested through a [`SqliteWorld`].
 #[derive(Debug)]
 pub enum WorldFileEvent {
     Opened(Result<()>),
     Saved(RequestId, Result<()>),
     Loaded(RequestId, Result<Entity>),
     Unloaded(RequestId, Result<()>),
+    /// The world closed. On success, every chunk and actor of the world has
+    /// been unloaded and the file is no longer open.
+    Closed(RequestId, Result<()>),
     /// The actor's footprint could not be restored when its chunks loaded.
     FixedActorFailed(RequestId, WorldFileError),
 }
@@ -111,12 +114,14 @@ pub enum PackLoadMode {
     Force,
 }
 
-/// Overrides the default pack mode and names pack handles to wait for.
+/// Overrides the default pack mode, names pack handles to wait for, and
+/// chooses the air block.
 #[derive(Default)]
 pub struct PackLoadOptions {
     default_mode: PackLoadMode,
     modes: HashMap<String, PackLoadMode>,
     wait_for: Vec<Handle<Pack>>,
+    air: Option<Handle<Block>>,
 }
 
 impl PackLoadOptions {
@@ -136,6 +141,13 @@ impl PackLoadOptions {
         self
     }
 
+    /// Uses this block instead of the built-in `<block:bones3:air>` when
+    /// saving one-cell markers and replacing missing blocks.
+    pub fn with_air(mut self, air: Handle<Block>) -> Self {
+        self.air = Some(air);
+        self
+    }
+
     fn mode(&self, name: &str) -> PackLoadMode {
         self.modes.get(name).copied().unwrap_or(self.default_mode)
     }
@@ -146,14 +158,22 @@ enum OpenState {
     Validating(Manifest),
     Ready(Arc<HashSet<ContentId>>),
     Failed,
+    /// Waiting for the worker threads to stop.
+    Closing(RequestId),
+    Closed,
 }
 
-/// Connects one world entity to a SQLite file. Keep required pack handles alive
-/// and poll results from this resource.
-#[derive(Resource)]
+/// Connects a world to a SQLite file. Insert it on the [`BWorld`] entity it
+/// saves and loads, keep required pack handles alive, and poll results from
+/// it. Each world can have its own file open at the same time.
+///
+/// [`BWorld`]: crate::world::world::BWorld
+#[derive(Component)]
 pub struct SqliteWorld {
+    /// The entity this file is inserted on, set before each update.
     world: Entity,
-    air: Handle<Block>,
+    /// Set from the pack options, or from the built-in air on the first update.
+    air: Option<Handle<Block>>,
     open_state: OpenState,
     pack_options: PackLoadOptions,
     jobs: Sender<Job>,
@@ -169,6 +189,10 @@ pub struct SqliteWorld {
     fixed_rows: HashMap<ActorUuid, ActorRow>,
     saved_actor_chunks: HashMap<ActorUuid, ChunkPos>,
     pending_deletes: HashSet<ActorUuid>,
+    pending_chunk_deletes: HashSet<ChunkPos>,
+    chunk_index: HashSet<ChunkPos>,
+    /// The worker threads have stopped and closed their connections.
+    worker_stopped: bool,
     saves: HashMap<RequestId, runtime::InFlightSave>,
     auto_save: Option<AutoSave>,
     tracked_changes: bool,
@@ -178,6 +202,7 @@ enum Request {
     Save(SaveSelection),
     Load(ChunkPos),
     Unload(ChunkPos),
+    Close,
 }
 
 enum SaveSelection {
@@ -198,46 +223,35 @@ enum Job {
 struct ReadJob(RequestId, ChunkPos, Arc<HashSet<ContentId>>);
 
 enum Reply {
-    Opened(Result<Manifest>),
+    Opened(Result<(Manifest, Vec<ChunkPos>)>),
+    /// The worker threads stopped and closed their connections.
+    Closed,
     Saved(RequestId, Result<()>),
     Loaded(RequestId, Result<LoadBatch>),
 }
 
 impl SqliteWorld {
-    /// Opens or creates a world on a worker thread. The air block is used
-    /// when saving one-cell markers placed directly into a chunk.
-    pub fn open(path: impl Into<PathBuf>, world: Entity, air: Handle<Block>) -> Result<Self> {
-        Self::open_with_options(path, world, air, PackLoadOptions::default())
+    /// Opens or creates a world on a worker thread. One-cell markers placed
+    /// directly into a chunk are saved as the built-in `<block:bones3:air>`.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
+        Self::open_with_options(path, PackLoadOptions::default())
     }
 
     /// Opens a world with explicit pack load options.
     pub fn open_with_options(
         path: impl Into<PathBuf>,
-        world: Entity,
-        air: Handle<Block>,
         pack_options: PackLoadOptions,
     ) -> Result<Self> {
-        Self::start(path.into(), world, air, pack_options, true)
+        Self::start(path.into(), pack_options, true)
     }
 
     /// Opens an existing world without creating or initializing a file.
     /// Supported older world versions are still migrated on open.
-    pub fn open_existing(
-        path: impl Into<PathBuf>,
-        world: Entity,
-        air: Handle<Block>,
-        pack_options: PackLoadOptions,
-    ) -> Result<Self> {
-        Self::start(path.into(), world, air, pack_options, false)
+    pub fn open_existing(path: impl Into<PathBuf>, pack_options: PackLoadOptions) -> Result<Self> {
+        Self::start(path.into(), pack_options, false)
     }
 
-    fn start(
-        path: PathBuf,
-        world: Entity,
-        air: Handle<Block>,
-        pack_options: PackLoadOptions,
-        create: bool,
-    ) -> Result<Self> {
+    fn start(path: PathBuf, mut pack_options: PackLoadOptions, create: bool) -> Result<Self> {
         let (jobs, input) = unbounded();
         let (output, replies) = unbounded();
         let (reads, read_input) = unbounded::<ReadJob>();
@@ -245,74 +259,91 @@ impl SqliteWorld {
         thread::Builder::new()
             .name("bones-cubed-sqlite".into())
             .spawn(move || {
-                let mut storage = match Storage::open(&path, create) {
-                    Ok(storage) => storage,
-                    Err(error) => {
-                        let _ = output.send(Reply::Opened(Err(error)));
-                        return;
-                    }
-                };
-                let manifest = match storage.manifest() {
-                    Ok(manifest) => manifest,
-                    Err(error) => {
-                        let _ = output.send(Reply::Opened(Err(error)));
-                        return;
-                    }
-                };
-                let mut reader = match Storage::open_reader(&path) {
-                    Ok(reader) => reader,
-                    Err(error) => {
-                        let _ = output.send(Reply::Opened(Err(error)));
-                        return;
-                    }
-                };
-                let read_output = output.clone();
-                if let Err(error) = thread::Builder::new()
-                    .name("bones-cubed-sqlite-reader".into())
-                    .spawn(move || {
-                        while let Ok(ReadJob(id, pos, missing)) = read_input.recv() {
-                            let result = reader.load(pos, &missing, false);
-                            let reply = match result {
-                                Ok(batch) if !batch.deleted_actors.is_empty() => {
-                                    // Only the writer deletes rows. Re-read in
-                                    // its transaction before applying changes.
-                                    if writes
-                                        .send(Job::DeleteMissing(ReadJob(id, pos, missing)))
-                                        .is_ok()
-                                    {
-                                        continue;
-                                    }
-                                    Reply::Loaded(id, Err(WorldFileError::Disconnected))
-                                }
-                                result => Reply::Loaded(id, result),
-                            };
-                            if read_output.send(reply).is_err() {
-                                break;
-                            }
-                        }
-                    })
-                {
-                    let _ = output.send(Reply::Opened(Err(error.into())));
-                    return;
-                }
-                if output.send(Reply::Opened(Ok(manifest))).is_err() {
-                    return;
-                }
-                while let Ok(job) = input.recv() {
-                    let reply = match job {
-                        Job::Save(id, batch) => Reply::Saved(id, storage.save(batch)),
-                        Job::DeleteMissing(ReadJob(id, pos, force_missing)) => {
-                            Reply::Loaded(id, storage.load(pos, &force_missing, true))
+                let stopped = output.clone();
+                // Every exit path reports that the worker stopped, so closing
+                // a world that failed to open can complete too.
+                (move || {
+                    let mut storage = match Storage::open(&path, create) {
+                        Ok(storage) => storage,
+                        Err(error) => {
+                            let _ = output.send(Reply::Opened(Err(error)));
+                            return;
                         }
                     };
-                    if output.send(reply).is_err() {
-                        break;
+                    let manifest = match storage
+                        .manifest()
+                        .and_then(|manifest| Ok((manifest, storage.chunk_positions()?)))
+                    {
+                        Ok(manifest) => manifest,
+                        Err(error) => {
+                            let _ = output.send(Reply::Opened(Err(error)));
+                            return;
+                        }
+                    };
+                    let mut reader = match Storage::open_reader(&path) {
+                        Ok(reader) => reader,
+                        Err(error) => {
+                            let _ = output.send(Reply::Opened(Err(error)));
+                            return;
+                        }
+                    };
+                    let read_output = output.clone();
+                    let reader = match thread::Builder::new()
+                        .name("bones-cubed-sqlite-reader".into())
+                        .spawn(move || {
+                            while let Ok(ReadJob(id, pos, missing)) = read_input.recv() {
+                                let result = reader.load(pos, &missing, false);
+                                let reply = match result {
+                                    Ok(batch) if !batch.deleted_actors.is_empty() => {
+                                        // Only the writer deletes rows. Re-read
+                                        // in its transaction before applying
+                                        // changes.
+                                        if writes
+                                            .send(Job::DeleteMissing(ReadJob(id, pos, missing)))
+                                            .is_ok()
+                                        {
+                                            continue;
+                                        }
+                                        Reply::Loaded(id, Err(WorldFileError::Disconnected))
+                                    }
+                                    result => Reply::Loaded(id, result),
+                                };
+                                if read_output.send(reply).is_err() {
+                                    break;
+                                }
+                            }
+                        }) {
+                        Ok(reader) => reader,
+                        Err(error) => {
+                            let _ = output.send(Reply::Opened(Err(error.into())));
+                            return;
+                        }
+                    };
+                    if output.send(Reply::Opened(Ok(manifest))).is_err() {
+                        return;
                     }
-                }
+                    while let Ok(job) = input.recv() {
+                        let reply = match job {
+                            Job::Save(id, batch) => Reply::Saved(id, storage.save(batch)),
+                            Job::DeleteMissing(ReadJob(id, pos, force_missing)) => {
+                                Reply::Loaded(id, storage.load(pos, &force_missing, true))
+                            }
+                        };
+                        // Keep writing after the file is dropped, so every
+                        // write already sent still commits.
+                        let _ = output.send(reply);
+                    }
+                    // Both job senders are gone once the reader stops, so the
+                    // reader has already finished or is about to.
+                    drop(input);
+                    drop(storage);
+                    let _ = reader.join();
+                })();
+                let _ = stopped.send(Reply::Closed);
             })?;
         Ok(Self {
-            world,
-            air,
+            world: Entity::PLACEHOLDER,
+            air: pack_options.air.take(),
             open_state: OpenState::Opening,
             pack_options,
             jobs,
@@ -328,6 +359,9 @@ impl SqliteWorld {
             fixed_rows: HashMap::new(),
             saved_actor_chunks: HashMap::new(),
             pending_deletes: HashSet::new(),
+            pending_chunk_deletes: HashSet::new(),
+            chunk_index: HashSet::new(),
+            worker_stopped: false,
             saves: HashMap::new(),
             auto_save: None,
             tracked_changes: false,
@@ -372,9 +406,45 @@ impl SqliteWorld {
         self.request(Request::Unload(chunk))
     }
 
+    /// Saves pending changes if auto-save is enabled, unloads every chunk and
+    /// actor of the world, and closes the file. Requests made before this one
+    /// finish first. Requests made after it fail with
+    /// [`WorldFileError::NotOpen`]. The world entity itself is not despawned.
+    ///
+    /// When auto-save is disabled, unsaved changes are discarded with a
+    /// warning. Remove the component after [`WorldFileEvent::Closed`].
+    pub fn close(&mut self) -> RequestId {
+        self.request(Request::Close)
+    }
+
+    /// Whether the world file has a saved chunk at this position. This reads
+    /// an index kept in memory, filled when the world opens and updated by
+    /// saves and deletions. It is empty until the world has opened.
+    pub fn contains_chunk(&self, pos: ChunkPos) -> bool {
+        self.chunk_index.contains(&pos)
+    }
+
+    /// Every chunk position saved in the world file, in no particular order.
+    /// See [`Self::contains_chunk`].
+    pub fn chunk_positions(&self) -> impl ExactSizeIterator<Item = ChunkPos> + '_ {
+        self.chunk_index.iter().copied()
+    }
+
+    /// Whether the world has opened and has not started closing.
+    pub fn is_open(&self) -> bool {
+        matches!(self.open_state, OpenState::Ready(_))
+    }
+
     /// Returns the next completed operation, if any.
     pub fn poll(&mut self) -> Option<WorldFileEvent> {
         self.events.pop_front()
+    }
+
+    /// The air block, set on the first update when the options named none.
+    fn air(&self) -> &Handle<Block> {
+        self.air
+            .as_ref()
+            .expect("the SQLite runtime sets the air block before using it")
     }
 
     fn request(&mut self, request: Request) -> RequestId {
@@ -391,12 +461,6 @@ impl SqliteWorld {
             .expect("too many SQLite world requests");
         id
     }
-}
-
-/// Lists the saved chunk positions in an existing world without migrating it.
-/// This reads the SQLite file synchronously.
-pub fn list_world_chunks(path: impl AsRef<Path>) -> Result<Vec<ChunkPos>> {
-    Storage::open_reader(path.as_ref())?.chunk_positions()
 }
 
 /// Copies a SQLite world to a writable path, including committed WAL data.

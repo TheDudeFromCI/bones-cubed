@@ -39,9 +39,10 @@ use bones_cubed::sqlite::{
     WorldFileError,
     WorldFileEvent,
     copy_world,
-    list_world_chunks,
 };
+use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::deletion::MarkedForDeletion;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::param::BChunkWriter;
@@ -174,7 +175,7 @@ fn event(app: &mut App) -> WorldFileEvent {
     let start = Instant::now();
     loop {
         app.update();
-        if let Some(event) = app.world_mut().resource_mut::<SqliteWorld>().poll() {
+        if let Some(event) = file_mut(app).poll() {
             return event;
         }
         assert!(
@@ -196,7 +197,9 @@ fn open_with_options(
     air: Handle<Block>,
     options: PackLoadOptions,
 ) -> Result<(), WorldFileError> {
-    app.insert_resource(SqliteWorld::open_with_options(path, parent, air, options).unwrap());
+    app.world_mut()
+        .entity_mut(parent)
+        .insert(SqliteWorld::open_with_options(path, options.with_air(air)).unwrap());
     let WorldFileEvent::Opened(result) = event(app) else {
         panic!("expected open completion");
     };
@@ -211,7 +214,7 @@ fn save_result(app: &mut App, request: RequestId) -> Result<(), WorldFileError> 
 }
 
 fn saved(app: &mut App) {
-    let mut file = app.world_mut().resource_mut::<SqliteWorld>();
+    let mut file = file_mut(app);
     let world = file.save_world();
     let actors = file.save_actors();
     save_result(app, world).unwrap();
@@ -219,15 +222,49 @@ fn saved(app: &mut App) {
 }
 
 fn load(app: &mut App, pos: ChunkPos) -> Result<Entity, WorldFileError> {
-    let request = app.world_mut().resource_mut::<SqliteWorld>().load(pos);
+    let request = file_mut(app).load(pos);
     match event(app) {
         WorldFileEvent::Loaded(id, result) if id == request => result,
         other => panic!("unexpected load event: {other:?}"),
     }
 }
 
+/// The only open world file in single-world tests.
+fn file_entity(app: &mut App) -> Entity {
+    let ecs = app.world_mut();
+    ecs.query_filtered::<Entity, With<SqliteWorld>>()
+        .single(ecs)
+        .expect("one SQLite world")
+}
+
+fn file_mut(app: &mut App) -> Mut<'_, SqliteWorld> {
+    let entity = file_entity(app);
+    app.world_mut().get_mut::<SqliteWorld>(entity).unwrap()
+}
+
+fn file_ref(app: &App) -> &SqliteWorld {
+    let mut files = app
+        .world()
+        .iter_entities()
+        .filter_map(|entity| entity.get::<SqliteWorld>());
+    let file = files.next().expect("one SQLite world");
+    assert!(files.next().is_none(), "one SQLite world");
+    file
+}
+
+fn delete(app: &mut App, entity: Entity) {
+    app.world_mut().entity_mut(entity).insert(MarkedForDeletion);
+    app.world_mut().despawn(entity);
+}
+
+fn chunk_positions(app: &App) -> Vec<ChunkPos> {
+    let mut positions: Vec<_> = file_ref(app).chunk_positions().collect();
+    positions.sort_by_key(|pos| (pos.x, pos.y, pos.z));
+    positions
+}
+
 fn unload(app: &mut App, pos: ChunkPos) {
-    let request = app.world_mut().resource_mut::<SqliteWorld>().unload(pos);
+    let request = file_mut(app).unload(pos);
     match event(app) {
         WorldFileEvent::Unloaded(id, result) if id == request => result.unwrap(),
         other => panic!("unexpected unload event: {other:?}"),
@@ -242,21 +279,14 @@ fn existing_world_open_does_not_create_or_initialize_files() {
     let mut app = application(false);
     let parent = app.world_mut().spawn(BWorld::default()).id();
 
-    assert!(list_world_chunks(&path).is_err());
     assert!(!path.exists());
     for exists in [false, true] {
         if exists {
             std::fs::File::create(&path).unwrap();
         }
-        app.insert_resource(
-            SqliteWorld::open_existing(
-                &path,
-                parent,
-                Handle::default(),
-                PackLoadOptions::default(),
-            )
-            .unwrap(),
-        );
+        app.world_mut()
+            .entity_mut(parent)
+            .insert(SqliteWorld::open_existing(&path, PackLoadOptions::default()).unwrap());
         assert!(matches!(event(&mut app), WorldFileEvent::Opened(Err(_))));
         if exists {
             assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
@@ -343,8 +373,9 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     app.world_mut().entity_mut(moving).insert(Legacy(7));
     app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
     app.world_mut().get_mut::<Health>(fixed).unwrap().0 = 43;
+    assert_eq!(chunk_positions(&app), []);
     saved(&mut app);
-    assert_eq!(list_world_chunks(&path).unwrap(), [lower, upper]);
+    assert_eq!(chunk_positions(&app), [lower, upper]);
 
     app.world_mut()
         .get_mut::<Transform>(moving)
@@ -421,10 +452,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
             .get_fixed_actor(anchor.local_pos())
             .is_none()
     );
-    let request = app
-        .world_mut()
-        .resource_mut::<SqliteWorld>()
-        .save_chunks([lower]);
+    let request = file_mut(&mut app).save_chunks([lower]);
     save_result(&mut app, request).unwrap();
     let top = load(&mut app, upper).unwrap();
     let ecs = app.world_mut();
@@ -487,7 +515,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     )
     .unwrap();
     app.world_mut().get_mut::<Health>(restored).unwrap().0 = 12;
-    let request = app.world_mut().resource_mut::<SqliteWorld>().save_actors();
+    let request = file_mut(&mut app).save_actors();
     assert!(save_result(&mut app, request).is_err());
     assert!(app.world().get::<Unsaved>(restored).is_some());
     db.execute_batch("DROP TRIGGER fail_actor_update;").unwrap();
@@ -533,7 +561,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     assert_eq!(ecs.get::<Health>(restored).unwrap().0, 12);
     saved(&mut app);
 
-    app.world_mut().despawn(restored);
+    delete(&mut app, restored);
     let start = Instant::now();
     loop {
         app.update();
@@ -578,11 +606,84 @@ fn capture_warnings() -> (LogCapture, tracing::subscriber::DefaultGuard) {
     (capture, tracing::subscriber::set_default(subscriber))
 }
 
-#[test]
-fn directly_despawning_a_chunk_warns_about_deleted_actors() {
-    let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
+fn temp_world(prefix: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bones-cubed-{prefix}-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("world.sqlite");
+    (dir, path)
+}
+
+fn count_rows(db: &rusqlite::Connection, sql: &str) -> i64 {
+    db.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn actor_row_exists(db: &rusqlite::Connection, uuid: ActorUuid) -> bool {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM actors WHERE uuid = ?1)",
+        [*uuid.0.as_bytes()],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+/// Runs frames until the condition holds, failing after a timeout.
+fn wait_for(app: &mut App, what: &str, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    loop {
+        app.update();
+        if condition() {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out: {what}"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs enough frames for any queued deletion to reach the database.
+fn settle(app: &mut App) {
+    for _ in 0 .. 20 {
+        app.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn place_door(app: &mut App, world: Entity, anchor: BlockPos, air: Handle<Block>) -> Entity {
+    let ecs = app.world_mut();
+    let door = ecs
+        .resource::<AssetServer>()
+        .load("placement/actors/door.actor");
+    let marker = ecs.resource_scope(|ecs, mut types: Mut<FixedActorTypes>| {
+        types.register_sized(
+            &mut ecs.resource_mut::<Assets<Block>>(),
+            door,
+            "Door",
+            UVec3::new(1, 2, 1),
+        )
+    });
+    ecs.run_system_once_with(
+        move |In((world, marker, air)): In<(Entity, Handle<Block>, Handle<Block>)>,
+              worlds: Query<&BWorld>,
+              mut chunks: BChunkWriter| {
+            chunks.try_place_fixed_actor(
+                worlds.get(world).unwrap(),
+                anchor,
+                &marker,
+                &air,
+                ActorUuid::default(),
+            )
+        },
+        (world, marker, air),
+    )
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+fn despawning_without_a_mark_unloads_and_keeps_saved_rows() {
+    let (dir, path) = temp_world("unload");
     let mut app = application(true);
     let ecs = app.world_mut();
     let server = ecs.resource::<AssetServer>();
@@ -593,21 +694,430 @@ fn directly_despawning_a_chunk_warns_about_deleted_actors() {
     let chunk = ecs
         .spawn((ChildOf(world), BChunk::new(pos, air.clone())))
         .id();
-    ecs.spawn((ChildOf(chunk), ActorInstance(proto)));
+    let child = ecs
+        .spawn((ChildOf(chunk), ActorInstance(proto.clone())))
+        .id();
+    let child_uuid = *ecs.get::<ActorUuid>(child).unwrap();
+    let free = ecs
+        .spawn((
+            ChildOf(world),
+            ActorInstance(proto),
+            Transform::from_translation(pos.as_vec3() * 16.0 + 1.0),
+        ))
+        .id();
+    let free_uuid = *ecs.get::<ActorUuid>(free).unwrap();
     open(&mut app, &path, world, air);
     saved(&mut app);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM actors"), 2);
 
-    let (capture, _logs) = capture_warnings();
+    // A single actor despawned without a mark is unloaded.
+    app.world_mut().despawn(free);
+    settle(&mut app);
+    assert!(actor_row_exists(&db, free_uuid));
+
+    // So is a chunk and the actors despawned with it.
     app.world_mut().despawn(chunk);
-    let bytes = capture.0.lock().unwrap();
-    let messages = String::from_utf8_lossy(&bytes);
+    settle(&mut app);
+    assert!(actor_row_exists(&db, child_uuid));
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM chunks"), 1);
+    assert!(file_ref(&app).contains_chunk(pos));
+
+    let reloaded = load(&mut app, pos).unwrap();
+    let ecs = app.world_mut();
+    let mut actors = ecs.query::<(&ActorUuid, &ChildOf)>();
+    let uuids: Vec<_> = actors.iter(ecs).map(|(uuid, _)| *uuid).collect();
+    assert!(uuids.contains(&child_uuid));
     assert!(
-        messages.contains(&format!(
-            "SQLite chunk {pos} despawned without SqliteWorld::unload. This will delete 1 actor(s)."
-        )),
-        "{messages}"
+        uuids.contains(&free_uuid),
+        "both actors are saved in the chunk"
+    );
+    assert!(ecs.get_entity(reloaded).is_ok());
+
+    // Despawning the whole world entity unloads everything.
+    app.world_mut().despawn(world);
+    settle(&mut app);
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM actors"), 2);
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM chunks"), 1);
+
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn marked_actors_and_chunks_are_deleted() {
+    let (dir, path) = temp_world("delete");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let lower = ChunkPos::default();
+    let upper = ChunkPos::new(0, 1, 0);
+    let other = ChunkPos::new(5, 0, 0);
+    let world = ecs.spawn(BWorld::default()).id();
+    let lower_chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(lower, air.clone())))
+        .id();
+    let upper_chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(upper, air.clone())))
+        .id();
+    let other_chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(other, air.clone())))
+        .id();
+    let spawn_actor = |ecs: &mut World, parent: Entity, at: Vec3| {
+        let entity = ecs
+            .spawn((
+                ChildOf(parent),
+                ActorInstance(proto.clone()),
+                Transform::from_translation(at),
+            ))
+            .id();
+        (entity, *ecs.get::<ActorUuid>(entity).unwrap())
+    };
+    let (kept, kept_uuid) = spawn_actor(ecs, other_chunk, Vec3::splat(1.0));
+    let (removed, removed_uuid) = spawn_actor(ecs, other_chunk, Vec3::splat(2.0));
+    let (_, child_uuid) = spawn_actor(ecs, upper_chunk, Vec3::splat(3.0));
+    // Saved in the upper chunk, but parented to the world, so it outlives it.
+    let (free, free_uuid) = spawn_actor(ecs, world, Vec3::new(4.0, 20.0, 4.0));
+    let door = place_door(&mut app, world, BlockPos::new(1, 15, 2), air.clone());
+    let door_uuid = *app.world().get::<ActorUuid>(door).unwrap();
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM actors"), 5);
+    assert_eq!(chunk_positions(&app), [lower, upper, other]);
+
+    delete(&mut app, removed);
+    wait_for(&mut app, "actor row deleted", || {
+        !actor_row_exists(&db, removed_uuid)
+    });
+    assert!(actor_row_exists(&db, kept_uuid));
+    assert!(app.world().get_entity(kept).is_ok());
+
+    delete(&mut app, upper_chunk);
+    wait_for(&mut app, "chunk row deleted", || {
+        count_rows(&db, "SELECT count(*) FROM chunks") == 2
+    });
+    assert!(!actor_row_exists(&db, child_uuid));
+    assert!(
+        !actor_row_exists(&db, door_uuid),
+        "a fixed actor crossing into the chunk is deleted with it"
+    );
+    assert!(actor_row_exists(&db, free_uuid));
+    assert!(app.world().get_entity(free).is_ok());
+    assert!(app.world().get_entity(door).is_err());
+    assert!(app.world().get_entity(lower_chunk).is_ok());
+    let file = file_ref(&app);
+    assert!(!file.contains_chunk(upper));
+    assert!(file.contains_chunk(lower));
+    assert!(
+        matches!(load(&mut app, upper), Err(WorldFileError::MissingChunk(pos)) if pos == upper)
     );
 
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn chunk_index_tracks_open_saves_and_deletions() {
+    let (dir, path) = temp_world("index");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let air: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/air.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air.clone());
+    assert_eq!(chunk_positions(&app), []);
+
+    let a = ChunkPos::new(-1, 0, 2);
+    let b = ChunkPos::new(3, -4, 0);
+    for pos in [a, b] {
+        app.world_mut()
+            .spawn((ChildOf(world), BChunk::new(pos, air.clone())));
+    }
+    app.update();
+    assert_eq!(chunk_positions(&app), [], "unsaved chunks are not indexed");
+    saved(&mut app);
+    assert_eq!(chunk_positions(&app), [a, b]);
+    assert_eq!(file_ref(&app).chunk_positions().len(), 2);
+    drop(app);
+
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let air: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/air.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air);
+    assert_eq!(chunk_positions(&app), [a, b]);
+    let chunk = load(&mut app, b).unwrap();
+    delete(&mut app, chunk);
+    let start = Instant::now();
+    while file_ref(&app).contains_chunk(b) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "chunk stayed indexed"
+        );
+        app.update();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(chunk_positions(&app), [a]);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn closed(app: &mut App, request: RequestId) -> Result<(), WorldFileError> {
+    match event(app) {
+        WorldFileEvent::Closed(id, result) if id == request => result,
+        other => panic!("unexpected close event: {other:?}"),
+    }
+}
+
+#[test]
+fn close_waits_saves_unloads_and_releases_the_file() {
+    let (dir, path) = temp_world("close");
+    let wal = dir.join("world.sqlite-wal");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    let pos = ChunkPos::default();
+    let chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(pos, air.clone())))
+        .id();
+    let actor = ecs.spawn((ChildOf(world), ActorInstance(proto))).id();
+    open(&mut app, &path, world, air.clone());
+    saved(&mut app);
+
+    // With auto-save, closing saves pending edits first. Requests queued
+    // before the close finish first; those after it fail.
+    let cell = LocalPos::new(4, 5, 6);
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            chunks.chunk_mut(chunk).unwrap().set_block(cell, &dirt);
+        })
+        .unwrap();
+    app.world_mut().get_mut::<Health>(actor).unwrap().0 = 7;
+    let mut file = file_mut(&mut app);
+    file.set_auto_save(Some(AutoSave {
+        delay: Duration::from_secs(3600),
+        max_delay: Duration::from_secs(3600),
+        max_batch_size: NonZeroUsize::new(16).unwrap(),
+    }));
+    let save = file.save_actors();
+    let close = file.close();
+    let late = file.load(pos);
+    assert!(file.is_open());
+    save_result(&mut app, save).unwrap();
+    closed(&mut app, close).unwrap();
+    match event(&mut app) {
+        WorldFileEvent::Loaded(id, Err(WorldFileError::NotOpen)) if id == late => {}
+        other => panic!("unexpected event after close: {other:?}"),
+    }
+    assert!(!file_ref(&app).is_open());
+    assert!(app.world().get_entity(chunk).is_err());
+    assert!(app.world().get_entity(actor).is_err());
+    assert!(app.world().get_entity(world).is_ok());
+    assert!(
+        !wal.exists(),
+        "the last connection closed and removed the WAL"
+    );
+    app.world_mut().entity_mut(world).remove::<SqliteWorld>();
+
+    // Reopen: the edits were saved. Without auto-save, closing discards
+    // unsaved edits and keeps the saved rows.
+    open(&mut app, &path, world, air.clone());
+    let chunk = load(&mut app, pos).unwrap();
+    let ecs = app.world_mut();
+    assert_eq!(
+        ecs.get::<BChunk>(chunk)
+            .unwrap()
+            .get_block(cell)
+            .path()
+            .unwrap()
+            .path()
+            .to_str(),
+        Some("terrain/blocks/dirt.block")
+    );
+    let mut actors = ecs.query_filtered::<&Health, With<ActorInstance>>();
+    assert_eq!(actors.single(ecs).unwrap().0, 7);
+    app.world_mut()
+        .run_system_once(move |mut chunks: BChunkWriter| {
+            chunks.chunk_mut(chunk).unwrap().set_block(cell, &air);
+        })
+        .unwrap();
+    let (capture, _logs) = capture_warnings();
+    let close = file_mut(&mut app).close();
+    closed(&mut app, close).unwrap();
+    let messages = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+    assert!(
+        messages.contains("Discarding unsaved changes"),
+        "{messages}"
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM actors"), 1);
+    drop(db);
+
+    // Closing twice fails; closing a world that failed to open succeeds.
+    let again = file_mut(&mut app).close();
+    assert!(matches!(
+        closed(&mut app, again),
+        Err(WorldFileError::NotOpen)
+    ));
+    let missing = dir.join("missing.sqlite");
+    app.world_mut()
+        .entity_mut(world)
+        .insert(SqliteWorld::open_existing(&missing, PackLoadOptions::default()).unwrap());
+    assert!(matches!(event(&mut app), WorldFileEvent::Opened(Err(_))));
+    let close = file_mut(&mut app).close();
+    closed(&mut app, close).unwrap();
+
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn close_waits_for_loads_in_flight() {
+    let (dir, path) = temp_world("close-load");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let air: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/air.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    let pos = ChunkPos::new(2, 0, 0);
+    let chunk = ecs
+        .spawn((ChildOf(world), BChunk::new(pos, air.clone())))
+        .id();
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+    app.world_mut().despawn(chunk);
+    app.update();
+
+    let mut file = file_mut(&mut app);
+    let load_request = file.load(pos);
+    let close = file.close();
+    let loaded = match event(&mut app) {
+        WorldFileEvent::Loaded(id, result) if id == load_request => result.unwrap(),
+        other => panic!("expected the load first: {other:?}"),
+    };
+    closed(&mut app, close).unwrap();
+    assert!(app.world().get_entity(loaded).is_err());
+
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn built_in_air_is_the_default_and_round_trips() {
+    let (dir, path) = temp_world("air");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let dirt: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/dirt.block");
+    let air = ecs.resource::<BuiltinContent>().air().clone();
+    spin(&mut app, |ecs| {
+        ecs.resource::<bones_cubed::world::pack::ContentRegistry>()
+            .contains_pack("bones3")
+    });
+    let ecs = app.world_mut();
+    let world = ecs.spawn(BWorld::default()).id();
+    let pos = ChunkPos::default();
+    let cell = LocalPos::new(3, 3, 3);
+    let mut chunk = BChunk::new(pos, air.clone());
+    chunk.set_block_unchecked(cell, &dirt);
+    ecs.spawn((ChildOf(world), chunk));
+    app.world_mut()
+        .entity_mut(world)
+        .insert(SqliteWorld::open(&path).unwrap());
+    assert!(matches!(event(&mut app), WorldFileEvent::Opened(Ok(()))));
+    saved(&mut app);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: String = db
+        .query_row(
+            "SELECT version FROM pack_manifest WHERE name = 'bones3'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, "1.0.0");
+    let air_id: i64 = db
+        .query_row(
+            "SELECT count(*) FROM block_types WHERE content_id = '<block:bones3:air>'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(air_id, 1);
+    drop(db);
+    drop(app);
+
+    let mut app = application(true);
+    let world = app.world_mut().spawn(BWorld::default()).id();
+    app.world_mut()
+        .entity_mut(world)
+        .insert(SqliteWorld::open(&path).unwrap());
+    assert!(matches!(event(&mut app), WorldFileEvent::Opened(Ok(()))));
+    let chunk = load(&mut app, pos).unwrap();
+    let ecs = app.world();
+    let chunk = ecs.get::<BChunk>(chunk).unwrap();
+    let air = ecs.resource::<BuiltinContent>().air();
+    assert_eq!(chunk.get_block(LocalPos::new(0, 0, 0)), air);
+    assert_ne!(chunk.get_block(cell), air);
+
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn writes_already_sent_commit_after_the_file_is_dropped() {
+    let (dir, path) = temp_world("drop");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    for x in 0 .. 8 {
+        ecs.spawn((
+            ChildOf(world),
+            BChunk::new(ChunkPos::new(x, 0, 0), air.clone()),
+        ));
+    }
+    for _ in 0 .. 8 {
+        ecs.spawn((ChildOf(world), ActorInstance(proto.clone())));
+    }
+    open(&mut app, &path, world, air);
+
+    // Send several transactions to the writer, then drop the file at once.
+    let mut file = file_mut(&mut app);
+    for x in 0 .. 8 {
+        file.save_chunks([ChunkPos::new(x, 0, 0)]);
+    }
+    file.save_actors();
+    app.update();
+    app.world_mut().despawn(world);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let start = Instant::now();
+    while count_rows(&db, "SELECT count(*) FROM chunks") < 8
+        || count_rows(&db, "SELECT count(*) FROM actors") < 8
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "queued writes were lost"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    drop(db);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -713,13 +1223,11 @@ fn auto_save_debounces_bounds_batches_and_flushes_on_unload() {
     };
     assert_eq!(count(), 0);
 
-    app.world_mut()
-        .resource_mut::<SqliteWorld>()
-        .set_auto_save(Some(AutoSave {
-            delay: Duration::from_millis(200),
-            max_delay: Duration::from_millis(500),
-            max_batch_size: NonZeroUsize::new(1).unwrap(),
-        }));
+    file_mut(&mut app).set_auto_save(Some(AutoSave {
+        delay: Duration::from_millis(200),
+        max_delay: Duration::from_millis(500),
+        max_batch_size: NonZeroUsize::new(1).unwrap(),
+    }));
     advance(&mut app, 100);
     assert!(app.world().get::<Unsaved>(chunk).is_some());
     assert!(app.world().get::<Unsaved>(actor).is_some());
@@ -801,13 +1309,11 @@ fn unload_save_allows_other_chunks_to_continue_and_orders_its_reload() {
     open(&mut app, &path, world, air);
     saved(&mut app);
     unload(&mut app, b);
-    app.world_mut()
-        .resource_mut::<SqliteWorld>()
-        .set_auto_save(Some(AutoSave {
-            delay: Duration::from_secs(60),
-            max_delay: Duration::from_secs(60),
-            max_batch_size: NonZeroUsize::new(1).unwrap(),
-        }));
+    file_mut(&mut app).set_auto_save(Some(AutoSave {
+        delay: Duration::from_secs(60),
+        max_delay: Duration::from_secs(60),
+        max_batch_size: NonZeroUsize::new(1).unwrap(),
+    }));
 
     // A reserved write lock lets WAL readers continue, but prevents the
     // unload from committing until the test releases it.
@@ -823,7 +1329,7 @@ fn unload_save_allows_other_chunks_to_continue_and_orders_its_reload() {
         })
         .unwrap();
     let (unload_a, load_a, load_b, save_c) = {
-        let mut file = app.world_mut().resource_mut::<SqliteWorld>();
+        let mut file = file_mut(&mut app);
         (
             file.unload(a),
             file.load(a),
@@ -920,7 +1426,6 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
          PRAGMA user_version = 1;",
         )
         .unwrap();
-    assert_eq!(list_world_chunks(&legacy_path).unwrap(), [pos]);
     assert_eq!(
         legacy
             .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
@@ -929,6 +1434,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     );
     let mut migrated =
         open_manifest(&legacy_path, "1.0.0", false, PackLoadOptions::default()).unwrap();
+    assert_eq!(chunk_positions(&migrated), [pos]);
     load(&mut migrated, pos).unwrap();
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -942,10 +1448,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
         )
         .unwrap();
     assert_eq!(previous_version, None);
-    let save = migrated
-        .world_mut()
-        .resource_mut::<SqliteWorld>()
-        .save_chunks([pos]);
+    let save = file_mut(&mut migrated).save_chunks([pos]);
     save_result(&mut migrated, save).unwrap();
     let new_version: String = legacy
         .query_row(

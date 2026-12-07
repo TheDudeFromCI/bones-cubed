@@ -90,13 +90,10 @@ mod server {
         }
         let world = commands.spawn(BWorld::default()).id();
         let air = assets.load("terrain/blocks/air.block");
-        commands.spawn((
-            ChildOf(world),
-            BChunk::new(ChunkPos::default(), air.clone()),
-        ));
-        let file = SqliteWorld::open(&start.path, world, air).expect("start SQLite worker");
+        commands.spawn((ChildOf(world), BChunk::new(ChunkPos::default(), air)));
+        let file = SqliteWorld::open(&start.path).expect("start SQLite worker");
         println!("Saving to {}", start.path.display());
-        commands.insert_resource(file);
+        commands.entity(world).insert(file);
         commands.insert_resource(Edit {
             world,
             dirt: assets.load("terrain/blocks/dirt.block"),
@@ -109,7 +106,7 @@ mod server {
 
     fn edit_world(
         edit: Option<Res<Edit>>,
-        file: Option<ResMut<SqliteWorld>>,
+        file: Option<Single<&mut SqliteWorld>>,
         worlds: Query<&BWorld>,
         mut chunks: BChunkWriter,
         mut commands: Commands,
@@ -128,7 +125,7 @@ mod server {
     }
 
     fn wait_for_save(
-        file: Option<ResMut<SqliteWorld>>,
+        file: Option<Single<&mut SqliteWorld>>,
         finishing: Option<Res<Finishing>>,
         mut exit: MessageWriter<AppExit>,
     ) {

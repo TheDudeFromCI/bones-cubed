@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
-use bones_cubed::sqlite::{SqliteWorld, WorldFileEvent, list_world_chunks};
+use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
 use bones_cubed::world::pos::ChunkPos;
 use bones_cubed::world::world::BWorld;
 use neko_maid::prelude::*;
@@ -18,7 +18,8 @@ const MAX_IN_FLIGHT: usize = 32;
 pub(crate) struct Editor {
     camera: Entity,
     active_world: Option<Entity>,
-    dialog: Option<Task<Result<Option<Selection>, String>>>,
+    dialog: Option<Task<Option<Selection>>>,
+    closing: Option<ClosingWorld>,
     pending: Option<PendingWorld>,
     pub(crate) world_name: String,
     pub(crate) status: String,
@@ -30,6 +31,7 @@ impl Editor {
             camera,
             active_world: None,
             dialog: None,
+            closing: None,
             pending: None,
             world_name: "No world open".into(),
             status: String::new(),
@@ -37,19 +39,23 @@ impl Editor {
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        self.dialog.is_some() || self.pending.is_some()
+        self.dialog.is_some() || self.closing.is_some() || self.pending.is_some()
     }
 }
 
 struct Selection {
     path: PathBuf,
     create: bool,
-    chunks: Vec<ChunkPos>,
+}
+
+/// The open world is closing before the selected one opens.
+struct ClosingWorld {
+    request: RequestId,
+    next: Selection,
 }
 
 struct PendingWorld {
     root: Entity,
-    previous_file: Option<SqliteWorld>,
     path: PathBuf,
     chunks: Vec<ChunkPos>,
     in_flight: usize,
@@ -84,7 +90,7 @@ pub(crate) fn choose_world(mut events: MessageReader<NekoEvent>, mut editor: Res
     }
 }
 
-async fn select_file(create: bool) -> Result<Option<Selection>, String> {
+async fn select_file(create: bool) -> Option<Selection> {
     let dialog = AsyncFileDialog::new()
         .add_filter("Bones³ world", &["sqlite", "sqlite3", "db", "world"])
         .add_filter("All files", &["*"]);
@@ -97,24 +103,11 @@ async fn select_file(create: bool) -> Result<Option<Selection>, String> {
     } else {
         dialog.set_title("Open World").pick_file().await
     };
-    let Some(file) = file else {
-        return Ok(None);
-    };
-    let mut path = file.path().to_path_buf();
-    let chunks = if create {
-        if path.extension().is_none() {
-            path.set_extension("sqlite");
-        }
-        Vec::new()
-    } else {
-        list_world_chunks(&path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?
-    };
-    Ok(Some(Selection {
-        path,
-        create,
-        chunks,
-    }))
+    let mut path = file?.path().to_path_buf();
+    if create && path.extension().is_none() {
+        path.set_extension("sqlite");
+    }
+    Some(Selection { path, create })
 }
 
 pub(crate) fn update_document(world: &mut World) {
@@ -122,17 +115,14 @@ pub(crate) fn update_document(world: &mut World) {
         return;
     }
     world.resource_scope(|world, mut editor: Mut<Editor>| {
-        if let Some(result) = editor.dialog.as_mut().and_then(check_ready) {
+        if let Some(selection) = editor.dialog.as_mut().and_then(check_ready) {
             editor.dialog = None;
-            match result {
-                Ok(Some(selection)) => {
-                    if let Err(error) = open_selection(world, &mut editor, selection) {
-                        report_error(&mut editor, error);
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => report_error(&mut editor, error),
+            if let Some(selection) = selection {
+                start_switch(world, &mut editor, selection);
             }
+        }
+        if editor.closing.is_some() {
+            poll_close(world, &mut editor);
         }
         if editor.pending.is_some() {
             poll_world(world, &mut editor);
@@ -140,16 +130,63 @@ pub(crate) fn update_document(world: &mut World) {
     });
 }
 
+/// Closes the open world, if any, before opening the selected one.
+fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
+    let file = editor
+        .active_world
+        .and_then(|root| world.get_mut::<SqliteWorld>(root));
+    match file {
+        Some(mut file) => {
+            editor.status = "Closing world...".into();
+            editor.closing = Some(ClosingWorld {
+                request: file.close(),
+                next: selection,
+            });
+        }
+        None => {
+            if let Err(error) = open_selection(world, editor, selection) {
+                report_error(editor, error);
+            }
+        }
+    }
+}
+
+fn poll_close(world: &mut World, editor: &mut Editor) {
+    let request = editor.closing.as_ref().unwrap().request;
+    let root = editor.active_world.unwrap();
+    let mut file = world.get_mut::<SqliteWorld>(root).unwrap();
+    let mut result = None;
+    while let Some(event) = file.poll() {
+        if let WorldFileEvent::Closed(id, closed) = event
+            && id == request
+        {
+            result = Some(closed);
+            break;
+        }
+    }
+    let Some(result) = result else {
+        return;
+    };
+    let closing = editor.closing.take().unwrap();
+    if let Err(error) = result {
+        report_error(editor, format!("Could not close the open world: {error}"));
+        return;
+    }
+    if let Some(old) = editor.active_world.take() {
+        despawn_world(world, old);
+    }
+    editor.world_name = "No world open".into();
+    if let Err(error) = open_selection(world, editor, closing.next) {
+        report_error(editor, error);
+    }
+}
+
 fn open_selection(
     world: &mut World,
     editor: &mut Editor,
     selection: Selection,
 ) -> Result<(), String> {
-    let Selection {
-        path,
-        create,
-        mut chunks,
-    } = selection;
+    let Selection { path, create } = selection;
     if create {
         // Reserve the path without reopening or overwriting someone else's
         // world.
@@ -161,11 +198,10 @@ fn open_selection(
     }
     let root = world.spawn((BWorld::default(), Visibility::Hidden)).id();
     let assets = world.resource::<EditorAssets>();
-    let air = assets.air.clone();
     let file = if create {
-        SqliteWorld::open(&path, root, air)
+        SqliteWorld::open(&path)
     } else {
-        SqliteWorld::open_existing(&path, root, air, assets.pack_options())
+        SqliteWorld::open_existing(&path, assets.pack_options())
     };
     let file = match file {
         Ok(file) => file,
@@ -175,10 +211,7 @@ fn open_selection(
         }
     };
 
-    let previous_file = world.remove_resource::<SqliteWorld>();
-    world.insert_resource(file);
-    let framing = frame_chunks(&chunks);
-    chunks.reverse();
+    world.entity_mut(root).insert(file);
     editor.status = if create {
         "Creating world..."
     } else {
@@ -187,24 +220,28 @@ fn open_selection(
     .into();
     editor.pending = Some(PendingWorld {
         root,
-        previous_file,
         path,
-        chunks,
+        chunks: Vec::new(),
         in_flight: 0,
-        framing,
+        framing: frame_chunks(&[]),
         created: create,
     });
     Ok(())
 }
 
 fn poll_world(world: &mut World, editor: &mut Editor) {
-    let mut file = world.resource_mut::<SqliteWorld>();
     let pending = editor.pending.as_mut().unwrap();
+    let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
     let mut ready = false;
     let mut failure = None;
     while let Some(event) = file.poll() {
         match event {
-            WorldFileEvent::Opened(Ok(())) => pending.load_more(&mut file),
+            WorldFileEvent::Opened(Ok(())) => {
+                // The world file's chunk index is read when it opens.
+                pending.chunks = file.chunk_positions().collect();
+                pending.framing = frame_chunks(&pending.chunks);
+                pending.load_more(&mut file);
+            }
             WorldFileEvent::Loaded(_, Ok(_)) => {
                 pending.in_flight -= 1;
                 pending.load_more(&mut file);
@@ -222,23 +259,14 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
 
     if let Some(error) = failure {
         let pending = editor.pending.take().unwrap();
-        world.remove_resource::<SqliteWorld>();
         despawn_world(world, pending.root);
-        if let Some(previous_file) = pending.previous_file {
-            world.insert_resource(previous_file);
-        }
         report_error(
             editor,
             format!("Could not open {}: {error}", pending.path.display()),
         );
     } else if ready {
         let pending = editor.pending.take().unwrap();
-        // Drop the old file before despawning its world. A live SQLite
-        // connection interprets a direct chunk despawn as an actor deletion.
-        drop(pending.previous_file);
-        if let Some(old) = editor.active_world.replace(pending.root) {
-            despawn_world(world, old);
-        }
+        editor.active_world = Some(pending.root);
         world.entity_mut(pending.root).insert(Visibility::Visible);
         let (focus, distance) = pending.framing;
         world.entity_mut(editor.camera).insert((

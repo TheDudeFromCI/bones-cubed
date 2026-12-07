@@ -219,6 +219,15 @@ To migrate an old `.blocklist`, change its extension to `.pack` and write
 its `blocks` and `actors` fields as lists of content IDs inside `Pack(...)`.
 Add the pack name and a SemVer version.
 
+### Built-in pack
+
+`WorldPlugin` embeds a pack named `bones3` in the binary and loads it at
+startup from `embedded://bones3/bones3.pack`. It provides
+`<block:bones3:air>`, an empty block. Read its handles from the
+`bones_cubed::world::builtin::BuiltinContent` resource, available from the
+first update: `pack()` and `air()`. SQLite worlds use this air block by
+default. Do not name another pack `bones3`.
+
 ---
 
 ## Actors (`.actor`)
