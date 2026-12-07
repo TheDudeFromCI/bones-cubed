@@ -40,8 +40,10 @@ jobs:
           - configuration: All features
             cargo-features: --all-features
             render: true
+          # The editor is a desktop app: it always needs windowing and
+          # rendering, so only the all-features job builds it.
           - configuration: Headless with SQLite
-            cargo-features: --no-default-features --features sqlite
+            cargo-features: --no-default-features --features sqlite --exclude bones-cubed-editor
             render: false
 
     steps:

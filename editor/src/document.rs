@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -328,12 +328,8 @@ fn open_selection(
 ) -> Result<(), String> {
     let Selection { path, create } = selection;
     if create.is_some() {
-        // Reserve the path without reopening or overwriting someone else's
-        // world.
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        // The save dialog already asked before overwriting a file.
+        replace_file(&path)
             .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
     }
     let root = world.spawn((BWorld::default(), Visibility::Hidden)).id();
@@ -370,6 +366,26 @@ fn open_selection(
         confirmed: None,
         lock_after_creation: false,
     });
+    Ok(())
+}
+
+/// Empties the file at `path`, or creates it, for a new world. SQLite's
+/// journal files of an old world there are deleted, so they are not applied
+/// to the new one.
+fn replace_file(path: &Path) -> std::io::Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match std::fs::remove_file(&sidecar) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
     Ok(())
 }
 
@@ -835,6 +851,59 @@ mod tests {
         ] {
             assert_eq!(&block_at(&app, root, pos), block, "{pos:?}");
         }
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn creating_a_world_replaces_the_chosen_file() {
+        let dir = temp_dir();
+        let path = dir.join("taken.sqlite");
+        let mut app = editor();
+        // An old world with grass, then a new one at the same path without.
+        for floor in [Some("<block:terrain:grass>".to_owned()), None] {
+            select(
+                &mut app,
+                &path,
+                Some(NewWorld {
+                    size: UVec3::ONE,
+                    floor,
+                    ..default()
+                }),
+            );
+            wait(&mut app, "new world", settled);
+            open_world(&mut app);
+        }
+        // Close it, and leave a stale journal next to it.
+        select(
+            &mut app,
+            &dir.join("other.sqlite"),
+            Some(NewWorld::default()),
+        );
+        wait(&mut app, "other world", settled);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        std::fs::write(&wal, b"not a journal").unwrap();
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor: Some("<block:terrain:grass>".to_owned()),
+                ..default()
+            }),
+        );
+        wait(&mut app, "replaced world", settled);
+        let root = open_world(&mut app);
+        let grass = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:grass>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), grass);
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
