@@ -1,5 +1,6 @@
 //! The palette: the blocks and fixed actors of the loaded packs.
 
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
@@ -17,7 +18,6 @@ pub(crate) struct PaletteEntry {
     /// The block, or the fixed actor's marker block.
     pub block: Handle<Block>,
     pub fixed: bool,
-    pub icon: Option<Handle<Image>>,
 }
 
 #[derive(Resource, Default)]
@@ -26,6 +26,8 @@ pub(crate) struct Palette {
     pub selected: Option<usize>,
     /// Only entries whose name or pack contains this are listed.
     pub search: String,
+    /// Cached captures by block, including blocks with no renderable geometry.
+    pub icons: HashMap<AssetId<Block>, Option<Handle<Image>>>,
     /// Every pack has loaded or failed, and the palette is complete.
     built: bool,
     /// The pack entries and their selection, while other entries are
@@ -91,7 +93,14 @@ impl Palette {
                 ("index", Value::from(index as f64)),
                 ("label", Value::from(entry.label.as_str())),
                 ("fixed", Value::from(entry.fixed)),
-                ("icon", entry.icon.clone().map_or(Value::Null, Value::from)),
+                (
+                    "icon",
+                    self.icons
+                        .get(&entry.block.id())
+                        .and_then(Option::as_ref)
+                        .cloned()
+                        .map_or(Value::Null, Value::from),
+                ),
             ]);
             match groups.last_mut() {
                 Some((pack, items)) if *pack == entry.pack => items.push(item),
@@ -174,7 +183,6 @@ pub(crate) fn build_palette(
                 pack: pack.clone(),
                 block,
                 fixed,
-                icon: None,
             });
         }
     }
@@ -193,7 +201,6 @@ mod tests {
             pack: pack.into(),
             block: Handle::default(),
             fixed: false,
-            icon: None,
         }
     }
 
@@ -242,5 +249,37 @@ mod tests {
             names(&palette.groups()),
             [("placement".into(), vec!["Door".into()])]
         );
+    }
+
+    #[test]
+    fn icons_follow_blocks_when_the_palette_switches_layers() {
+        let blocks = Assets::<Block>::default();
+        let images = Assets::<Image>::default();
+        let mut block = entry("Grass", "terrain");
+        block.block = blocks.reserve_handle();
+        let mut marker = entry("Any", "markers");
+        marker.block = blocks.reserve_handle();
+        let icon = images.reserve_handle();
+        let mut palette = Palette {
+            entries: vec![block.clone()],
+            ..default()
+        };
+
+        // A pack block's capture can finish while the markers are visible.
+        palette.swap_in(vec![marker]);
+        palette.icons.insert(block.block.id(), Some(icon.clone()));
+        let first_icon = |palette: &Palette| {
+            palette.groups().as_list().unwrap()[0]
+                .get("items")
+                .unwrap()
+                .as_list()
+                .unwrap()[0]
+                .get("icon")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(first_icon(&palette), Value::Null);
+        palette.swap_out();
+        assert_eq!(first_icon(&palette), Value::from(icon));
     }
 }

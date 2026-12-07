@@ -192,6 +192,7 @@ layout div {
   flex-direction: column;
   on changed($world-open) { set palette-hovered = null; }
   on changed($dialog) { set palette-hovered = null; }
+  on changed($layer) { set palette-hovered = null; }
 
   // The root covers the window. Only the panels need a background.
   with div {
