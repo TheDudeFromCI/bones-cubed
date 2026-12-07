@@ -115,6 +115,7 @@ impl MarkerBlocks {
                 pack: "markers".into(),
                 block: self.block(marker).clone(),
                 fixed: false,
+                swatch: Some(marker.name()),
             })
             .collect()
     }
