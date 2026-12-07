@@ -4054,7 +4054,8 @@ dependencies = [
 [[package]]
 name = "neko-maid"
 version = "0.2.0"
-source = "git+https://github.com/TheDudeFromCI/neko-maid.git?rev=43313eb02a3e169f27c97a4000f6ed15a6290052#43313eb02a3e169f27c97a4000f6ed15a6290052"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59b326c13bf83b68b5ffd307f4098327aaca09accce7af5e164de5b781f7467d"
 dependencies = [
  "bevy",
  "smallvec",
