@@ -6,9 +6,11 @@ mod layer_slice;
 mod new_world;
 mod options;
 mod palette;
+mod recent;
 mod save_indicator;
 mod schematic_doc;
 mod tools;
+mod world_panels;
 
 use std::path::Path;
 
@@ -87,12 +89,14 @@ fn main() {
         .init_resource::<tools::Tools>()
         .init_resource::<clipboard::Clipboard>()
         .init_resource::<layer_slice::LayerSlice>()
+        .init_resource::<world_panels::WorldPanels>()
         .add_observer(tools::make_chunks_pickable)
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
                 choose_world,
+                world_panels::panel_events,
                 document::watch_quit,
                 update_document,
                 schematic_doc::update_schematic,
@@ -165,6 +169,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
     commands.insert_resource(EditorAssets { packs });
     let mut editor = Editor::new(camera);
     editor.status = status;
+    if let Some(file) = recent::default_file() {
+        editor.recent = recent::RecentFiles::load(file);
+    }
     commands.insert_resource(editor);
 }
 
@@ -301,6 +308,12 @@ mod tests {
         app.update();
         let closed = nodes(&mut app);
         assert!(closed > 0);
+        let row = |label: &str, value: &str| {
+            Value::list([Value::dict([
+                ("label", Value::from(label)),
+                ("value", Value::from(value)),
+            ])])
+        };
 
         for (dialog, vars) in [
             (
@@ -313,6 +326,28 @@ mod tests {
             (
                 "unlisted-packs",
                 vec![("unlisted-packs", Value::from("terrain"))],
+            ),
+            ("unsaved", vec![]),
+            (
+                "settings",
+                vec![("settings-error", Value::from("invalid size"))],
+            ),
+            (
+                "stats",
+                vec![
+                    ("stats-rows", row("Loaded chunks", "4")),
+                    ("stats-blocks", row("Grass", "1024")),
+                ],
+            ),
+            (
+                "recent",
+                vec![(
+                    "recent-files",
+                    Value::list([Value::dict([
+                        ("name", Value::from("w.sqlite")),
+                        ("path", Value::from("/tmp/w.sqlite")),
+                    ])]),
+                )],
             ),
         ] {
             let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();

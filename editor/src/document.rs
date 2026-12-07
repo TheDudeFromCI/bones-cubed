@@ -11,6 +11,8 @@ use bevy::window::WindowCloseRequested;
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::schematic::format::EXTENSION;
 use bones_cubed::sqlite::{RequestId, SqliteWorld, Unsaved, WorldFileEvent};
+use bones_cubed::world::builtin::BuiltinContent;
+use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::generator::WorldGenerator;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::picking::PickableWorld;
@@ -21,6 +23,7 @@ use rfd::AsyncFileDialog;
 
 use crate::new_world::{NewWorld, pack_blocks};
 use crate::options::Options;
+use crate::recent::RecentFiles;
 use crate::schematic_doc::{Layer, SchematicDocument, open_schematic};
 use crate::{EditorAssets, camera_transform, orbit_camera};
 
@@ -36,6 +39,12 @@ pub(crate) enum Dialog {
     /// The open document has unsaved changes, and another one is opening or
     /// the editor is closing.
     Unsaved,
+    /// The open world's settings.
+    Settings,
+    /// Counts of the open document's chunks and blocks.
+    Stats,
+    /// The recently opened files.
+    Recent,
 }
 
 impl Dialog {
@@ -45,6 +54,9 @@ impl Dialog {
             Dialog::NewWorld => "new-world",
             Dialog::UnlistedPacks(_) => "unlisted-packs",
             Dialog::Unsaved => "unsaved",
+            Dialog::Settings => "settings",
+            Dialog::Stats => "stats",
+            Dialog::Recent => "recent",
         }
     }
 }
@@ -78,6 +90,10 @@ pub(crate) struct Editor {
     pub(crate) after_save: Option<Next>,
     /// The window was asked to close.
     quit_requested: bool,
+    /// A recent file to open.
+    open_request: Option<PathBuf>,
+    /// The recently opened files.
+    pub(crate) recent: RecentFiles,
 }
 
 impl Editor {
@@ -100,6 +116,8 @@ impl Editor {
             save_schematic: false,
             after_save: None,
             quit_requested: false,
+            open_request: None,
+            recent: RecentFiles::default(),
         }
     }
 
@@ -137,6 +155,7 @@ impl Editor {
             || self.answer.is_some()
             || self.after_save.is_some()
             || self.quit_requested
+            || self.open_request.is_some()
     }
 }
 
@@ -250,10 +269,17 @@ pub(crate) fn choose_world(
 ) {
     for event in events.read() {
         if let (Some(name), Some(value)) = (event.value.get("name"), event.value.get("value")) {
-            if editor.dialog == Dialog::NewWorld
-                && let Some(name) = name.as_str()
-            {
-                editor.new_world.apply(name, value);
+            match (name.as_str(), &editor.dialog) {
+                (Some(name), Dialog::NewWorld) => {
+                    editor.new_world.apply(name, value);
+                }
+                (Some("open-recent"), Dialog::Recent) => {
+                    if let Some(path) = value.as_str() {
+                        editor.dialog = Dialog::None;
+                        editor.open_request = Some(PathBuf::from(path));
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -263,8 +289,26 @@ pub(crate) fn choose_world(
         match (action.as_ref(), &editor.dialog) {
             ("open", Dialog::None) if !editor.is_busy() => {
                 editor.status.clear();
-                editor.file_dialog = Some(IoTaskPool::get().spawn(select_file(None)));
+                let directory = editor.recent.last_directory();
+                editor.file_dialog = Some(IoTaskPool::get().spawn(select_file(None, directory)));
             }
+            ("recent", Dialog::None) if !editor.is_busy() => {
+                editor.status.clear();
+                let files = editor.recent.existing();
+                if let Ok(mut tree) = trees.get_mut(event.tree) {
+                    tree.set_var(
+                        "recent-files",
+                        Value::list(files.iter().map(|path| {
+                            Value::dict([
+                                ("name", Value::from(file_name(path))),
+                                ("path", Value::from(path.to_string_lossy().into_owned())),
+                            ])
+                        })),
+                    );
+                }
+                editor.dialog = Dialog::Recent;
+            }
+            ("close-panel", Dialog::Recent) => editor.dialog = Dialog::None,
             ("new", Dialog::None) if !editor.is_busy() => {
                 editor.status.clear();
                 editor.floor_blocks = pack_blocks(&assets.packs, &packs, &registry);
@@ -278,7 +322,9 @@ pub(crate) fn choose_world(
             ("create", Dialog::NewWorld) => {
                 editor.dialog = Dialog::None;
                 let settings = editor.new_world.clone();
-                editor.file_dialog = Some(IoTaskPool::get().spawn(select_file(Some(settings))));
+                let directory = editor.recent.last_directory();
+                editor.file_dialog =
+                    Some(IoTaskPool::get().spawn(select_file(Some(settings), directory)));
             }
             ("continue", Dialog::UnlistedPacks(_)) | ("cancel", Dialog::UnlistedPacks(_)) => {
                 let accepted = action.as_ref() == "continue";
@@ -301,7 +347,9 @@ pub(crate) fn choose_world(
     }
 }
 
-async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
+/// Asks for a file to open, or to create a world in, starting in
+/// `directory`.
+async fn select_file(create: Option<NewWorld>, directory: Option<PathBuf>) -> Option<Selection> {
     let dialog = AsyncFileDialog::new()
         // Zenity 4 rejects filter names with non-ASCII characters, such as
         // "Bones³", and the dialog then fails without showing.
@@ -318,6 +366,10 @@ async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
             )
             .add_filter("Schematic files", &[EXTENSION])
             .add_filter("All files", &["*"])
+    };
+    let dialog = match directory {
+        Some(directory) => dialog.set_directory(directory),
+        None => dialog,
     };
     let file = if create.is_some() {
         dialog
@@ -394,6 +446,13 @@ pub(crate) fn update_document(world: &mut World) {
         if editor.after_save.is_some() && !editor.save_schematic {
             let next = editor.after_save.take().unwrap();
             proceed(world, &mut editor, next);
+        }
+        if let Some(path) = editor.open_request.take() {
+            request(
+                world,
+                &mut editor,
+                Next::Open(Selection { path, create: None }),
+            );
         }
         if let Some(selection) = editor.file_dialog.as_mut().and_then(check_ready) {
             editor.file_dialog = None;
@@ -713,8 +772,10 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
             queue,
             PickableWorld::default(),
         ));
-        frame_camera(world, editor.camera, pending.framing);
+        let framing = content_framing(world, pending.root).unwrap_or(pending.framing);
+        frame_camera(world, editor.camera, framing);
         editor.world_name = file_name(&pending.path);
+        editor.recent.add(&pending.path);
         let action = if pending.create.is_some() {
             "Created"
         } else {
@@ -747,6 +808,21 @@ pub(crate) fn despawn_world(world: &mut World, root: Entity) {
     // Chunk removal observers still need the BWorld while its children despawn.
     world.entity_mut(root).despawn_related::<Children>();
     world.despawn(root);
+}
+
+/// The camera framing of the world's chunks that hold more than air, or
+/// `None` if every chunk is empty.
+fn content_framing(world: &mut World, root: Entity) -> Option<(Vec3, f32)> {
+    let air = world.resource::<BuiltinContent>().air().clone();
+    let chunks: Vec<ChunkPos> = world
+        .query::<(&BChunk, &ChildOf)>()
+        .iter(world)
+        .filter(|(chunk, parent)| {
+            parent.parent() == root && chunk.block_counts().any(|(block, _)| *block != air)
+        })
+        .map(|(chunk, _)| chunk.pos())
+        .collect();
+    (!chunks.is_empty()).then(|| frame_chunks(&chunks))
 }
 
 fn frame_chunks(chunks: &[ChunkPos]) -> (Vec3, f32) {
@@ -1094,6 +1170,144 @@ mod tests {
         assert_ne!(reopened, root);
         assert_eq!(chunk_count(&app, reopened), 6);
         assert_eq!(block_at(&app, reopened, BlockPos::new(16, 0, 0)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_world_frames_the_chunks_with_blocks() {
+        use bevy_panorbit_camera::PanOrbitCamera;
+
+        let dir = temp_dir();
+        let mut app = editor();
+        // Two chunks high, with a floor in the lower one only.
+        select(
+            &mut app,
+            &dir.join("tall.sqlite"),
+            Some(NewWorld {
+                size: UVec3::new(1, 2, 1),
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        open_world(&mut app);
+        let camera = app.world().resource::<Editor>().camera();
+        let focus = app.world().get::<PanOrbitCamera>(camera).unwrap().focus;
+        assert_eq!(focus, Vec3::splat(8.0));
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn world_settings_stats_and_recent_files_come_from_the_toolbar() {
+        use bones_cubed::sqlite::keys;
+
+        use crate::world_panels::{WorldPanels, panel_events};
+
+        let dir = temp_dir();
+        let path = dir.join("panels.sqlite");
+        let mut app = editor();
+        app.add_message::<NekoEvent>()
+            .init_resource::<WorldPanels>()
+            .add_systems(Update, (choose_world, panel_events).before(update_document));
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::new(3, 1, 2),
+                floor_height: 2,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        fn file(app: &App, root: Entity) -> &SqliteWorld {
+            app.world().get::<SqliteWorld>(root).unwrap()
+        }
+        let named =
+            |name: &str, value: Value| Value::dict([("name", Value::from(name)), ("value", value)]);
+        let dialog = |app: &App| app.world().resource::<Editor>().dialog.clone();
+
+        // The settings panel starts with the world's settings.
+        emit_toolbar(&mut app, Value::from("settings"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::Settings);
+        let panels = app.world().resource::<WorldPanels>();
+        assert!(!panels.lock_chunks);
+        assert_eq!(
+            panels.max_size,
+            file(&app, root).setting(keys::MAX_WORLD_SIZE).unwrap()
+        );
+
+        // A size that does not parse keeps the panel open and changes
+        // nothing.
+        emit_toolbar(&mut app, named("settings-lock", Value::from(true)));
+        emit_toolbar(&mut app, named("settings-size", Value::from("(1,2")));
+        emit_toolbar(&mut app, Value::from("apply-settings"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::Settings);
+        assert!(!file(&app, root).chunks_locked());
+
+        emit_toolbar(&mut app, named("settings-size", Value::from(" 2 ")));
+        emit_toolbar(&mut app, Value::from("apply-settings"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::None);
+        assert!(file(&app, root).chunks_locked());
+        let bounds = file(&app, root).bounds().unwrap();
+        assert_eq!(
+            (*bounds.min(), *bounds.max()),
+            (IVec3::splat(-2), IVec3::splat(2))
+        );
+        assert!(file(&app, root).has_unsaved_changes());
+
+        // Stats count the loaded chunks and the floor's blocks.
+        emit_toolbar(&mut app, Value::from("stats"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::Stats);
+        let stats = app.world().resource::<WorldPanels>().stats.clone().unwrap();
+        assert_eq!(stats.loaded_chunks, 6);
+        assert_eq!(stats.blocks, vec![("Grass".to_owned(), 6 * 16 * 16 * 2)]);
+        assert!(stats.packs.is_some() && stats.saved_chunks.is_some());
+        emit_toolbar(&mut app, Value::from("close-panel"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::None);
+
+        // The world is the newest recent file, and opening it from the list
+        // closes it first, saving the settings.
+        let recent = app.world().resource::<Editor>().recent.existing();
+        assert_eq!(recent, vec![std::path::absolute(&path).unwrap()]);
+        emit_toolbar(&mut app, Value::from("recent"));
+        app.update();
+        assert_eq!(dialog(&app), Dialog::Recent);
+        emit_toolbar(
+            &mut app,
+            named(
+                "open-recent",
+                Value::from(recent[0].to_string_lossy().into_owned()),
+            ),
+        );
+        app.update();
+        // Without auto-save, the unsaved settings ask first.
+        wait(&mut app, "unsaved dialog", |world| {
+            world.resource::<Editor>().dialog == Dialog::Unsaved
+        });
+        answer(&mut app, Answer::Save);
+        wait(&mut app, "reopened world", |world| {
+            settled(world)
+                && world
+                    .resource::<Editor>()
+                    .active_world
+                    .is_some_and(|w| w != root)
+        });
+        let reopened = open_world(&mut app);
+        let file = app.world().get::<SqliteWorld>(reopened).unwrap();
+        assert!(file.chunks_locked());
+        assert_eq!(file.setting(keys::MAX_WORLD_SIZE), Some("2"));
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();

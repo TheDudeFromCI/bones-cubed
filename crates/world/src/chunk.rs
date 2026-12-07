@@ -116,6 +116,15 @@ impl BChunk {
     pub fn unique_block_types(&self) -> impl Iterator<Item = &Handle<Block>> {
         self.unique.types.keys()
     }
+
+    /// Gets each block type present in this chunk with the number of cells
+    /// that hold it. The counts add up to 4096.
+    pub fn block_counts(&self) -> impl Iterator<Item = (&Handle<Block>, usize)> {
+        self.unique
+            .types
+            .iter()
+            .map(|(block, count)| (block, *count))
+    }
 }
 
 /// Stores the model culling information for each block within the chunk. This

@@ -279,11 +279,13 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       created).
 - [x] Use `PackLoadOptions::with_pack_source("packs")` once packs load from
       `packs://`.
-- [ ] Settings panel to view and change `bones3.lock-chunks` and
+- [x] Settings panel to view and change `bones3.lock-chunks` and
       `bones3.max-world-size` for the open world.
 - [x] Keep loading every chunk on open (current behaviour), switched to the
       chunk index once it exists.
-- [ ] Test and fix the camera once worlds have content.
+- [x] Test and fix the camera once worlds have content. Checked with the
+      sample worlds: pan, orbit and zoom work, and a world opens framed on
+      its chunks that hold more than air, not on empty chunks above them.
 - [x] Tool bar and palette panel (blocks and fixed actors) from
       `Pack::resolve_placement`, grouped by pack, with search.
 - [x] Tools, defined in the editor: place, erase, eyedropper, and one tool
@@ -321,7 +323,10 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       `Shape`, with a thickness set by `[` and `]` and both ends'
       height set by the wheel; a click continues the latest
       line).
-- [ ] Tool-specific gizmos where the defaults are not enough.
+- [x] Tool-specific gizmos where the defaults are not enough: lines
+      outline their surface cells, the line tool shows its thickness and the
+      continuation segment on hover, pastes mark the cells their markers
+      keep, and outlines turn red above the Layer Slice.
 - [x] Place and remove fixed actors.
 - [x] Selection and brush previews: outlines of the target cell, dragged
       shapes, selections, pastes and schematic boxes.
@@ -338,12 +343,13 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
 - [x] Command line options: auto-save (enabled by default, with a way to
       turn it off), undo history size (default 256), packs folder:
       `--packs`, `--no-auto-save`, `--history`.
-- [ ] Recent worlds list.
-- [ ] Stats panel: chunk count, block counts, content manifest.
+- [x] Recent worlds list (worlds and schematics, kept in the user's config
+      folder).
+- [x] Stats panel: chunk count, block counts, content manifest
+      (`BChunk::block_counts`).
 - [x] Use the closing API instead of the drop-then-despawn workaround.
-- [~] Docs: editor usage in `docs/contributing.md` or its own guide; check
-      the README example list. Options, dialogs, tools and shortcuts are in
-      `docs/contributing.md`.
+- [x] Docs: editor usage in its own guide, `docs/editor.md`, linked from
+      the README. The README example list is complete.
 
 ## Tests to add
 

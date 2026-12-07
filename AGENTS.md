@@ -34,6 +34,7 @@ cargo doc --workspace --no-deps   # check rustdoc links
 | `docs/actors.md` | `ActorInstance`, `ActorAnimation`, `ActorAppearance`, the standalone Blockbench crate. |
 | `docs/custom-materials.md` | How to write a `TilesetMaterial` and its shader. |
 | `docs/architecture.md` | Crate graph, plugins, system sets, data flow, **known limitations**. |
+| `docs/editor.md` | The world editor: options, panels, tools, shortcuts, schematic documents. |
 | `docs/contributing.md` | Build, examples table, tests, formatting, repository layout. |
 | `docs/images/` | Images used by the docs (for example `logo.png`). |
 | `///` and `//!` comments | API-level docs. Rustdoc is the source of truth for signatures. |
