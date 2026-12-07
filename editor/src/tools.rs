@@ -55,10 +55,11 @@ pub(crate) enum Tool {
     Sphere,
     Cylinder,
     Cone,
+    Chunk,
 }
 
 impl Tool {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Place,
         Self::Erase,
         Self::Pick,
@@ -69,6 +70,7 @@ impl Tool {
         Self::Sphere,
         Self::Cylinder,
         Self::Cone,
+        Self::Chunk,
     ];
 
     pub fn name(self) -> &'static str {
@@ -83,6 +85,7 @@ impl Tool {
             Self::Sphere => "sphere",
             Self::Cylinder => "cylinder",
             Self::Cone => "cone",
+            Self::Chunk => "chunk",
         }
     }
 
@@ -226,7 +229,7 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
             },
             mode,
         ),
-        Tool::Place | Tool::Erase | Tool::Pick | Tool::Flood | Tool::Select | Tool::Line => {
+        Tool::Place | Tool::Erase | Tool::Pick | Tool::Flood | Tool::Select | Tool::Line | Tool::Chunk => {
             return None;
         }
     })
@@ -546,7 +549,7 @@ pub(crate) fn use_tools(
     mut buttons: MessageReader<NekoEvent>,
     mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
     (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
-    (builtin, blocks): (Res<BuiltinContent>, Res<Assets<Block>>),
+    (builtin, blocks, time): (Res<BuiltinContent>, Res<Assets<Block>>, Res<Time>),
 ) {
     let root = editor.edit_world().filter(|_| !editor.is_busy());
     // In a schematic's markers layer, a hit on a block marks its own cell.
@@ -593,6 +596,10 @@ pub(crate) fn use_tools(
                 summary.clipped
             ),
             EditEvent::Applied(..) => continue,
+            EditEvent::Failed(_, message) => {
+                editor.warn(message, time.elapsed());
+                continue;
+            }
             EditEvent::Undone(_, summary) => format!("Undid {} changes", summary.changed),
             EditEvent::Redone(_, summary) => format!("Redid {} changes", summary.changed),
             EditEvent::NothingToUndo(_) => "Nothing to undo".into(),
@@ -637,6 +644,22 @@ pub(crate) fn use_tools(
             if steps != 0 && tools.thicken(steps) && state.drag.is_none() {
                 editor.status = format!("Lines are {} blocks thick", tools.thickness);
             }
+        }
+    }
+
+    if tools.tool == Tool::Chunk {
+        if editor.schematic.is_some() {
+            tools.tool = Tool::Place;
+        } else {
+            state.drag = None;
+            wheel.clear();
+            if let Some(preview) = state.preview.take() {
+                commands.entity(preview).despawn();
+            }
+            if let Ok(mut camera) = cameras.get_mut(editor.camera()) {
+                camera.enabled = true;
+            }
+            return;
         }
     }
 

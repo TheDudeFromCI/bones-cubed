@@ -9,6 +9,7 @@ var world-name = "No world open";
 // The open document has changes that are not saved.
 var modified = false;
 var status = "";
+var warning-toast = "";
 var busy = false;
 // The panel under the toolbar: "", "new-world", "unlisted-packs",
 // "unsaved", "settings", "stats" or "recent".
@@ -348,6 +349,24 @@ style div +paste-panel {
 }
 style p +short-label { width: 60px; }
 
+style div +warning-toast {
+  position: absolute;
+  top: 62px;
+  left: 0px;
+  right: 0px;
+  justify-content: center;
+  global-z-index: 101;
+}
+style div +warning-pill {
+  align-items: center;
+  column-gap: 8px;
+  padding: 8px;
+  padding-right: 12px;
+  border-radius: 6px;
+  background-color: #332b19;
+}
+style p +warning-text { color: #ffdf81; }
+
 style div +save-indicator {
   position: absolute;
   bottom: 36px;
@@ -539,6 +558,13 @@ layout div {
       active: $tool == "flood-fill";
       on click { emit { name: "tool", value: "flood-fill" }; }
     }
+    with icon-button if !$schematic-open {
+      icon: "chunk";
+      tip: "Add a chunk (Shift+click to remove)";
+      tip-right: true;
+      active: $tool == "chunk";
+      on click { emit { name: "tool", value: "chunk" }; }
+    }
     with icon-button {
       icon: "box-select";
       tip: "Select a box; scroll while dragging to raise it";
@@ -619,7 +645,9 @@ layout div {
     }
     with p {
       class keys;
-      text: if $world-open && $tool == "flood-fill"
+      text: if $world-open && $tool == "chunk"
+        then "Click: add a chunk  |  Shift+click: remove a chunk  |  Right drag: pan  |  Middle drag: orbit"
+        else if $world-open && $tool == "flood-fill"
         then "Click: fill the connected blocks  |  Shift: fill with air  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $tool == "line"
         then "Drag to draw  |  Click: continue  |  [ ]: thickness  |  Scroll: far end height  |  Ctrl+scroll: both ends  |  Shift: erase"
@@ -630,6 +658,15 @@ layout div {
         else if $world-open
         then "Left click: use the tool  |  Shift: erase  |  Right drag: pan  |  Middle drag: orbit  |  Scroll: zoom"
         else "Right drag: pan  |  Middle drag: orbit  |  Scroll: zoom";
+    }
+  }
+
+  with div if $world-open && $warning-toast != "" {
+    class warning-toast;
+    with div {
+      class warning-pill;
+      with img { class icon; src: "editor://icons/warning.png"; }
+      with p { class warning-text; text: $warning-toast; }
     }
   }
 

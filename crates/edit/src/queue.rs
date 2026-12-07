@@ -46,7 +46,7 @@ pub struct EditSummary {
 }
 
 /// Reported by [`EditQueue::poll`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditEvent {
     /// An edit ran. If it changed anything, it is the newest undo entry.
     Applied(EditId, EditSummary),
@@ -58,6 +58,8 @@ pub enum EditEvent {
     NothingToUndo(EditId),
     /// A redo ran with nothing to redo.
     NothingToRedo(EditId),
+    /// An edit or history action failed without changing the world.
+    Failed(EditId, String),
 }
 
 /// Loads or creates chunks for edits that need them, such as a world file.
@@ -95,17 +97,38 @@ impl EditAppExt for App {
     }
 }
 
+/// An undoable edit to the ECS world, such as adding or deleting a chunk.
+///
+/// After making a change, retain enough state for the next call to reverse it. Return
+/// `Ok(false)` for a no-op, or an error if the edit could not be applied.
+pub trait WorldEdit: Send + Sync + 'static {
+    fn toggle(&mut self, ecs: &mut World, world: Entity) -> Result<bool, String>;
+}
+
+enum History {
+    Cells(ChangeSet),
+    World(Box<dyn WorldEdit>),
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Apply,
+    Undo(u64),
+    Redo(u64),
+}
+
 enum Work {
     Edit(Box<dyn Edit>),
+    World(Box<dyn WorldEdit>),
     Undo,
     Redo,
 }
 
 enum Ready {
     Edit(Box<dyn Edit>),
-    /// An undo entry, with its serial number.
     Undo(u64, ChangeSet),
     Redo(u64, ChangeSet),
+    World(Box<dyn WorldEdit>, Direction),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,8 +158,8 @@ pub struct EditQueue {
     queue: VecDeque<(EditId, Work)>,
     active: Option<Active>,
     /// Undo entries, each with its serial number.
-    undo: VecDeque<(u64, ChangeSet)>,
-    redo: Vec<(u64, ChangeSet)>,
+    undo: VecDeque<(u64, History)>,
+    redo: Vec<(u64, History)>,
     history_limit: usize,
     /// The serial number of the next undo entry. Starts at `1`.
     next_serial: u64,
@@ -208,6 +231,11 @@ impl EditQueue {
     /// Queues a boxed edit.
     pub fn push_boxed(&mut self, edit: Box<dyn Edit>) -> EditId {
         self.enqueue(Work::Edit(edit))
+    }
+
+    /// Queues an edit which operates directly on the ECS world.
+    pub fn push_world(&mut self, edit: impl WorldEdit) -> EditId {
+        self.enqueue(Work::World(Box::new(edit)))
     }
 
     /// Queues undoing the newest undo entry at the time the undo runs, after
@@ -300,15 +328,18 @@ impl EditQueue {
             };
             let work = match work {
                 Work::Edit(edit) => Ready::Edit(edit),
+                Work::World(edit) => Ready::World(edit, Direction::Apply),
                 Work::Undo => match self.undo.pop_back() {
-                    Some((serial, changes)) => Ready::Undo(serial, changes),
+                    Some((serial, History::Cells(changes))) => Ready::Undo(serial, changes),
+                    Some((serial, History::World(edit))) => Ready::World(edit, Direction::Undo(serial)),
                     None => {
                         self.events.push_back(EditEvent::NothingToUndo(id));
                         continue;
                     }
                 },
                 Work::Redo => match self.redo.pop() {
-                    Some((serial, changes)) => Ready::Redo(serial, changes),
+                    Some((serial, History::Cells(changes))) => Ready::Redo(serial, changes),
+                    Some((serial, History::World(edit))) => Ready::World(edit, Direction::Redo(serial)),
                     None => {
                         self.events.push_back(EditEvent::NothingToRedo(id));
                         continue;
@@ -318,6 +349,7 @@ impl EditQueue {
             let chunks = match &work {
                 Ready::Edit(edit) => edit.chunks(context),
                 Ready::Undo(_, changes) | Ready::Redo(_, changes) => changes.chunks(),
+                Ready::World(..) => Vec::new(),
             };
             self.active = Some(Active {
                 id,
@@ -330,7 +362,14 @@ impl EditQueue {
         }
     }
 
-    fn push_undo(&mut self, serial: u64, changes: ChangeSet) {
+    fn record(&mut self, changes: History) {
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        self.push_undo(serial, changes);
+        self.redo.clear();
+    }
+
+    fn push_undo(&mut self, serial: u64, changes: History) {
         if self.history_limit == 0 {
             self.untracked += 1;
             return;
@@ -384,11 +423,12 @@ pub fn request_chunks<S: ChunkSource>(mut queues: Query<(&mut EditQueue, &BWorld
 }
 
 pub(crate) fn apply_edits(
-    mut queues: Query<(&mut EditQueue, &BWorld)>,
+    mut queues: Query<(Entity, &mut EditQueue, &BWorld)>,
+    mut commands: Commands,
     mut params: EditParams,
     builtin: Res<BuiltinContent>,
 ) {
-    for (mut queue, world) in &mut queues {
+    for (root, mut queue, world) in &mut queues {
         let sourced = std::mem::take(&mut queue.sourced);
         let ready = queue.active.as_ref().is_some_and(|active| {
             active.chunks.iter().all(|(pos, state)| {
@@ -408,10 +448,7 @@ pub(crate) fn apply_edits(
                 edit.apply(&mut writer);
                 let (changes, changed, clipped) = writer.finish();
                 if !changes.is_empty() {
-                    let serial = queue.next_serial;
-                    queue.next_serial += 1;
-                    queue.push_undo(serial, changes);
-                    queue.redo.clear();
+                    queue.record(History::Cells(changes));
                 }
                 queue
                     .events
@@ -420,7 +457,7 @@ pub(crate) fn apply_edits(
             Ready::Undo(serial, changes) => {
                 writer.replay(&changes, true);
                 let (_, changed, clipped) = writer.finish();
-                queue.redo.push((serial, changes));
+                queue.redo.push((serial, History::Cells(changes)));
                 queue
                     .events
                     .push_back(EditEvent::Undone(id, EditSummary { changed, clipped }));
@@ -428,11 +465,63 @@ pub(crate) fn apply_edits(
             Ready::Redo(serial, changes) => {
                 writer.replay(&changes, false);
                 let (_, changed, clipped) = writer.finish();
-                queue.push_undo(serial, changes);
+                queue.push_undo(serial, History::Cells(changes));
                 queue
                     .events
                     .push_back(EditEvent::Redone(id, EditSummary { changed, clipped }));
             }
+            Ready::World(edit, direction) => {
+                commands.queue(move |ecs: &mut World| apply_world_edit(ecs, root, id, edit, direction));
+            }
         }
     }
+}
+
+
+fn apply_world_edit(
+    ecs: &mut World,
+    root: Entity,
+    id: EditId,
+    mut edit: Box<dyn WorldEdit>,
+    direction: Direction,
+) {
+    if ecs.get::<EditQueue>(root).is_none() {
+        return;
+    }
+    let result = edit.toggle(ecs, root);
+    let Some(mut queue) = ecs.get_mut::<EditQueue>(root) else {
+        return;
+    };
+    let summary = EditSummary {
+        changed: usize::from(matches!(result, Ok(true))),
+        clipped: 0,
+    };
+    let history = History::World(edit);
+    let event = match result {
+        Ok(changed) => match direction {
+            Direction::Apply => {
+                if changed {
+                    queue.record(history);
+                }
+                EditEvent::Applied(id, summary)
+            }
+            Direction::Undo(serial) => {
+                queue.redo.push((serial, history));
+                EditEvent::Undone(id, summary)
+            }
+            Direction::Redo(serial) => {
+                queue.push_undo(serial, history);
+                EditEvent::Redone(id, summary)
+            }
+        },
+        Err(error) => {
+            match direction {
+                Direction::Apply => {}
+                Direction::Undo(serial) => queue.push_undo(serial, history),
+                Direction::Redo(serial) => queue.redo.push((serial, history)),
+            }
+            EditEvent::Failed(id, error)
+        }
+    };
+    queue.events.push_back(event);
 }

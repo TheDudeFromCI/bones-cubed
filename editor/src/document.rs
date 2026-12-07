@@ -74,6 +74,7 @@ pub(crate) struct Editor {
     pub(crate) floor_blocks: Vec<String>,
     pub(crate) world_name: String,
     pub(crate) status: String,
+    warning: Option<(String, std::time::Duration)>,
     /// The open document is a schematic file, not a world file.
     pub(crate) schematic: Option<SchematicDocument>,
     /// The open document has changes that are not saved.
@@ -109,6 +110,7 @@ impl Editor {
             floor_blocks: Vec::new(),
             world_name: "No world open".into(),
             status: String::new(),
+            warning: None,
             schematic: None,
             modified: false,
             next: None,
@@ -119,6 +121,17 @@ impl Editor {
             open_request: None,
             recent: RecentFiles::default(),
         }
+    }
+
+    pub(crate) fn warn(&mut self, message: impl Into<String>, now: std::time::Duration) {
+        self.warning = Some((message.into(), now + std::time::Duration::from_secs(4)));
+    }
+
+    pub(crate) fn warning(&self, now: std::time::Duration) -> &str {
+        self.warning
+            .as_ref()
+            .filter(|(_, expires)| now < *expires)
+            .map_or("", |(message, _)| message)
     }
 
     pub(crate) fn camera(&self) -> Entity {

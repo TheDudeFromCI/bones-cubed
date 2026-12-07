@@ -74,7 +74,7 @@ pub(super) struct PendingFixed {
 pub(super) struct InFlightSave {
     flags: Vec<(Entity, Unsaved)>,
     deletes: HashSet<ActorUuid>,
-    deleted_chunks: Vec<ChunkPos>,
+    pub(super) deleted_chunks: Vec<ChunkPos>,
     saved_chunks: Vec<ChunkPos>,
     fixed_rows: Vec<ActorRow>,
     purpose: SavePurpose,
@@ -228,8 +228,15 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                         for (key, value) in save.settings {
                             file.unsaved_settings.entry(key).or_insert(value);
                         }
-                        file.pending_deletes.extend(save.deletes);
-                        file.pending_chunk_deletes.extend(save.deleted_chunks);
+                        let live: HashSet<_> =
+                            file.live_actors.values().map(|actor| actor.uuid).collect();
+                        file.pending_deletes
+                            .extend(save.deletes.into_iter().filter(|uuid| !live.contains(uuid)));
+                        file.pending_chunk_deletes.extend(
+                            save.deleted_chunks
+                                .into_iter()
+                                .filter(|pos| loaded_chunk(ecs, file.world, *pos).is_none()),
+                        );
                     } else {
                         for pos in &save.deleted_chunks {
                             file.chunk_index.remove(pos);
@@ -590,7 +597,7 @@ fn apply_settings(ecs: &World, file: &mut SqliteWorld) -> Result<()> {
     Ok(())
 }
 
-fn loaded_chunk(ecs: &World, world: Entity, pos: ChunkPos) -> Option<Entity> {
+pub(super) fn loaded_chunk(ecs: &World, world: Entity, pos: ChunkPos) -> Option<Entity> {
     ecs.get::<BWorld>(world)?.get_chunk(pos)
 }
 
@@ -621,6 +628,11 @@ fn read_chunk(
 
 /// Creates a chunk the file does not have, filled by the world's generator.
 fn create_chunk(ecs: &mut World, file: &SqliteWorld, pos: ChunkPos) -> Result<Entity> {
+    let chunk = generated_chunk(file, pos)?;
+    Ok(spawn_unsaved_chunk(ecs, file.world, chunk))
+}
+
+pub(super) fn generated_chunk(file: &SqliteWorld, pos: ChunkPos) -> Result<BChunk> {
     if file.lock_chunks {
         return Err(WorldFileError::ChunksLocked(pos));
     }
@@ -631,9 +643,13 @@ fn create_chunk(ecs: &mut World, file: &SqliteWorld, pos: ChunkPos) -> Result<En
     if let Some(generator) = &file.generator {
         generator.generate(&mut chunk);
     }
+    Ok(chunk)
+}
+
+pub(super) fn spawn_unsaved_chunk(ecs: &mut World, world: Entity, chunk: BChunk) -> Entity {
     let time = ecs.resource::<Time>().elapsed();
     let chunk = (
-        ChildOf(file.world),
+        ChildOf(world),
         chunk,
         Unsaved {
             first_modified: time,
@@ -642,7 +658,7 @@ fn create_chunk(ecs: &mut World, file: &SqliteWorld, pos: ChunkPos) -> Result<En
     );
     #[cfg(feature = "render")]
     let chunk = (chunk, RenderedChunk::default());
-    Ok(ecs.spawn(chunk).id())
+    ecs.spawn(chunk).id()
 }
 
 /// Whether nothing is in flight that closing would cut short.
@@ -975,7 +991,7 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
     }
 }
 
-fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bool {
+pub(super) fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bool {
     parent == world
         || (ecs.get::<BChunk>(parent).is_some()
             && ecs
@@ -1263,7 +1279,7 @@ fn restore_flags(ecs: &mut World, flags: Vec<(Entity, Unsaved)>) {
     }
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     ecs: &World,
     file: &SqliteWorld,
     positions: Vec<ChunkPos>,
@@ -1333,7 +1349,7 @@ fn snapshot(
     let mut rows = Vec::with_capacity(actors.len());
     let mut uuids = HashSet::new();
     for entity in actors {
-        let uuid = file.live_actors[&entity].uuid;
+        let uuid = *ecs.get::<ActorUuid>(entity).ok_or(WorldFileError::Invalid("actor has no UUID"))?;
         if !uuids.insert(uuid) {
             return Err(WorldFileError::Invalid("multiple live actors share a UUID"));
         }
@@ -1417,7 +1433,7 @@ fn snapshot_actor(
     })
 }
 
-fn actor_position<'a>(
+pub(super) fn actor_position<'a>(
     ecs: &'a World,
     actor: &EntityRef<'_>,
 ) -> Result<(ChunkPos, Transform, Option<(BlockPos, &'a FixedActor)>)> {
@@ -1464,7 +1480,7 @@ fn fixed_anchor(ecs: &World, entity: Entity) -> Result<(BlockPos, &FixedActor)> 
     Ok((BlockPos::new(x, y, z), fixed))
 }
 
-fn footprint_chunks(anchor: BlockPos, size: UVec3) -> Result<impl Iterator<Item = ChunkPos>> {
+pub(super) fn footprint_chunks(anchor: BlockPos, size: UVec3) -> Result<impl Iterator<Item = ChunkPos>> {
     let end =
         |start: i32, length: u32| i32::try_from(i64::from(start) + i64::from(length) - 1).ok();
     let (Some(x), Some(y), Some(z)) = (
@@ -1490,7 +1506,7 @@ type PreparedChunk = (
     Vec<PendingFixed>,
 );
 
-fn prepare_chunk(
+pub(super) fn prepare_chunk(
     ecs: &World,
     file: &SqliteWorld,
     request: RequestId,
@@ -1627,7 +1643,7 @@ fn asset_ready<A: Asset>(ecs: &World, id: &ContentId, handle: &Handle<A>) -> Res
     Ok(false)
 }
 
-fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result<Option<Entity>> {
+pub(super) fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result<Option<Entity>> {
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
@@ -1698,7 +1714,7 @@ fn pose(transform: Transform) -> Result<[f32; 10]> {
     }
 }
 
-fn saved_uuid(row: &ActorRow) -> ActorUuid {
+pub(super) fn saved_uuid(row: &ActorRow) -> ActorUuid {
     ActorUuid(uuid::Uuid::from_bytes(row.uuid))
 }
 
@@ -1711,7 +1727,7 @@ fn saved_transform(row: &ActorRow) -> Transform {
     }
 }
 
-fn insert_state(entity: &mut EntityWorldMut<'_>, row: &ActorRow, state: PreparedActorState) {
+pub(super) fn insert_state(entity: &mut EntityWorldMut<'_>, row: &ActorRow, state: PreparedActorState) {
     state.insert(entity);
     entity.insert(saved_transform(row));
 }
