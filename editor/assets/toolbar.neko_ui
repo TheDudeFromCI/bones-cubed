@@ -1,26 +1,82 @@
+import "neko://number-spinner";
+import "neko://dropdown";
+
 var world-name = "No world open";
 var status = "";
 var busy = false;
+// The panel under the toolbar: "", "new-world" or "unlisted-packs".
+var dialog = "";
 
-style button {
+// New world settings, set by the editor when the dialog opens.
+var new-width = 5;
+var new-height = 2;
+var new-depth = 5;
+var new-floor-height = 1;
+var new-floor-block = null;
+var new-lock-chunks = false;
+var floor-blocks = [];
+
+// Pack names the world being opened does not list.
+var unlisted-packs = "";
+
+style button +tool {
   padding: 9px;
   padding-left: 14px;
   padding-right: 14px;
   border-radius: 5px;
   background-color: #344358;
 }
-style button +hover { background-color: #485e78; }
-style button +down { background-color: #2c394b; }
-style button +primary { background-color: #344f90; }
-style button +primary +hover { background-color: #4165ab; }
-style button +disabled { background-color: #303946; }
+style button +tool +hover { background-color: #485e78; }
+style button +tool +down { background-color: #2c394b; }
+style button +tool +primary { background-color: #344f90; }
+style button +tool +primary +hover { background-color: #4165ab; }
+style button +tool +disabled { background-color: #303946; }
 style p { font-size: 14px; color: #e7edf5; }
+style p +hint { color: #b9c7d8; }
+style p +label { width: 190px; }
+
+style div +panel {
+  padding: 12px;
+  padding-left: 16px;
+  padding-right: 16px;
+  flex-direction: column;
+  row-gap: 10px;
+  align-self: flex-start;
+  margin: 12px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+style div +row {
+  align-items: center;
+  column-gap: 10px;
+}
+
+style checkbox {
+  width: 22px;
+  height: 22px;
+  border-thickness: 2px;
+  border-radius: 4px;
+  border-color: #6b7a8f;
+  justify-content: center;
+  align-items: center;
+}
+style checkbox +checked { background-color: #4165ab; border-color: #4165ab; }
+style checkbox +hover { border-color: #e7edf5; }
+
+def setting {
+  input label = "";
+  layout div {
+    class row;
+    with p { class label; text: $label; }
+    output;
+  }
+}
 
 layout div {
   width: 100%;
   flex-direction: column;
 
-  // The root covers the window. Only the toolbar needs a background.
+  // The root covers the window. Only the panels need a background.
   with div {
     padding: 12px;
     padding-left: 16px;
@@ -30,24 +86,113 @@ layout div {
     background-color: #17212e;
 
     with div {
-      align-items: center;
-      column-gap: 10px;
+      class row;
       flex-wrap: wrap;
 
       with button {
+        class tool;
         class primary;
         disabled: $busy;
         on click { emit "open"; }
         with p { text: "Open World"; }
       }
       with button {
+        class tool;
         disabled: $busy;
         on click { emit "new"; }
         with p { text: "New World"; }
       }
       with p { text: $world-name; }
     }
-    with p { text: "Right drag to pan  |  Middle drag to orbit  |  Scroll to zoom"; color: #b9c7d8; }
-    with p { text: $status; color: #b9c7d8; }
+    with p { class hint; text: "Right drag to pan  |  Middle drag to orbit  |  Scroll to zoom"; }
+    with p { class hint; text: $status; }
+  }
+
+  with div if $dialog == "new-world" {
+    class panel;
+    with p { font-size: 16px; text: "New World"; }
+
+    // Sizes are in chunks of 16 blocks. The editor allows up to 64.
+    with setting {
+      label: "Width (X, chunks)";
+      with number-spinner { name: "width"; value: $new-width; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Height (Y, chunks)";
+      with number-spinner { name: "height"; value: $new-height; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Depth (Z, chunks)";
+      with number-spinner { name: "depth"; value: $new-depth; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Floor block";
+      with dropdown if len($floor-blocks) > 0 {
+        name: "floor-block";
+        options: $floor-blocks;
+        value: $new-floor-block;
+      }
+      with p if len($floor-blocks) == 0 { class hint; text: "No blocks loaded"; }
+    }
+    with setting {
+      label: "Floor height (blocks)";
+      with number-spinner {
+        name: "floor-height";
+        value: $new-floor-height;
+        min: 0;
+        max: $new-height * 16;
+      }
+    }
+    with setting {
+      label: "Lock chunks";
+      with checkbox {
+        value: $new-lock-chunks;
+        class checked if $value;
+        on changed { emit { name: "lock-chunks", value: $value }; }
+        with p if $value { text: "x"; }
+      }
+    }
+    with p {
+      class hint;
+      width: 420px;
+      text: "The world is centered on the origin and cannot grow past this size. Locked chunks also stop new chunks being created inside it.";
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "create"; }
+        with p { text: "Create..."; }
+      }
+      with button {
+        class tool;
+        on click { emit "cancel"; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $dialog == "unlisted-packs" {
+    class panel;
+    with p { font-size: 16px; text: "Open this world?"; }
+    with p {
+      width: 420px;
+      text: "This world does not list these loaded packs: " + $unlisted-packs + ". Saving blocks or actors from them adds them to the world's manifest, and the world then needs them to open.";
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "continue"; }
+        with p { text: "Open"; }
+      }
+      with button {
+        class tool;
+        on click { emit "cancel"; }
+        with p { text: "Cancel"; }
+      }
+    }
   }
 }

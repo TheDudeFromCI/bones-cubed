@@ -128,8 +128,14 @@ if new information changes it.
       `MarkedForDeletion`, and the rest of its footprint becomes air.
       Region edits still skip occupied cells; `RemoveFixedActor` removes
       actors as an undoable edit.
-- [ ] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
-      not `./packs`. Replace as described under *Editor*.
+- [x] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
+      not `./packs`. Fixed: packs load from `--packs` (default `./packs`).
+- [ ] **New World does nothing with Zenity 4 and no desktop portal.** rfd
+      0.18's Zenity fallback for save dialogs exits with "This option is
+      not available" under Zenity 4.0.1 (it passes `--confirm-overwrite`,
+      which Zenity 4 removed). Seen in a headless container; desktops with
+      the XDG portal are not affected. Fix upstream, or replace the save
+      dialog.
 
 ## Library: missing or to change
 
@@ -242,18 +248,18 @@ No input handling and no tools in this crate.
 
 ## Editor: missing or to change
 
-- [ ] Register the `packs://` asset source from `./packs`, with a
+- [x] Register the `packs://` asset source from `./packs`, with a
       `--packs <dir>` command line option. Discover `.pack` files there.
-      Check that content references resolve within `packs://` (they should:
-      `ContentId::resolve` keeps the loading file's source).
-- [ ] Safe-mode open with a warning when the editor has packs the world's
-      manifest lacks: opening will add them to the manifest. Confirm button
-      to proceed. Missing packs or content is an error.
-- [ ] New world dialog: size in chunks and floor block. Finite only. Sets
-      `bones3.max-world-size`, the flat generator and optionally
-      `bones3.lock-chunks`. Replaces the `NEW_WORLD_*` placeholders in
-      `editor/src/document.rs`.
-- [ ] Use `PackLoadOptions::with_pack_source("packs")` once packs load from
+      Content references resolve within `packs://` (checked by the editor's
+      new world test, which saves and reloads pack content).
+- [x] Safe-mode open with a warning when the editor has packs the world's
+      manifest lacks: saving their content adds them to the manifest.
+      Confirm button to proceed. Missing packs or content is an error.
+- [x] New world dialog: size in chunks, floor block and height, lock
+      chunks. Finite only. Sets `bones3.max-world-size`, the flat generator
+      and optionally `bones3.lock-chunks` (after the world's chunks are
+      created).
+- [x] Use `PackLoadOptions::with_pack_source("packs")` once packs load from
       `packs://`.
 - [ ] Settings panel to view and change `bones3.lock-chunks` and
       `bones3.max-world-size` for the open world.
@@ -275,8 +281,9 @@ No input handling and no tools in this crate.
 - [ ] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
       world switch with unsaved changes.
-- [ ] Command line options: auto-save (enabled by default, with a way to
-      turn it off), undo history size (default 256), packs folder.
+- [~] Command line options: auto-save (enabled by default, with a way to
+      turn it off), undo history size (default 256), packs folder. Done:
+      `--packs`, `--no-auto-save`. Left: `--history` with the edit tools.
 - [ ] Recent worlds list.
 - [ ] Stats panel: chunk count, block counts, content manifest.
 - [x] Use the closing API instead of the drop-then-despawn workaround.

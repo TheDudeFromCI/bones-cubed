@@ -1,6 +1,8 @@
 mod document;
+mod new_world;
+mod options;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bevy::asset::io::AssetSourceBuilder;
 use bevy::asset::{AssetApp, AssetPlugin};
@@ -8,34 +10,31 @@ use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
-use document::{Editor, choose_world, update_document};
+use bones_cubed::world::pack::Pack;
+use document::{Dialog, Editor, choose_world, update_document};
 use neko_maid::prelude::*;
+use options::Options;
 
-const EDITOR_DIR: &str = env!("CARGO_MANIFEST_DIR");
-
-#[derive(Resource)]
-struct ContentRoot(PathBuf);
+/// The asset source packs load from.
+const PACK_SOURCE: &str = "packs";
 
 #[derive(Resource)]
 struct EditorAssets {
-    packs: Vec<Handle<bones_cubed::world::pack::Pack>>,
+    packs: Vec<Handle<Pack>>,
 }
 
 impl EditorAssets {
     fn pack_options(&self) -> PackLoadOptions {
-        self.packs
-            .iter()
-            .cloned()
-            .fold(PackLoadOptions::default(), PackLoadOptions::with_pack)
+        self.packs.iter().cloned().fold(
+            PackLoadOptions::default().with_pack_source(PACK_SOURCE),
+            PackLoadOptions::with_pack,
+        )
     }
 }
 
 fn main() {
-    let content_root = std::env::var_os("BEVY_ASSET_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(EDITOR_DIR).join(".."))
-        .join("assets");
-    let content_root = std::path::absolute(content_root).expect("resolve project assets directory");
+    let mut options = Options::from_env();
+    options.packs = std::path::absolute(&options.packs).expect("resolve the packs folder");
 
     App::new()
         .register_asset_source(
@@ -45,12 +44,17 @@ fn main() {
                 None,
             ),
         )
-        .insert_resource(ContentRoot(content_root.clone()))
+        .register_asset_source(
+            PACK_SOURCE,
+            AssetSourceBuilder::platform_default(&options.packs.to_string_lossy(), None),
+        )
+        .insert_resource(options)
         .insert_resource(ClearColor(Color::srgb_u8(30, 39, 53)))
         .add_plugins((
             DefaultPlugins
                 .set(AssetPlugin {
-                    file_path: content_root.to_string_lossy().into_owned(),
+                    // Everything loads from `packs://` or `editor://`.
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
                     ..default()
                 })
                 .set(WindowPlugin {
@@ -75,7 +79,7 @@ fn main() {
         .run();
 }
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>, content_root: Res<ContentRoot>) {
+fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>) {
     let camera = commands
         .spawn((
             Camera3d::default(),
@@ -92,29 +96,53 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, content_root: Res<Con
     ));
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
 
-    let packs = match std::fs::read_dir(&content_root.0) {
-        Ok(folders) => folders
-            .filter_map(Result::ok)
-            .filter_map(|folder| std::fs::read_dir(folder.path()).ok())
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "pack"))
-            .map(|path| {
-                let relative = path.strip_prefix(&content_root.0).unwrap().to_path_buf();
-                assets.load(relative)
-            })
-            .collect(),
-        Err(error) => {
-            warn!(
+    let (packs, status) = match discover_packs(&options.packs) {
+        Ok(paths) if paths.is_empty() => (
+            Vec::new(),
+            format!("No packs found in {}", options.packs.display()),
+        ),
+        Ok(paths) => (
+            paths
+                .into_iter()
+                .map(|path| assets.load(format!("{PACK_SOURCE}://{path}")))
+                .collect(),
+            String::new(),
+        ),
+        Err(error) => (
+            Vec::new(),
+            format!(
                 "Could not read packs from {}: {error}",
-                content_root.0.display()
-            );
-            Vec::new()
-        }
+                options.packs.display()
+            ),
+        ),
     };
+    if !status.is_empty() {
+        warn!("{status}");
+    }
     commands.insert_resource(EditorAssets { packs });
-    commands.insert_resource(Editor::new(camera));
+    let mut editor = Editor::new(camera);
+    editor.status = status;
+    commands.insert_resource(editor);
+}
+
+/// The `.pack` files one folder down, as `<folder>/<file>.pack` paths.
+fn discover_packs(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut packs = Vec::new();
+    for folder in std::fs::read_dir(root)? {
+        let folder = folder?.path();
+        let Ok(files) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for file in files.filter_map(Result::ok).map(|entry| entry.path()) {
+            if file.is_file() && file.extension().is_some_and(|ext| ext == "pack") {
+                let relative = file.strip_prefix(root).unwrap();
+                let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
+                packs.push(parts.join("/"));
+            }
+        }
+    }
+    packs.sort();
+    Ok(packs)
 }
 
 fn camera_transform(focus: Vec3, distance: f32) -> Transform {
@@ -135,5 +163,94 @@ fn update_toolbar(editor: Res<Editor>, mut toolbar: Single<&mut NekoUITree>) {
         toolbar.set_var("busy", editor.is_busy());
         toolbar.set_var("world-name", editor.world_name.as_str());
         toolbar.set_var("status", editor.status.as_str());
+        toolbar.set_var("dialog", editor.dialog.name());
+        toolbar.set_var(
+            "floor-blocks",
+            Value::list(editor.floor_blocks.iter().map(String::as_str)),
+        );
+        if let Dialog::UnlistedPacks(packs) = &editor.dialog {
+            toolbar.set_var("unlisted-packs", packs.join(", "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::LoadState;
+    use bevy::text::Font;
+
+    use super::*;
+
+    /// The toolbar and both dialogs compile and build.
+    #[test]
+    fn toolbar_ui_loads_with_each_dialog() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                ..default()
+            },
+            NekoMaidPlugin,
+        ))
+        .init_asset::<Font>();
+        let ui = app
+            .world()
+            .resource::<AssetServer>()
+            .load("toolbar.neko_ui");
+        let tree = app.world_mut().spawn(NekoUITree::new(ui.clone())).id();
+        let start = Instant::now();
+        loop {
+            app.update();
+            match app
+                .world()
+                .resource::<AssetServer>()
+                .get_load_state(ui.id())
+            {
+                Some(LoadState::Loaded) => break,
+                Some(LoadState::Failed(error)) => panic!("toolbar failed to load: {error}"),
+                _ => {}
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "toolbar timed out"
+            );
+        }
+        let nodes = |app: &mut App| app.world_mut().query::<&Node>().iter(app.world()).count();
+        app.update();
+        let closed = nodes(&mut app);
+        assert!(closed > 0);
+
+        for (dialog, vars) in [
+            (
+                "new-world",
+                vec![(
+                    "floor-blocks",
+                    Value::list(["<block:terrain:grass>", "<block:terrain:dirt>"]),
+                )],
+            ),
+            (
+                "unlisted-packs",
+                vec![("unlisted-packs", Value::from("terrain"))],
+            ),
+        ] {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("dialog", dialog);
+            for (name, value) in vars {
+                ui.set_var(name, value);
+            }
+            app.update();
+            app.update();
+            assert!(nodes(&mut app) > closed, "{dialog} adds its panel");
+            app.world_mut()
+                .get_mut::<NekoUITree>(tree)
+                .unwrap()
+                .set_var("dialog", "");
+            app.update();
+            app.update();
+            assert_eq!(nodes(&mut app), closed, "{dialog} closes");
+        }
     }
 }

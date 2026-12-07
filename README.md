@@ -140,10 +140,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **World editor**
 
-- [ ] **High:** Editing primitives for any app built on Bones³: edits of any
-      shape (single blocks, cuboids, procedural), undo and redo, and edits
-      that wait for their chunks to load or be created. The library handles
-      no input.
 - [ ] **High:** A small standalone editor for quickly making and viewing
       finite worlds that fit in memory, using the same file format that games
       load at runtime. It places blocks and fixed actors only.

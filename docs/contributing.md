@@ -22,21 +22,42 @@ cargo build --config 'profile.dev.debug=true'
 ## Running the world editor
 
 ```sh
-cargo run -p bones-cubed-editor
+cargo run -p bones-cubed-editor -- --packs assets
 ```
 
-Use **Open World** to load a SQLite world and its saved chunks. Opening
-another file replaces the current world after loading succeeds. Use **New
-World** to pick a path and save an empty SQLite world. Choose an unused
-filename. Drag with the right mouse button to pan, drag with the middle
-button to orbit, and scroll to zoom.
+The editor loads packs from a folder with one subfolder per pack, such as
+`terrain/terrain.pack`, registered as the `packs://` asset source. It
+defaults to `./packs` in the current working directory; `--packs assets`
+uses this repository's sample packs. Its own UI assets are in
+`editor/assets/`.
 
-The editor loads packs from `assets/<pack>/*.pack`. Set `BEVY_ASSET_ROOT` to
-the directory containing your own `assets/` folder to open worlds that use
-other packs. The editor's own assets are in `editor/assets/`. On Linux the
-file chooser uses an XDG desktop portal or Zenity.
-Packs that use custom materials need their material plugins registered in
-the editor, just as they do in a game.
+| Option | Effect |
+| ------ | ------ |
+| `--packs <dir>` | Folder to load packs from. Default `./packs`. |
+| `--no-auto-save` | Turns auto-save off. By default, changes are saved 2 seconds after the latest one, and at least every 30 seconds. |
+| `-h`, `--help` | Prints the options. |
+
+Use **Open World** to load a SQLite world and every chunk it has. Opening
+another file closes the current world first. If the editor has packs the
+world's manifest does not list, it asks before opening, because saving
+content from them adds them to the manifest. Packs or content the world
+needs but the editor lacks are an error.
+
+**New World** opens a dialog for a finite world: its size in chunks
+(centered on the origin along X and Z, from `y = 0` up), a floor block and
+floor height, and whether chunks are locked. **Create...** then asks for an
+unused file name. The world's size is saved as `bones3.max-world-size`, the
+floor as a `flat` generator, and every chunk is created and saved right
+away.
+
+Drag with the right mouse button to pan, drag with the middle button to
+orbit, and scroll to zoom.
+
+On Linux the file chooser uses an XDG desktop portal, or Zenity without
+one. The save dialog fails under Zenity 4, so **Create...** does nothing
+on systems with Zenity 4 and no portal. Packs that use custom materials
+need their material plugins registered in the editor, just as they do in a
+game.
 
 ## Running the examples
 
