@@ -1144,6 +1144,84 @@ mod tests {
     }
 
     #[test]
+    fn the_paste_preview_shows_what_markers_keep() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::schematic::marker::SchematicMarker;
+        use bones_cubed::schematic::schematic::Schematic;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+
+        let dir = temp_dir();
+        let path = dir.join("paste.sqlite");
+        let mut app = editor();
+        app.init_resource::<Clipboard>()
+            .add_message::<NekoEvent>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>();
+        // A grass floor at y = 0.
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        open_world(&mut app);
+        let registry = app.world().resource::<ContentRegistry>();
+        let dirt = registry
+            .handle(&"<block:terrain:dirt>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let air = app
+            .world()
+            .resource::<bones_cubed::world::builtin::BuiltinContent>()
+            .air()
+            .clone();
+
+        // A dirt column that keeps solid blocks.
+        let mut schematic = Schematic::new(UVec3::new(1, 2, 1), dirt.clone());
+        for y in 0 .. 2 {
+            schematic.set_marker(UVec3::new(0, y, 0), Some(SchematicMarker::AnySolid));
+        }
+        // The clipboard clears pastes when it first sees the world.
+        app.world_mut().run_system_once(use_clipboard).unwrap();
+        app.world_mut()
+            .resource_mut::<Clipboard>()
+            .paste_for_test(Arc::new(schematic), BlockPos::new(0, 0, 0));
+        let preview_cells = |app: &mut App| {
+            app.world_mut().run_system_once(use_clipboard).unwrap();
+            app.update();
+            let preview = app.world().resource::<Clipboard>().preview().unwrap();
+            wait(app, "preview", |world| {
+                world.get::<EditQueue>(preview).unwrap().is_idle()
+            });
+            [0, 1].map(|y| block_at(app, preview, BlockPos::new(0, y, 0)))
+        };
+        // The grass stays, so the preview shows nothing there.
+        assert_eq!(preview_cells(&mut app), [air.clone(), dirt.clone()]);
+
+        // One block up, both cells are over air and get dirt.
+        app.world_mut().write_message(NekoEvent {
+            tree: Entity::PLACEHOLDER,
+            element: None,
+            value: Value::dict([
+                ("name", Value::from("paste-action")),
+                ("value", Value::from("y+")),
+            ]),
+        });
+        assert_eq!(preview_cells(&mut app), [dirt.clone(), dirt.clone()]);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn creating_a_world_replaces_the_chosen_file() {
         let dir = temp_dir();
         let path = dir.join("taken.sqlite");

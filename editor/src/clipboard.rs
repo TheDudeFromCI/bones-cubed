@@ -5,26 +5,30 @@
 //! there. Applying it despawns the preview and queues one
 //! [`PasteSchematic`] edit on the open world.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
 use bones_cubed::block::asset::Block;
+use bones_cubed::edit::edit::{Edit, EditContext};
 use bones_cubed::edit::gizmos::ShapePreview;
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::edit::shape::{Axis, BlockBox, Cuboid};
+use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::schematic::capture::SchematicCapture;
 use bones_cubed::schematic::format::{EXTENSION, SchematicFile};
-use bones_cubed::schematic::paste::PasteSchematic;
+use bones_cubed::schematic::paste::{CellState, PasteSchematic};
 use bones_cubed::schematic::schematic::Schematic;
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::pack::ContentRegistry;
 use bones_cubed::world::picking::PickableWorld;
-use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::pos::{BlockPos, ChunkPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
@@ -49,6 +53,8 @@ pub(crate) struct Paste {
     outline: Option<Entity>,
     /// The preview's blocks must be rebuilt.
     rebuild: bool,
+    /// Where the preview's marked cells were last worked out for.
+    resolved: Option<BlockPos>,
 }
 
 impl Paste {
@@ -59,6 +65,7 @@ impl Paste {
             preview: None,
             outline: None,
             rebuild: true,
+            resolved: None,
         }
     }
 
@@ -78,6 +85,7 @@ impl Paste {
         self.origin = BlockPos(*self.origin + (old - new).div_euclid(IVec3::splat(2)));
         self.schematic = Arc::new(schematic);
         self.rebuild = true;
+        self.resolved = None;
     }
 
     /// Applies a button of the paste panel. Returns `false` for an unknown
@@ -163,6 +171,18 @@ impl Clipboard {
         self.paste = Some(Paste::new(schematic, origin));
     }
 
+    /// Starts lining up a paste without a copied schematic.
+    #[cfg(test)]
+    pub(crate) fn paste_for_test(&mut self, schematic: Arc<Schematic>, origin: BlockPos) {
+        self.paste = Some(Paste::new(schematic, origin));
+    }
+
+    /// The preview world of the paste, once it is spawned.
+    #[cfg(test)]
+    pub(crate) fn preview(&self) -> Option<Entity> {
+        self.paste.as_ref()?.preview
+    }
+
     fn cancel_paste(&mut self, commands: &mut Commands) {
         if let Some(paste) = self.paste.take() {
             for entity in [paste.preview, paste.outline].into_iter().flatten() {
@@ -231,6 +251,8 @@ pub(crate) fn use_clipboard(
     (hover_map, nodes): (Option<Res<HoverMap>>, UiNodes),
     capture: SchematicCapture,
     mut worlds: Query<(&PickableWorld, &mut EditQueue)>,
+    mut previews: Query<&mut EditQueue, Without<PickableWorld>>,
+    world_cells: WorldCells,
     (registry, builtin): (Res<ContentRegistry>, Res<BuiltinContent>),
 ) {
     let root = editor.idle_world().filter(|_| !editor.is_busy());
@@ -411,7 +433,99 @@ pub(crate) fn use_clipboard(
         paste.origin = hovered.pos.shift(hovered.face);
     }
 
-    update_preview(&mut clipboard, root, air, &mut commands);
+    // The preview shows what the paste would write where it is now, once
+    // the world's own edits, such as an undo, have run.
+    let world_busy = !queue.is_idle();
+    let resolve = clipboard.paste.as_mut().and_then(|paste| {
+        if world_busy {
+            paste.resolved = None;
+        }
+        if world_busy || paste.resolved == Some(paste.origin) {
+            return None;
+        }
+        paste.resolved = Some(paste.origin);
+        Some(resolve_markers(paste, root, &world_cells, air))
+    });
+    update_preview(
+        &mut clipboard,
+        root,
+        air,
+        resolve,
+        &mut previews,
+        &mut commands,
+    );
+}
+
+/// What the tools see of a world's cells.
+#[derive(SystemParam)]
+pub(crate) struct WorldCells<'w, 's> {
+    worlds: Query<'w, 's, &'static BWorld>,
+    chunks: Query<'w, 's, &'static BChunk>,
+    blocks: Res<'w, Assets<Block>>,
+}
+
+impl WorldCells<'_, '_> {
+    /// What a schematic marker sees of a cell, with `air` as the air block.
+    fn state(&self, world: Entity, pos: BlockPos, air: &Handle<Block>) -> Option<CellState> {
+        let chunk = self.worlds.get(world).ok()?.get_chunk(pos.chunk_pos())?;
+        let chunk = self.chunks.get(chunk).ok()?;
+        if chunk.get_fixed_actor(pos.local_pos()).is_some() {
+            return Some(CellState::FIXED_ACTOR);
+        }
+        let block = chunk.get_block(pos.local_pos());
+        Some(CellState {
+            solid: self.blocks.get(block).is_some_and(|block| block.is_solid()),
+            air: block == air,
+        })
+    }
+}
+
+/// Writes cells of a preview world.
+struct SetCells(Vec<(BlockPos, Handle<Block>)>);
+
+impl Edit for SetCells {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        let mut chunks: Vec<ChunkPos> = self.0.iter().map(|(pos, _)| pos.chunk_pos()).collect();
+        chunks.sort_by_key(|chunk| chunk.to_array());
+        chunks.dedup();
+        chunks
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        for (pos, block) in &self.0 {
+            writer.set_block(*pos, block);
+        }
+    }
+}
+
+/// The preview's marked cells for the paste's current spot: air where the
+/// marker keeps the world's cell, so the world shows through, and the
+/// schematic's block elsewhere.
+fn resolve_markers(
+    paste: &Paste,
+    root: Entity,
+    world_cells: &WorldCells,
+    air: &Handle<Block>,
+) -> SetCells {
+    let edit = PasteSchematic {
+        schematic: paste.schematic.clone(),
+        origin: paste.origin,
+    };
+    let kept: HashSet<UVec3> = edit
+        .kept_cells(|pos| world_cells.state(root, pos, air))
+        .into_iter()
+        .collect();
+    SetCells(
+        paste
+            .schematic
+            .cells()
+            .filter(|(_, _, marker)| marker.is_some())
+            .map(|(pos, block, _)| {
+                let shown = if kept.contains(&pos) { air } else { block };
+                (BlockPos(pos.as_ivec3()), shown.clone())
+            })
+            .collect(),
+    )
 }
 
 /// Spawns, moves and rebuilds the preview world, and draws the outlines.
@@ -419,6 +533,8 @@ fn update_preview(
     clipboard: &mut Clipboard,
     root: Entity,
     air: &Handle<Block>,
+    resolve: Option<SetCells>,
+    previews: &mut Query<&mut EditQueue, Without<PickableWorld>>,
     commands: &mut Commands,
 ) {
     let selection = clipboard.selection.filter(|_| clipboard.paste.is_none());
@@ -451,7 +567,13 @@ fn update_preview(
         if let Some(preview) = paste.preview.take() {
             commands.entity(preview).despawn();
         }
-        paste.preview = Some(spawn_preview(&paste.schematic, air, commands));
+        paste.preview = Some(spawn_preview(&paste.schematic, air, resolve, commands));
+    } else if let Some(resolve) = resolve
+        && let Some(mut queue) = paste
+            .preview
+            .and_then(|preview| previews.get_mut(preview).ok())
+    {
+        queue.push(resolve);
     }
     let preview = paste.preview.unwrap();
     commands
@@ -475,8 +597,14 @@ fn update_preview(
 
 /// Spawns a world that shows a schematic at its origin, without markers:
 /// every cell shows the block it pastes where its marker does not keep the
-/// world's. It has no `PickableWorld`, so the tools see through it.
-fn spawn_preview(schematic: &Schematic, air: &Handle<Block>, commands: &mut Commands) -> Entity {
+/// world's. Then `resolve` sets the marked cells. The world has no
+/// `PickableWorld`, so the tools see through it.
+fn spawn_preview(
+    schematic: &Schematic,
+    air: &Handle<Block>,
+    resolve: Option<SetCells>,
+    commands: &mut Commands,
+) -> Entity {
     let mut shown = schematic.clone();
     let marked: Vec<UVec3> = shown
         .cells()
@@ -504,6 +632,9 @@ fn spawn_preview(schematic: &Schematic, air: &Handle<Block>, commands: &mut Comm
         ));
     }
     queue.push(edit);
+    if let Some(resolve) = resolve {
+        queue.push(resolve);
+    }
     commands.entity(world).insert(queue);
     world
 }
