@@ -299,15 +299,18 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       markers keep, and edit the temporary world to match (kept cells show
       the world's block, the rest the schematic's). Today the preview shows
       every cell's own block.
-- [ ] Open a `.b3schem` file like a world, with a fixed size, to edit it.
-      Marker blocks in the `bones3` pack with see-through textures, shown
-      on an overlay layer with a layer toggle. Save back to the file.
+- [x] Open a `.b3schem` file like a world, with a fixed size, to edit it.
+      Marker blocks with see-through textures (editor assets, not a pack)
+      on a second world, with a Blocks/Markers layer toggle. Edits are
+      clipped to the box (`EditQueue::set_limit`). `Ctrl+S` saves back to
+      the file.
+- [ ] Unsaved-changes indicator and prompt for schematic documents.
 - [ ] Editor-defined actions built on the library's extension points:
       flood fill, line.
 - [ ] Tool-specific gizmos where the defaults are not enough.
 - [x] Place and remove fixed actors.
-- [~] Selection and brush previews. Done: outlines of the target cell and of
-      dragged shapes, selections and pastes. Left: markers in schematics.
+- [x] Selection and brush previews: outlines of the target cell, dragged
+      shapes, selections, pastes and schematic boxes.
 - [x] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo (`Ctrl+Y` also redoes).
 - [x] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [x] Save indicator at the bottom of the window: "Saving" with a spinner

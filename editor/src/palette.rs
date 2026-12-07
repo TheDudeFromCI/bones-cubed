@@ -28,9 +28,33 @@ pub(crate) struct Palette {
     pub search: String,
     /// Every pack has loaded or failed, and the palette is complete.
     built: bool,
+    /// The pack entries and their selection, while other entries are
+    /// listed instead.
+    stashed: Option<(Vec<PaletteEntry>, Option<usize>)>,
 }
 
 impl Palette {
+    /// Lists `entries` instead of the packs' blocks, until [`Self::swap_out`].
+    pub fn swap_in(&mut self, entries: Vec<PaletteEntry>) {
+        let selected = (!entries.is_empty()).then_some(0);
+        let old = std::mem::replace(&mut self.entries, entries);
+        let old_selected = std::mem::replace(&mut self.selected, selected);
+        self.stashed.get_or_insert((old, old_selected));
+    }
+
+    /// Lists the packs' blocks again.
+    pub fn swap_out(&mut self) {
+        if let Some((entries, selected)) = self.stashed.take() {
+            self.entries = entries;
+            self.selected = selected;
+        }
+    }
+
+    /// Whether other entries are listed instead of the packs' blocks.
+    pub fn is_swapped(&self) -> bool {
+        self.stashed.is_some()
+    }
+
     pub fn selected(&self) -> Option<&PaletteEntry> {
         self.entries.get(self.selected?)
     }
@@ -104,7 +128,7 @@ pub(crate) fn build_palette(
     mut blocks: ResMut<Assets<Block>>,
     mut fixed_types: ResMut<FixedActorTypes>,
 ) {
-    if palette.built {
+    if palette.built || palette.is_swapped() {
         return;
     }
     let failed = |pack: &Handle<Pack>| {

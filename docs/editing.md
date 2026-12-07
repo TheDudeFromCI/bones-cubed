@@ -58,7 +58,7 @@ be unavailable, and later items never overtake it. `is_idle` and
 
 `EditSummary::changed` counts the blocks and fixed actors that changed.
 `EditSummary::clipped` counts writes skipped because their chunk was not
-available.
+available or they were outside the queue's limit.
 
 ## Chunks and clipping
 
@@ -81,6 +81,15 @@ The queue's requests are not reported by `SqliteWorld::poll`. To add another
 chunk source, implement `bones_cubed::edit::queue::ChunkSource` for a
 component on the world entity and register it with
 `EditAppExt::add_chunk_source`.
+
+### Limits
+
+A queue can also keep edits inside a `BlockBox`: build it with
+`EditQueue::default().with_limit(bounds)`, or call `set_limit(Some(bounds))`.
+Edits that run while a limit is set clip block writes outside the box, and
+place a fixed actor only if its whole footprint is inside. Undo and redo
+ignore the limit and write the history back as it was. `limit()` returns the
+current box, on both `EditQueue` and `EditWriter`.
 
 ## Shapes and filters
 
@@ -226,6 +235,7 @@ impl Edit for Pillar {
 | `air()` | The queue's air block. |
 | `block_asset(block)` | The block's definition, or `None` if it is not loaded. Use it for `Block::is_solid`. |
 | `fixed_types()` | The `FixedActorTypes` resource. |
+| `limit()` | The queue's limit, if any. Writes outside it are clipped. |
 
 An edit may remove a fixed actor and then write blocks into its footprint,
 or write air and then place an actor. Undo and redo keep that order: they

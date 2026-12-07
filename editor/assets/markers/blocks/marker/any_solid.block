@@ -1,0 +1,13 @@
+Block(
+    name: "Marker: any_solid",
+    solid: false,
+    model: Cube(
+        tileset: "<tileset:markers:markers>",
+        top: (tile: "any_solid"),
+        bottom: (tile: "any_solid"),
+        north: (tile: "any_solid"),
+        east: (tile: "any_solid"),
+        south: (tile: "any_solid"),
+        west: (tile: "any_solid"),
+    ),
+)

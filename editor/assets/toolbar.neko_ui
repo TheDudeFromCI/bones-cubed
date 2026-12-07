@@ -38,6 +38,10 @@ var has-clipboard = false;
 var pasting = false;
 var paste-info = "";
 
+// Schematic documents.
+var schematic-open = false;
+var layer = "blocks";
+
 // Pack names the world being opened does not list.
 var unlisted-packs = "";
 
@@ -216,6 +220,22 @@ layout div {
         with p { text: "New World"; }
       }
       with p { text: $world-name; }
+    }
+    with div if $schematic-open {
+      class row;
+      flex-wrap: wrap;
+      with selector {
+        name: "layer";
+        options: ["blocks", "markers"];
+        labels: { blocks: "Blocks", markers: "Markers" };
+        value: $layer;
+      }
+      with p {
+        class hint;
+        text: if $layer == "markers"
+          then "Click a block to mark its cell, or a marker to mark the cell in front  |  Ctrl+S: save"
+          else "Edits stay inside the schematic's box  |  Ctrl+S: save";
+      }
     }
     with div if $world-open {
       class row;

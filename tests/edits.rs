@@ -691,3 +691,46 @@ mod sqlite {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn a_limit_clips_writes_but_not_history() {
+    let mut app = application();
+    let world = world_with_chunks(&mut app, &[ChunkPos::new(0, 0, 0)]);
+    let (door, dirt, air) = (door(&mut app), block(&app, "dirt"), air(&app));
+    let all = corners([0, 0, 0], [7, 7, 7]);
+    let limit = corners([0, 0, 0], [3, 3, 3]);
+    queue(&mut app, world).set_limit(Some(limit));
+    let id = queue(&mut app, world).push(RegionModify::new(Cuboid(all), SingleBlock(dirt.clone())));
+    assert_eq!(
+        applied(&mut app, world, id),
+        EditSummary {
+            changed: 64,
+            clipped: 512 - 64
+        }
+    );
+    assert_eq!(count(&app, world, all, &dirt), 64);
+    assert_eq!(count(&app, world, limit, &dirt), 64);
+
+    // A fixed actor must fit inside the limit.
+    let id = queue(&mut app, world).push(PlaceFixedActor {
+        anchor: BlockPos::new(5, 3, 0),
+        block: door.clone(),
+    });
+    assert_eq!(applied(&mut app, world, id).changed, 0);
+    let id = queue(&mut app, world).push(PlaceFixedActor {
+        anchor: BlockPos::new(0, 3, 0),
+        block: door,
+    });
+    assert_eq!(applied(&mut app, world, id).changed, 0);
+    assert_eq!(queue(&mut app, world).undo_len(), 1);
+
+    // Undo writes back outside a limit set later.
+    queue(&mut app, world).set_limit(None);
+    let id = queue(&mut app, world).push(RegionModify::new(Cuboid(all), SingleBlock(dirt.clone())));
+    applied(&mut app, world, id);
+    queue(&mut app, world).set_limit(Some(limit));
+    queue(&mut app, world).undo();
+    event(&mut app, world);
+    assert_eq!(count(&app, world, all, &dirt), 64);
+    assert_eq!(count(&app, world, all, &air), 512 - 64);
+}

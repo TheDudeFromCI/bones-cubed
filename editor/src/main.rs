@@ -5,6 +5,7 @@ mod new_world;
 mod options;
 mod palette;
 mod save_indicator;
+mod schematic_doc;
 mod tools;
 
 use std::path::Path;
@@ -86,6 +87,8 @@ fn main() {
             (
                 choose_world,
                 update_document,
+                schematic_doc::update_schematic,
+                schematic_doc::show_layer_palette,
                 palette::build_palette,
                 block_icons::render_icons,
                 tools::tool_events,
@@ -119,6 +122,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
         Transform::from_xyz(4.0, 8.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
+    commands.insert_resource(schematic_doc::MarkerBlocks::load(&assets));
 
     let (packs, status) = match discover_packs(&options.packs) {
         Ok(paths) if paths.is_empty() => (
@@ -189,6 +193,14 @@ fn update_toolbar(editor: Res<Editor>, mut toolbar: Single<&mut NekoUITree>) {
         toolbar.set_var("world-name", editor.world_name.as_str());
         toolbar.set_var("status", editor.status.as_str());
         toolbar.set_var("dialog", editor.dialog.name());
+        toolbar.set_var("schematic-open", editor.schematic.is_some());
+        toolbar.set_var(
+            "layer",
+            editor
+                .schematic
+                .as_ref()
+                .map_or("blocks", |doc| doc.layer.name()),
+        );
         toolbar.set_var(
             "floor-blocks",
             Value::list(editor.floor_blocks.iter().map(String::as_str)),
