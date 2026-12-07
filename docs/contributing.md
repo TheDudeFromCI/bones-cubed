@@ -135,7 +135,8 @@ box. Its packs must be loaded with compatible versions.
 The **Blocks** and **Markers** buttons switch layers. The blocks layer edits
 the schematic's blocks with the usual tools. The markers layer shows each
 [schematic marker](schematics.md#markers) as a see-through cube, and the
-palette shows icons for the four markers:
+palette lists the four markers instead of blocks, each with a square in its
+color:
 
 | Marker | Color |
 | ------ | ----- |

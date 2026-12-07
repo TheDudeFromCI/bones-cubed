@@ -240,6 +240,10 @@ mod tests {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .add(Image::default());
+        let actor_icon = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
         let ui = app
             .world()
             .resource::<AssetServer>()
@@ -307,46 +311,64 @@ mod tests {
             app.update();
             nodes(app)
         };
-        let item = |index: f64, label: &str, fixed: bool, image: Value| {
+        let item = |index: f64, label: &str, fixed: bool, image: Value, swatch: &str| {
             Value::dict([
                 ("index", Value::from(index)),
                 ("label", Value::from(label)),
                 ("fixed", Value::from(fixed)),
                 ("icon", image),
+                ("swatch", Value::from(swatch)),
             ])
         };
-        let groups = Value::list([
-            Value::dict([
-                ("name", Value::from("terrain")),
-                (
-                    "items",
-                    Value::list([
-                        item(0.0, "Grass", false, Value::from(icon.clone())),
-                        item(1.0, "Dirt", false, Value::Null),
-                    ]),
-                ),
-            ]),
-            Value::dict([
-                ("name", Value::from("placement")),
-                ("items", Value::list([item(2.0, "Door", true, Value::Null)])),
-            ]),
-        ]);
+        let groups = |swatch: &str| {
+            Value::list([
+                Value::dict([
+                    ("name", Value::from("terrain")),
+                    (
+                        "items",
+                        Value::list([
+                            item(0.0, "Grass", false, Value::from(icon.clone()), ""),
+                            item(1.0, "Dirt", false, Value::Null, ""),
+                        ]),
+                    ),
+                ]),
+                Value::dict([
+                    ("name", Value::from("placement")),
+                    (
+                        "items",
+                        Value::list([item(2.0, "Door", true, Value::from(actor_icon.clone()), "")]),
+                    ),
+                ]),
+                Value::dict([
+                    ("name", Value::from("markers")),
+                    (
+                        "items",
+                        Value::list([item(3.0, "Any solid", false, Value::Null, swatch)]),
+                    ),
+                ]),
+            ])
+        };
         let open = set(
             &mut app,
             vec![
                 ("world-open", Value::from(true)),
-                ("palette-groups", groups),
+                ("palette-groups", groups("any_solid")),
                 ("palette-selected", Value::from(1.0)),
             ],
         );
         assert!(open > closed, "the tools and palette show");
-        assert!(
-            app.world_mut()
-                .query::<&ImageNode>()
-                .iter(app.world())
-                .any(|node| node.image == icon),
-            "the palette displays the rendered block image"
-        );
+        for icon in [&icon, &actor_icon] {
+            assert!(
+                app.world_mut()
+                    .query::<&ImageNode>()
+                    .iter(app.world())
+                    .any(|node| &node.image == icon),
+                "the palette displays the rendered block or actor image"
+            );
+        }
+        let plain = set(&mut app, vec![("palette-groups", groups(""))]);
+        assert_eq!(plain + 1, open, "a marker entry has a color swatch");
+        set(&mut app, vec![("palette-groups", groups("any_solid"))]);
         let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
         assert!(shape > open, "shape tools show their mode and height");
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);

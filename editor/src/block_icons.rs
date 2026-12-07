@@ -65,7 +65,7 @@ pub(crate) fn render_icons(
     let Some((entry, block)) = palette
         .entries
         .iter()
-        .filter(|entry| !palette.icons.contains_key(&entry.block.id()))
+        .filter(|entry| entry.swatch.is_none() && !palette.icons.contains_key(&entry.block.id()))
         .find_map(|entry| blocks.get(&entry.block).map(|block| (entry, block)))
     else {
         return;

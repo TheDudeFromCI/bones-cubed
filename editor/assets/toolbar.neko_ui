@@ -26,7 +26,7 @@ var world-open = false;
 var tool = "place";
 var shape-mode = "fill";
 
-// The palette: `[{ name, items: [{ index, label, fixed, icon }] }]`.
+// The palette: `[{ name, items: [{ index, label, fixed, icon, swatch }] }]`.
 var palette-groups = [];
 var palette-selected = null;
 var palette-label = "Nothing selected";
@@ -137,7 +137,7 @@ style button +entry {
   padding-left: 8px;
   border-radius: 4px;
 }
-style button +entry +block-icon {
+style button +entry +palette-icon {
   width: 46px;
   height: 46px;
   padding: 0px;
@@ -145,13 +145,24 @@ style button +entry +block-icon {
   align-items: center;
   background-color: #202d3d;
 }
-style img +block-icon-image {
+style img +palette-icon-image {
   width: 42px;
   height: 42px;
 }
 style button +entry +hover { background-color: #2c394b; }
 style button +entry +selected { background-color: #344f90; }
 style p +fixed { color: #b9c7d8; }
+style button +entry +swatched { column-gap: 8px; align-items: center; }
+// Schematic markers, in the colors of their cubes.
+style div +swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+}
+style div +swatch-any { background-color: #ebebeb; }
+style div +swatch-any_solid { background-color: #ff9628; }
+style div +swatch-any_non_solid { background-color: #3cc8ff; }
+style div +swatch-any_non_air { background-color: #e646dc; }
 style div +palette-tooltip {
   position: absolute;
   max-width: 220px;
@@ -427,14 +438,22 @@ layout div {
             class palette-items;
             with button for local item of $group["items"] {
               class entry;
-              class block-icon if $item["icon"] != null;
+              class palette-icon if $item["icon"] != null;
+              class swatched if $item["swatch"] != "";
               class selected if $item["index"] == $palette-selected;
-              on hover { emit { name: "palette-hover", value: $item["label"] }; }
+              on hover if $item["icon"] != null { emit { name: "palette-hover", value: $item["label"] }; }
               on leave { emit { name: "palette-hover", value: null }; }
               on click { emit { name: "palette", value: $item["index"] }; }
               with img if $item["icon"] != null {
-                class block-icon-image;
+                class palette-icon-image;
                 src: $item["icon"];
+              }
+              with div if $item["swatch"] != "" {
+                class swatch;
+                class swatch-any if $item["swatch"] == "any";
+                class swatch-any_solid if $item["swatch"] == "any_solid";
+                class swatch-any_non_solid if $item["swatch"] == "any_non_solid";
+                class swatch-any_non_air if $item["swatch"] == "any_non_air";
               }
               with p if $item["icon"] == null {
                 class fixed if $item["fixed"];
