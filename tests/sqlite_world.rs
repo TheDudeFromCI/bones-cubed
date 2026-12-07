@@ -851,8 +851,8 @@ fn undoing_chunk_removal_restores_blocks_and_cross_chunk_actor_state() {
     let bottom = BlockPos::new(1, 15, 2);
     let door = place_door(&mut app, world, bottom, air.clone());
     let uuid = *app.world().get::<ActorUuid>(door).unwrap();
-    app.world_mut().entity_mut(door).insert(Health(42));
     open(&mut app, &path, world, air.clone());
+    app.world_mut().get_mut::<Health>(door).unwrap().0 = 42;
     saved(&mut app);
 
     app.world_mut()

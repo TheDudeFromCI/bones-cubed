@@ -39,7 +39,7 @@ pub struct HistoryState {
 /// What a finished edit, undo or redo changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EditSummary {
-    /// Blocks and fixed actors that changed.
+    /// Blocks, fixed actors and chunks that changed.
     pub changed: usize,
     /// Writes skipped because their chunk could not be loaded or created.
     pub clipped: usize,
@@ -240,7 +240,7 @@ impl EditQueue {
     }
 
     /// Queues undoing the newest undo entry at the time the undo runs, after
-    /// everything queued before it. Chunks it touches are loaded first.
+    /// everything queued before it. Cell edits load affected chunks first.
     pub fn undo(&mut self) -> EditId {
         self.enqueue(Work::Undo)
     }
