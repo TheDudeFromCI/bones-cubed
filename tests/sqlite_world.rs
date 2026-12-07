@@ -1421,6 +1421,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
         .execute_batch(
             "DROP TABLE content_manifest;
          DROP TABLE pack_manifest;
+         DROP TABLE world_settings;
          ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
          UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
          PRAGMA user_version = 1;",
@@ -1439,7 +1440,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 2);
+    assert_eq!(migrated_version, 3);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",

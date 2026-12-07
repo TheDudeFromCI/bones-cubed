@@ -1,10 +1,16 @@
 use std::fs::OpenOptions;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
+use bones_cubed::block::asset::Block;
+use bones_cubed::common::ContentId;
 use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
+use bones_cubed::world::bounds::WorldBounds;
+use bones_cubed::world::generator::{FlatGenerator, WorldGenerator};
+use bones_cubed::world::pack::ContentRegistry;
 use bones_cubed::world::pos::ChunkPos;
 use bones_cubed::world::world::BWorld;
 use neko_maid::prelude::*;
@@ -13,6 +19,15 @@ use rfd::AsyncFileDialog;
 use crate::{EditorAssets, camera_transform, orbit_camera};
 
 const MAX_IN_FLIGHT: usize = 32;
+
+// Placeholder new-world settings until the new world dialog exists: a 5×2×5
+// chunk world with one layer of floor.
+const NEW_WORLD_CORNERS: [ChunkPos; 2] = [
+    ChunkPos(IVec3::new(-2, 0, -2)),
+    ChunkPos(IVec3::new(2, 1, 2)),
+];
+const NEW_WORLD_FLOOR: &str = "<block:terrain:grass>";
+const NEW_WORLD_FLOOR_HEIGHT: u32 = 1;
 
 #[derive(Resource)]
 pub(crate) struct Editor {
@@ -67,10 +82,42 @@ impl PendingWorld {
     fn load_more(&mut self, file: &mut SqliteWorld) {
         while self.in_flight < MAX_IN_FLIGHT {
             let Some(pos) = self.chunks.pop() else { break };
-            file.load(pos);
+            // A new world creates its chunks; an existing one loads them.
+            if self.created {
+                file.request_chunk(pos);
+            } else {
+                file.load(pos);
+            }
             self.in_flight += 1;
         }
     }
+
+    /// Sets the placeholder size and generator of a new world.
+    fn set_up_new_world(
+        &mut self,
+        file: &mut SqliteWorld,
+        floor: Option<Arc<dyn WorldGenerator>>,
+    ) -> Result<(), String> {
+        let bounds = WorldBounds::from_corners(NEW_WORLD_CORNERS[0], NEW_WORLD_CORNERS[1]);
+        file.set_bounds(Some(bounds))
+            .map_err(|error| error.to_string())?;
+        if floor.is_none() {
+            warn!("{NEW_WORLD_FLOOR} is not loaded; the new world has no floor");
+        }
+        file.set_generator(floor)
+            .map_err(|error| error.to_string())?;
+        self.chunks = bounds.chunks().collect();
+        Ok(())
+    }
+}
+
+/// The floor generator for new worlds, if its block is loaded.
+fn new_world_floor(world: &World) -> Option<Arc<dyn WorldGenerator>> {
+    let registry = world.resource::<ContentRegistry>();
+    let id: ContentId = NEW_WORLD_FLOOR.parse().ok()?;
+    let block = registry.handle(&id)?.clone().try_typed::<Block>().ok()?;
+    let floor = FlatGenerator::new(registry, block, NEW_WORLD_FLOOR_HEIGHT).ok()?;
+    Some(Arc::new(floor))
 }
 
 pub(crate) fn choose_world(mut events: MessageReader<NekoEvent>, mut editor: ResMut<Editor>) {
@@ -231,14 +278,22 @@ fn open_selection(
 
 fn poll_world(world: &mut World, editor: &mut Editor) {
     let pending = editor.pending.as_mut().unwrap();
+    let floor = pending.created.then(|| new_world_floor(world)).flatten();
     let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
     let mut ready = false;
     let mut failure = None;
     while let Some(event) = file.poll() {
         match event {
             WorldFileEvent::Opened(Ok(())) => {
-                // The world file's chunk index is read when it opens.
-                pending.chunks = file.chunk_positions().collect();
+                if pending.created {
+                    if let Err(error) = pending.set_up_new_world(&mut file, floor.clone()) {
+                        failure = Some(error);
+                        break;
+                    }
+                } else {
+                    // The world file's chunk index is read when it opens.
+                    pending.chunks = file.chunk_positions().collect();
+                }
                 pending.framing = frame_chunks(&pending.chunks);
                 pending.load_more(&mut file);
             }
@@ -249,7 +304,7 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
             WorldFileEvent::Opened(Err(error))
             | WorldFileEvent::Loaded(_, Err(error))
             | WorldFileEvent::FixedActorFailed(_, error) => {
-                failure = Some(error);
+                failure = Some(error.to_string());
                 break;
             }
             _ => continue,
@@ -266,6 +321,13 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
         );
     } else if ready {
         let pending = editor.pending.take().unwrap();
+        if pending.created {
+            // Write the new world's settings and chunks right away.
+            world
+                .get_mut::<SqliteWorld>(pending.root)
+                .unwrap()
+                .save_world();
+        }
         editor.active_world = Some(pending.root);
         world.entity_mut(pending.root).insert(Visibility::Visible);
         let (focus, distance) = pending.framing;

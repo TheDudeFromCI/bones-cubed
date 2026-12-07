@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,11 +8,12 @@ use bevy::ecs::lifecycle::Despawn;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
 
-use super::storage::{ActorRow, ChunkRow, LoadBatch, Manifest, ManifestPack, SaveBatch};
+use super::storage::{ActorRow, ChunkRow, LoadBatch, Manifest, ManifestPack, SaveBatch, Settings};
 use super::{
     AutoSave,
     Job,
     OpenState,
+    OpenedFile,
     PackLoadMode,
     ReadJob,
     Reply,
@@ -24,6 +25,10 @@ use super::{
     Unsaved,
     WorldFileError,
     WorldFileEvent,
+    keys,
+    parse_bounds,
+    parse_lock,
+    setting_error,
 };
 use crate::actor::asset::Actor;
 use crate::actor::scene::ActorInstance;
@@ -34,6 +39,7 @@ use crate::world::builtin::BuiltinContent;
 use crate::world::chunk::BChunk;
 use crate::world::deletion::MarkedForDeletion;
 use crate::world::fixed_actor::{FixedActor, FixedActorTypes};
+use crate::world::generator::WorldGenerators;
 use crate::world::pack::{ContentRegistry, Pack, version_is_compatible};
 use crate::world::param::BChunkWriter;
 use crate::world::pos::{BlockPos, ChunkPos, LocalPos};
@@ -74,6 +80,10 @@ pub(super) struct InFlightSave {
     purpose: SavePurpose,
     chunks: HashSet<ChunkPos>,
     actor_chunks: HashMap<ActorUuid, ChunkPos>,
+    /// Settings written by this save, restored as unsaved if it fails.
+    settings: Settings,
+    /// Packs this save adds to the manifest.
+    manifest_packs: Vec<String>,
 }
 
 impl InFlightSave {
@@ -186,8 +196,14 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
     let mut deletion_failed = false;
     while let Ok(reply) = file.replies.try_recv() {
         match reply {
-            Reply::Opened(Ok((manifest, chunks))) => {
+            Reply::Opened(Ok(OpenedFile {
+                manifest,
+                chunks,
+                settings,
+            })) => {
                 file.chunk_index = chunks.into_iter().collect();
+                file.settings = settings;
+                file.manifest_packs = manifest.keys().cloned().collect();
                 file.open_state = OpenState::Validating(manifest);
             }
             Reply::Closed => {
@@ -208,6 +224,10 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                         deletion_failed |=
                             !save.deletes.is_empty() || !save.deleted_chunks.is_empty();
                         restore_flags(ecs, save.flags);
+                        // Settings changed since this save stay newer.
+                        for (key, value) in save.settings {
+                            file.unsaved_settings.entry(key).or_insert(value);
+                        }
                         file.pending_deletes.extend(save.deletes);
                         file.pending_chunk_deletes.extend(save.deleted_chunks);
                     } else {
@@ -215,6 +235,7 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                             file.chunk_index.remove(pos);
                         }
                         file.chunk_index.extend(save.saved_chunks);
+                        file.manifest_packs.extend(save.manifest_packs);
                         for uuid in save.deletes {
                             file.fixed_rows.remove(&uuid);
                             file.saved_actor_chunks.remove(&uuid);
@@ -249,7 +270,9 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
         if packs_loading(ecs, manifest, &file) {
             return;
         }
-        match validate_manifest(ecs.resource::<ContentRegistry>(), manifest, &file) {
+        let result = validate_manifest(ecs.resource::<ContentRegistry>(), manifest, &file)
+            .and_then(|missing| apply_settings(ecs, &mut file).map(|()| missing));
+        match result {
             Ok(missing) => {
                 file.open_state = OpenState::Ready(Arc::new(missing));
                 file.events.push_back(WorldFileEvent::Opened(Ok(())));
@@ -259,6 +282,11 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                 file.events.push_back(WorldFileEvent::Opened(Err(error)));
             }
         }
+    }
+    if file.unsaved_settings.is_empty() {
+        file.settings_changed_at = None;
+    } else if file.settings_changed_at.is_none() {
+        file.settings_changed_at = Some(ecs.resource::<Time>().elapsed());
     }
     let force_missing = match &file.open_state {
         OpenState::Ready(missing) => Arc::clone(missing),
@@ -373,33 +401,51 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                 }
             }
             Request::Load(pos) => {
-                if deferred.contains(&pos)
-                    || is_loading(&file, pos)
-                    || file.pending_chunk_deletes.contains(&pos)
-                    || file.saves.values().any(|save| save.chunks.contains(&pos))
-                    || file
-                        .pending_deletes
-                        .iter()
-                        .any(|uuid| file.saved_actor_chunks.get(uuid) == Some(&pos))
-                {
+                if load_blocked(&file, &deferred, pos) {
                     deferred.insert(pos);
                     file.requests.push_back((id, Request::Load(pos)));
                     continue;
                 }
-                let already_loaded = ecs
-                    .get::<BWorld>(world)
-                    .is_some_and(|parent| parent.get_chunk(pos).is_some());
+                let already_loaded = loaded_chunk(ecs, world, pos).is_some();
                 let result = if already_loaded {
                     Err(WorldFileError::AlreadyLoaded(pos))
                 } else {
-                    file.reads
-                        .send(ReadJob(id, pos, Arc::clone(&force_missing)))
-                        .map_err(|_| WorldFileError::Disconnected)
+                    read_chunk(&mut file, id, pos, &force_missing)
+                };
+                if let Err(error) = result {
+                    file.events
+                        .push_back(WorldFileEvent::Loaded(id, Err(error)));
+                }
+            }
+            Request::Chunk(pos) => {
+                // Wait for earlier requests for this chunk, and for loads.
+                if deferred.contains(&pos) || is_loading(&file, pos) {
+                    deferred.insert(pos);
+                    file.requests.push_back((id, Request::Chunk(pos)));
+                    continue;
+                }
+                if let Some(entity) = loaded_chunk(ecs, world, pos) {
+                    file.events
+                        .push_back(WorldFileEvent::Loaded(id, Ok(entity)));
+                    continue;
+                }
+                // A save or deletion in flight can still change whether the
+                // file has this chunk.
+                if load_blocked(&file, &deferred, pos) {
+                    deferred.insert(pos);
+                    file.requests.push_back((id, Request::Chunk(pos)));
+                    continue;
+                }
+                let result = if file.chunk_index.contains(&pos) {
+                    read_chunk(&mut file, id, pos, &force_missing).map(|()| None)
+                } else {
+                    create_chunk(ecs, &file, pos).map(Some)
                 };
                 match result {
-                    Ok(()) => {
-                        file.loading.insert(id, pos);
-                    }
+                    Ok(None) => {}
+                    Ok(Some(entity)) => file
+                        .events
+                        .push_back(WorldFileEvent::Loaded(id, Ok(entity))),
                     Err(error) => file
                         .events
                         .push_back(WorldFileEvent::Loaded(id, Err(error))),
@@ -488,12 +534,115 @@ fn fail_requests(file: &mut SqliteWorld) {
                 }
             }
             Request::Close => WorldFileEvent::Closed(id, Err(error)),
-            Request::Load(_) => WorldFileEvent::Loaded(id, Err(error)),
+            Request::Load(_) | Request::Chunk(_) => WorldFileEvent::Loaded(id, Err(error)),
             Request::Unload(_) => WorldFileEvent::Unloaded(id, Err(error)),
             Request::Save(_) => WorldFileEvent::Saved(id, Err(error)),
         };
         file.events.push_back(event);
     }
+}
+
+/// Validates the world's `bones3.` settings and builds its generator.
+fn apply_settings(ecs: &World, file: &mut SqliteWorld) -> Result<()> {
+    let lock = file
+        .settings
+        .get(keys::LOCK_CHUNKS)
+        .map(|value| parse_lock(value))
+        .transpose()?;
+    let bounds = file
+        .settings
+        .get(keys::MAX_WORLD_SIZE)
+        .map(|value| parse_bounds(value))
+        .transpose()?;
+    let parameters: BTreeMap<_, _> = file
+        .settings
+        .iter()
+        .filter_map(|(key, value)| {
+            let name = key.strip_prefix(keys::GENERATOR_PARAMETER)?;
+            Some((name.to_owned(), value.clone()))
+        })
+        .collect();
+    let generator = match file.settings.get(keys::GENERATOR) {
+        Some(kind) => Some(
+            ecs.resource::<WorldGenerators>()
+                .build(kind, &parameters, ecs.resource::<ContentRegistry>())
+                .map_err(|error| setting_error(keys::GENERATOR, error.to_string()))?,
+        ),
+        None if !parameters.is_empty() => {
+            return Err(setting_error(
+                keys::GENERATOR,
+                "generator parameters are set without a generator",
+            ));
+        }
+        None => None,
+    };
+    for key in file.settings.keys() {
+        let known = [keys::LOCK_CHUNKS, keys::MAX_WORLD_SIZE, keys::GENERATOR]
+            .contains(&key.as_str())
+            || key.starts_with(keys::GENERATOR_PARAMETER);
+        if key.starts_with("bones3.") && !known {
+            warn!("Ignoring unknown world setting {key:?}");
+        }
+    }
+    file.lock_chunks = lock.unwrap_or(false);
+    file.bounds = bounds.flatten();
+    file.generator = generator;
+    Ok(())
+}
+
+fn loaded_chunk(ecs: &World, world: Entity, pos: ChunkPos) -> Option<Entity> {
+    ecs.get::<BWorld>(world)?.get_chunk(pos)
+}
+
+/// Whether loading this chunk must wait for earlier work on it.
+fn load_blocked(file: &SqliteWorld, deferred: &HashSet<ChunkPos>, pos: ChunkPos) -> bool {
+    deferred.contains(&pos)
+        || is_loading(file, pos)
+        || file.pending_chunk_deletes.contains(&pos)
+        || file.saves.values().any(|save| save.chunks.contains(&pos))
+        || file
+            .pending_deletes
+            .iter()
+            .any(|uuid| file.saved_actor_chunks.get(uuid) == Some(&pos))
+}
+
+fn read_chunk(
+    file: &mut SqliteWorld,
+    id: RequestId,
+    pos: ChunkPos,
+    force_missing: &Arc<HashSet<ContentId>>,
+) -> Result<()> {
+    file.reads
+        .send(ReadJob(id, pos, Arc::clone(force_missing)))
+        .map_err(|_| WorldFileError::Disconnected)?;
+    file.loading.insert(id, pos);
+    Ok(())
+}
+
+/// Creates a chunk the file does not have, filled by the world's generator.
+fn create_chunk(ecs: &mut World, file: &SqliteWorld, pos: ChunkPos) -> Result<Entity> {
+    if file.lock_chunks {
+        return Err(WorldFileError::ChunksLocked(pos));
+    }
+    if file.bounds.is_some_and(|bounds| !bounds.contains(pos)) {
+        return Err(WorldFileError::OutOfBounds(pos));
+    }
+    let mut chunk = BChunk::new(pos, file.air().clone());
+    if let Some(generator) = &file.generator {
+        generator.generate(&mut chunk);
+    }
+    let time = ecs.resource::<Time>().elapsed();
+    let chunk = (
+        ChildOf(file.world),
+        chunk,
+        Unsaved {
+            first_modified: time,
+            last_modified: time,
+        },
+    );
+    #[cfg(feature = "render")]
+    let chunk = (chunk, RenderedChunk::default());
+    Ok(ecs.spawn(chunk).id())
 }
 
 /// Whether nothing is in flight that closing would cut short.
@@ -519,7 +668,8 @@ fn close_selection(ecs: &mut World, file: &SqliteWorld) -> Option<SaveSelection>
         .copied()
         .filter(|&entity| ecs.get::<Unsaved>(entity).is_some())
         .collect();
-    (!chunks.is_empty() || !actors.is_empty()).then_some(SaveSelection::Entities { chunks, actors })
+    (!chunks.is_empty() || !actors.is_empty() || !file.unsaved_settings.is_empty())
+        .then_some(SaveSelection::Entities { chunks, actors })
 }
 
 /// Unloads every chunk and actor of the world and stops the worker threads.
@@ -573,10 +723,24 @@ fn packs_loading(ecs: &World, manifest: &Manifest, file: &SqliteWorld) -> bool {
         return true;
     }
     let assets = ecs.resource::<Assets<Pack>>();
-    manifest.keys().any(|name| {
-        server
-            .get_path_ids(format!("{name}/{name}.pack"))
-            .into_iter()
+    // Generator parameters can name content from packs no saved chunk uses.
+    let generator_packs: Vec<String> = file
+        .settings
+        .iter()
+        .filter(|(key, _)| key.starts_with(keys::GENERATOR_PARAMETER))
+        .filter_map(|(_, value)| value.parse::<ContentId>().ok())
+        .map(|id| id.pack().to_owned())
+        .collect();
+    manifest.keys().chain(&generator_packs).any(|name| {
+        let path = format!("{name}/{name}.pack");
+        std::iter::once(path.clone())
+            .chain(
+                file.pack_options
+                    .sources
+                    .iter()
+                    .map(|source| format!("{source}://{path}")),
+            )
+            .flat_map(|path| server.get_path_ids(path))
             .any(|id| id.type_id() == std::any::TypeId::of::<Pack>() && loading(id))
             || assets
                 .iter()
@@ -866,7 +1030,14 @@ fn auto_save_selection(
     });
     let mut due: Vec<(Duration, DirtyItem)> = chunks.chain(actors).collect();
     if due.is_empty() {
-        return None;
+        // Changed settings are saved on their own once they are due.
+        let settings_due = file
+            .settings_changed_at
+            .is_some_and(|changed| time.saturating_sub(changed) >= settings.delay);
+        return settings_due.then(|| SaveSelection::Entities {
+            chunks: Vec::new(),
+            actors: Vec::new(),
+        });
     }
     due.sort_by_key(|(first, _)| *first);
     let mut chunks = Vec::new();
@@ -1021,6 +1192,10 @@ fn submit_save(
             {
                 return Ok(());
             }
+            let mut batch = batch;
+            batch.settings = std::mem::take(&mut file.unsaved_settings);
+            let settings = batch.settings.clone();
+            let manifest_packs = batch.manifest.keys().cloned().collect();
             let deleted_chunks = batch.deleted_chunks.clone();
             let saved_chunks = batch.chunks.iter().map(|row| row.pos).collect();
             let fixed_rows = batch
@@ -1034,9 +1209,13 @@ fn submit_save(
                 .iter()
                 .map(|bytes| ActorUuid(uuid::Uuid::from_bytes(*bytes)))
                 .collect();
-            file.jobs
-                .send(Job::Save(id, batch))
-                .map_err(|_| WorldFileError::Disconnected)?;
+            if let Err(error) = file.jobs.send(Job::Save(id, batch)) {
+                let Job::Save(_, batch) = error.0 else {
+                    unreachable!()
+                };
+                file.unsaved_settings = batch.settings;
+                return Err(WorldFileError::Disconnected);
+            }
             let flags = entities
                 .into_iter()
                 .filter_map(|entity| {
@@ -1059,6 +1238,8 @@ fn submit_save(
                     purpose,
                     chunks,
                     actor_chunks,
+                    settings,
+                    manifest_packs,
                 },
             );
             Ok(())
@@ -1168,6 +1349,7 @@ fn snapshot(
             deleted_chunks: Vec::new(),
             kept_actors: HashSet::new(),
             manifest,
+            settings: Settings::new(),
         },
         entities,
     ))

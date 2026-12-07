@@ -3,7 +3,7 @@
 mod runtime;
 mod storage;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,10 +13,12 @@ use std::time::Duration;
 use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
-use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Storage};
+use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Settings, Storage};
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
+use crate::world::bounds::WorldBounds;
+use crate::world::generator::{GeneratorError, WorldGenerator};
 use crate::world::pack::Pack;
 use crate::world::pos::{BlockPos, ChunkPos};
 
@@ -58,6 +60,28 @@ pub enum WorldFileError {
     Footprint(BlockPos),
     #[error("the SQLite worker disconnected")]
     Disconnected,
+    #[error("invalid world setting {key:?}: {message}")]
+    Setting { key: String, message: String },
+    #[error("world generator: {0}")]
+    Generator(#[from] GeneratorError),
+    #[error("cannot create chunk {0}: bones3.lock-chunks is true")]
+    ChunksLocked(ChunkPos),
+    #[error("cannot create chunk {0}: it is outside bones3.max-world-size")]
+    OutOfBounds(ChunkPos),
+}
+
+/// Keys of the world settings Bones³ reads. Other keys under `bones3.` are
+/// reserved; keys without that prefix belong to apps.
+pub mod keys {
+    /// `true` stops new chunks being created. Default `false`.
+    pub const LOCK_CHUNKS: &str = "bones3.lock-chunks";
+    /// The [`WorldBounds`](crate::world::bounds::WorldBounds) new chunks are
+    /// created in, or `null` for no limit. Default `null`.
+    pub const MAX_WORLD_SIZE: &str = "bones3.max-world-size";
+    /// The kind of the world generator. Unset means new chunks are air.
+    pub const GENERATOR: &str = "bones3.generator";
+    /// Prefix of the world generator's parameters.
+    pub const GENERATOR_PARAMETER: &str = "bones3.generator.";
 }
 
 /// A chunk or actor with changes that have yet to be saved.
@@ -97,6 +121,8 @@ pub struct RequestId(u64);
 pub enum WorldFileEvent {
     Opened(Result<()>),
     Saved(RequestId, Result<()>),
+    /// Reported by [`SqliteWorld::load`] and [`SqliteWorld::request_chunk`]
+    /// with the chunk entity.
     Loaded(RequestId, Result<Entity>),
     Unloaded(RequestId, Result<()>),
     /// The world closed. On success, every chunk and actor of the world has
@@ -121,6 +147,7 @@ pub struct PackLoadOptions {
     default_mode: PackLoadMode,
     modes: HashMap<String, PackLoadMode>,
     wait_for: Vec<Handle<Pack>>,
+    sources: Vec<String>,
     air: Option<Handle<Block>>,
 }
 
@@ -138,6 +165,14 @@ impl PackLoadOptions {
     /// Also wait for a pack requested from a nonstandard path or asset source.
     pub fn with_pack(mut self, pack: Handle<Pack>) -> Self {
         self.wait_for.push(pack);
+        self
+    }
+
+    /// Also look for the world's packs at `<source>://<name>/<name>.pack`.
+    /// Opening always looks at `<name>/<name>.pack` on the default asset
+    /// source, and waits for any of those packs that is loading.
+    pub fn with_pack_source(mut self, source: impl Into<String>) -> Self {
+        self.sources.push(source.into());
         self
     }
 
@@ -191,6 +226,17 @@ pub struct SqliteWorld {
     pending_deletes: HashSet<ActorUuid>,
     pending_chunk_deletes: HashSet<ChunkPos>,
     chunk_index: HashSet<ChunkPos>,
+    /// Every setting, including changes that are not saved yet.
+    settings: BTreeMap<String, String>,
+    /// Changed settings to write with the next save. `None` removes one.
+    unsaved_settings: Settings,
+    /// When the oldest unsaved setting change was seen by the runtime.
+    settings_changed_at: Option<Duration>,
+    lock_chunks: bool,
+    bounds: Option<WorldBounds>,
+    generator: Option<Arc<dyn WorldGenerator>>,
+    /// Names of the packs in the world file's manifest.
+    manifest_packs: BTreeSet<String>,
     /// The worker threads have stopped and closed their connections.
     worker_stopped: bool,
     saves: HashMap<RequestId, runtime::InFlightSave>,
@@ -202,6 +248,8 @@ enum Request {
     Save(SaveSelection),
     Load(ChunkPos),
     Unload(ChunkPos),
+    /// Load the chunk if the file has it, otherwise create it.
+    Chunk(ChunkPos),
     Close,
 }
 
@@ -222,8 +270,15 @@ enum Job {
 
 struct ReadJob(RequestId, ChunkPos, Arc<HashSet<ContentId>>);
 
+/// What the worker reads when the file opens.
+struct OpenedFile {
+    manifest: Manifest,
+    chunks: Vec<ChunkPos>,
+    settings: BTreeMap<String, String>,
+}
+
 enum Reply {
-    Opened(Result<(Manifest, Vec<ChunkPos>)>),
+    Opened(Result<OpenedFile>),
     /// The worker threads stopped and closed their connections.
     Closed,
     Saved(RequestId, Result<()>),
@@ -270,10 +325,14 @@ impl SqliteWorld {
                             return;
                         }
                     };
-                    let manifest = match storage
-                        .manifest()
-                        .and_then(|manifest| Ok((manifest, storage.chunk_positions()?)))
-                    {
+                    let opened = (|| {
+                        Ok(OpenedFile {
+                            manifest: storage.manifest()?,
+                            chunks: storage.chunk_positions()?,
+                            settings: storage.settings()?,
+                        })
+                    })();
+                    let manifest = match opened {
                         Ok(manifest) => manifest,
                         Err(error) => {
                             let _ = output.send(Reply::Opened(Err(error)));
@@ -361,6 +420,13 @@ impl SqliteWorld {
             pending_deletes: HashSet::new(),
             pending_chunk_deletes: HashSet::new(),
             chunk_index: HashSet::new(),
+            settings: BTreeMap::new(),
+            unsaved_settings: Settings::new(),
+            settings_changed_at: None,
+            lock_chunks: false,
+            bounds: None,
+            generator: None,
+            manifest_packs: BTreeSet::new(),
             worker_stopped: false,
             saves: HashMap::new(),
             auto_save: None,
@@ -396,12 +462,22 @@ impl SqliteWorld {
         self.request(Request::Load(chunk))
     }
 
-    /// Unloads a chunk and its actors while keeping their saved rows.
+    /// Makes sure a chunk is loaded, and reports it with
+    /// [`WorldFileEvent::Loaded`]. A chunk that is already loaded is reported
+    /// as it is. A chunk the file has is loaded, like [`Self::load`].
+    /// Otherwise a new chunk is created, filled by the world's
+    /// [generator](Self::generator) (or left as air), and flagged
+    /// [`Unsaved`].
     ///
-    /// Use this method to unload chunks of the open world. Despawning a
-    /// chunk directly also despawns its child actors and fixed actors whose
-    /// footprints touch it. SQLite treats those actors as deleted and
-    /// removes their saved rows.
+    /// Creating a chunk fails with [`WorldFileError::ChunksLocked`] when
+    /// `bones3.lock-chunks` is `true`, and with
+    /// [`WorldFileError::OutOfBounds`] outside `bones3.max-world-size`.
+    /// Loading a chunk the file has is never refused.
+    pub fn request_chunk(&mut self, chunk: ChunkPos) -> RequestId {
+        self.request(Request::Chunk(chunk))
+    }
+
+    /// Unloads a chunk and its actors while keeping their saved rows.
     pub fn unload(&mut self, chunk: ChunkPos) -> RequestId {
         self.request(Request::Unload(chunk))
     }
@@ -428,6 +504,140 @@ impl SqliteWorld {
     /// See [`Self::contains_chunk`].
     pub fn chunk_positions(&self) -> impl ExactSizeIterator<Item = ChunkPos> + '_ {
         self.chunk_index.iter().copied()
+    }
+
+    /// The value of a world setting, including changes not saved yet. Settings
+    /// are read when the world opens; there are none before then.
+    pub fn setting(&self, key: &str) -> Option<&str> {
+        self.settings.get(key).map(String::as_str)
+    }
+
+    /// Every world setting, in key order.
+    pub fn settings(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.settings
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    /// Sets a world setting. It is written to the file with the next save,
+    /// including auto-saves. Keys without the `bones3.` prefix are free for
+    /// apps. `bones3.` keys are checked and take effect at once; set the
+    /// generator with [`Self::set_generator`].
+    pub fn set_setting(&mut self, key: impl Into<String>, value: impl Into<String>) -> Result<()> {
+        let (key, value) = (key.into(), value.into());
+        self.check_open()?;
+        match key.as_str() {
+            keys::LOCK_CHUNKS => self.lock_chunks = parse_lock(&value)?,
+            keys::MAX_WORLD_SIZE => self.bounds = parse_bounds(&value)?,
+            _ if key == keys::GENERATOR || key.starts_with(keys::GENERATOR_PARAMETER) => {
+                return Err(setting_error(&key, "use SqliteWorld::set_generator"));
+            }
+            _ if key.starts_with("bones3.") => {
+                return Err(setting_error(&key, "unknown Bones³ setting"));
+            }
+            _ => {}
+        }
+        self.write_setting(key, Some(value));
+        Ok(())
+    }
+
+    /// Removes a world setting with the next save. A `bones3.` setting
+    /// returns to its default.
+    pub fn remove_setting(&mut self, key: &str) -> Result<()> {
+        self.check_open()?;
+        match key {
+            keys::LOCK_CHUNKS => self.lock_chunks = false,
+            keys::MAX_WORLD_SIZE => self.bounds = None,
+            _ if key == keys::GENERATOR || key.starts_with(keys::GENERATOR_PARAMETER) => {
+                return Err(setting_error(key, "use SqliteWorld::set_generator"));
+            }
+            _ => {}
+        }
+        if self.settings.contains_key(key) {
+            self.write_setting(key.to_owned(), None);
+        }
+        Ok(())
+    }
+
+    /// Whether new chunks are locked (`bones3.lock-chunks`).
+    pub fn chunks_locked(&self) -> bool {
+        self.lock_chunks
+    }
+
+    /// Sets `bones3.lock-chunks`. See [`Self::set_setting`].
+    pub fn set_chunks_locked(&mut self, locked: bool) -> Result<()> {
+        self.set_setting(keys::LOCK_CHUNKS, locked.to_string())
+    }
+
+    /// The bounds new chunks are created in (`bones3.max-world-size`), or
+    /// `None` for no limit.
+    pub fn bounds(&self) -> Option<WorldBounds> {
+        self.bounds
+    }
+
+    /// Sets `bones3.max-world-size`, in the two-corner form, or `null` for
+    /// `None`. Chunks already outside the new bounds stay. See
+    /// [`Self::set_setting`].
+    pub fn set_bounds(&mut self, bounds: Option<WorldBounds>) -> Result<()> {
+        let value = bounds.map_or_else(|| "null".to_owned(), |bounds| bounds.to_string());
+        self.set_setting(keys::MAX_WORLD_SIZE, value)
+    }
+
+    /// The generator that fills new chunks, if the world has one.
+    pub fn generator(&self) -> Option<&Arc<dyn WorldGenerator>> {
+        self.generator.as_ref()
+    }
+
+    /// Sets the world generator, or removes it with `None` so new chunks are
+    /// air. Its kind and parameters are saved as `bones3.generator` settings
+    /// with the next save. When the world opens again, the generator is
+    /// rebuilt from the factory registered under its kind in
+    /// [`WorldGenerators`](crate::world::generator::WorldGenerators).
+    pub fn set_generator(&mut self, generator: Option<Arc<dyn WorldGenerator>>) -> Result<()> {
+        self.check_open()?;
+        let old: Vec<_> = self
+            .settings
+            .keys()
+            .filter(|key| *key == keys::GENERATOR || key.starts_with(keys::GENERATOR_PARAMETER))
+            .cloned()
+            .collect();
+        for key in old {
+            self.write_setting(key, None);
+        }
+        if let Some(generator) = &generator {
+            self.write_setting(
+                keys::GENERATOR.to_owned(),
+                Some(generator.kind().to_owned()),
+            );
+            for (name, value) in generator.parameters() {
+                self.write_setting(format!("{}{name}", keys::GENERATOR_PARAMETER), Some(value));
+            }
+        }
+        self.generator = generator;
+        Ok(())
+    }
+
+    /// Names of the packs listed in the world file's manifest. A save adds
+    /// the packs of the content it writes. Compare with the loaded packs to
+    /// warn before a save adds packs to the world.
+    pub fn manifest_packs(&self) -> impl Iterator<Item = &str> {
+        self.manifest_packs.iter().map(String::as_str)
+    }
+
+    fn check_open(&self) -> Result<()> {
+        if self.is_open() {
+            Ok(())
+        } else {
+            Err(WorldFileError::NotOpen)
+        }
+    }
+
+    fn write_setting(&mut self, key: String, value: Option<String>) {
+        match &value {
+            Some(value) => self.settings.insert(key.clone(), value.clone()),
+            None => self.settings.remove(&key),
+        };
+        self.unsaved_settings.insert(key, value);
     }
 
     /// Whether the world has opened and has not started closing.
@@ -461,6 +671,26 @@ impl SqliteWorld {
             .expect("too many SQLite world requests");
         id
     }
+}
+
+fn setting_error(key: &str, message: impl Into<String>) -> WorldFileError {
+    WorldFileError::Setting {
+        key: key.to_owned(),
+        message: message.into(),
+    }
+}
+
+fn parse_lock(value: &str) -> Result<bool> {
+    match value.trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(setting_error(keys::LOCK_CHUNKS, "expected true or false")),
+    }
+}
+
+fn parse_bounds(value: &str) -> Result<Option<WorldBounds>> {
+    WorldBounds::parse_setting(value)
+        .map_err(|error| setting_error(keys::MAX_WORLD_SIZE, error.to_string()))
 }
 
 /// Copies a SQLite world to a writable path, including committed WAL data.
