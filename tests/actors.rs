@@ -90,6 +90,10 @@ fn registry_requires_compatible_acyclic_pack_dependencies() {
         ImagePlugin::default(),
         #[cfg(feature = "render")]
         MeshPlugin,
+        // Gizmo systems need it. The editor turns the feature on in
+        // workspace builds.
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
         BonesCubedPlugin,
     ));
     #[cfg(feature = "render")]
@@ -303,6 +307,10 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         ImagePlugin::default(),
         #[cfg(feature = "render")]
         MeshPlugin,
+        // Gizmo systems need it. The editor turns the feature on in
+        // workspace builds.
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
         BonesCubedPlugin,
     ));
     #[cfg(feature = "render")]

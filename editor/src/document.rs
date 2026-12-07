@@ -6,9 +6,11 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
+use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
 use bones_cubed::world::generator::WorldGenerator;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
+use bones_cubed::world::picking::PickableWorld;
 use bones_cubed::world::pos::ChunkPos;
 use bones_cubed::world::world::BWorld;
 use neko_maid::prelude::*;
@@ -460,7 +462,13 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
             file.save_world();
         }
         editor.active_world = Some(pending.root);
-        world.entity_mut(pending.root).insert(Visibility::Visible);
+        let mut queue = EditQueue::default();
+        queue.set_history_limit(world.resource::<Options>().history);
+        world.entity_mut(pending.root).insert((
+            Visibility::Visible,
+            queue,
+            PickableWorld::default(),
+        ));
         let (focus, distance) = pending.framing;
         world.entity_mut(editor.camera).insert((
             camera_transform(focus, distance),
@@ -526,6 +534,7 @@ mod tests {
     use bones_cubed::block::asset::Block;
     use bones_cubed::sqlite::SqliteWorldPlugin;
     use bones_cubed::world::chunk::BChunk;
+    use bones_cubed::world::picking::PickableChunk;
     use bones_cubed::world::pos::BlockPos;
 
     use super::*;
@@ -544,6 +553,8 @@ mod tests {
             AssetPlugin::default(),
             ImagePlugin::default(),
             MeshPlugin,
+            // The `gizmos` feature draws shape previews.
+            bevy::gizmos::GizmoPlugin,
             BonesCubedPlugin,
             SqliteWorldPlugin,
         ))
@@ -551,6 +562,7 @@ mod tests {
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .add_message::<PointerHits>()
+        .add_observer(crate::tools::make_chunks_pickable)
         .add_systems(Update, update_document);
         let pack: Handle<Pack> = app
             .world()
@@ -562,6 +574,7 @@ mod tests {
         .insert_resource(Options {
             packs,
             auto_save: false,
+            history: 16,
         });
         let camera = app.world_mut().spawn_empty().id();
         app.insert_resource(Editor::new(camera));
@@ -670,6 +683,19 @@ mod tests {
             (IVec3::new(-1, 0, -1), IVec3::new(1, 0, 0))
         );
         assert_eq!(chunk_count(&app, root), 6);
+        // The tools edit and pick the open world.
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().history_limit(),
+            16
+        );
+        assert!(app.world().get::<PickableWorld>(root).is_some());
+        let chunk = app
+            .world()
+            .get::<BWorld>(root)
+            .unwrap()
+            .get_chunk(ChunkPos::new(0, 0, 0))
+            .unwrap();
+        assert!(app.world().get::<PickableChunk>(chunk).is_some());
         let registry = app.world().resource::<ContentRegistry>();
         let grass = registry
             .handle(&grass.parse().unwrap())
@@ -688,6 +714,83 @@ mod tests {
         assert_ne!(reopened, root);
         assert_eq!(chunk_count(&app, reopened), 6);
         assert_eq!(block_at(&app, reopened, BlockPos::new(16, 0, 0)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clicks_place_blocks_from_the_palette_and_undo_removes_them() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tools, use_tools};
+
+        let dir = temp_dir();
+        let path = dir.join("tools.sqlite");
+        let mut app = editor();
+        app.init_resource::<Palette>()
+            .init_resource::<Tools>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>();
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let palette = app.world().resource::<Palette>();
+        let entry = palette.selected().expect("the palette has blocks").clone();
+        assert!(palette.entries.iter().all(|entry| entry.pack == "terrain"));
+
+        // A click on top of the floor places the selected block above it.
+        let above = BlockPos::new(0, 1, 0);
+        let air = block_at(&app, root, above);
+        let use_tools_once = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock {
+                pos: BlockPos::new(0, 0, 0),
+                face: BlockFace::Top,
+            });
+            app.world_mut().run_system_once(use_tools).unwrap();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+        };
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        use_tools_once(&mut app);
+        wait(&mut app, "placed block", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 1
+        });
+        assert_eq!(block_at(&app, root, above), entry.block);
+
+        // Ctrl+Z undoes it.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyZ);
+        use_tools_once(&mut app);
+        wait(&mut app, "undone block", |world| {
+            world.get::<EditQueue>(root).unwrap().redo_len() == 1
+        });
+        assert_eq!(block_at(&app, root, above), air);
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();

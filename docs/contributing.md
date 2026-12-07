@@ -35,6 +35,7 @@ uses this repository's sample packs. Its own UI assets are in
 | ------ | ------ |
 | `--packs <dir>` | Folder to load packs from. Default `./packs`. |
 | `--no-auto-save` | Turns auto-save off. By default, changes are saved 2 seconds after the latest one, and at least every 30 seconds. |
+| `--history <n>` | Edits kept for undo. Default 256. |
 | `-h`, `--help` | Prints the options. |
 
 Use **Open World** to load a SQLite world and every chunk it has. Opening
@@ -55,6 +56,35 @@ shows a spinner with "Saving" while changes wait for a save or are being
 written, then "Saved", which fades after a few seconds. With
 `--no-auto-save` it only appears for saves started with **Ctrl+S**. A
 failed save shows its error for a few seconds.
+
+### Editing
+
+Once a world is open, the toolbar shows the tools and a palette panel
+appears on the right. The palette lists the blocks and fixed actors of the
+loaded packs, grouped by pack. Its search box filters by name or pack. Empty
+blocks, such as air, and dynamic actors are not listed.
+
+| Tool | Left click or drag |
+| ---- | ------------------ |
+| **Place** | Places the selected block or fixed actor against the face under the pointer. |
+| **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
+| **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
+| **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
+
+Shape tools have three modes: **Fill**, **Hollow** (a one block thick
+surface) and **Walls** (one block thick sides, open at the top and bottom).
+**Height** sets how many blocks the shape reaches up from the dragged area;
+`0` (auto, the default) matches the longer side of the area, so spheres and
+cones come out round. Shapes cannot be filled with fixed actors.
+
+Hold **Shift** to erase with **Place** or a shape tool. An outline shows
+what a click or drag changes: white to place, red to erase, yellow to pick. **Escape** cancels a
+drag.
+
+**Ctrl+Z** undoes the latest edit, and **Ctrl+Shift+Z** or **Ctrl+Y** redoes
+it. The toolbar reports undo and redo, and the blocks an edit skipped
+because they were outside the world or in chunks that could not load. Keyboard shortcuts are ignored while the search
+box has focus.
 
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.

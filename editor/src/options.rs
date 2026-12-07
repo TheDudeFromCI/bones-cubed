@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bevy::prelude::*;
+use bones_cubed::edit::queue::DEFAULT_HISTORY_LIMIT;
 use bones_cubed::sqlite::AutoSave;
 
 const USAGE: &str = "\
@@ -13,6 +14,7 @@ Options:
   --packs <dir>     Folder to load packs from, one folder per pack
                     (default: ./packs)
   --no-auto-save    Only save when asked
+  --history <n>     Edits kept for undo (default: 256)
   -h, --help        Show this message";
 
 /// Settings from the command line.
@@ -21,6 +23,8 @@ pub(crate) struct Options {
     /// Registered as the `packs://` asset source.
     pub packs: PathBuf,
     pub auto_save: bool,
+    /// Edits kept for undo.
+    pub history: usize,
 }
 
 impl Default for Options {
@@ -28,6 +32,7 @@ impl Default for Options {
         Self {
             packs: PathBuf::from("packs"),
             auto_save: true,
+            history: DEFAULT_HISTORY_LIMIT,
         }
     }
 }
@@ -58,6 +63,12 @@ impl Options {
                     options.packs = args.next().ok_or("--packs needs a folder")?.into();
                 }
                 "--no-auto-save" => options.auto_save = false,
+                "--history" => {
+                    let count = args.next().ok_or("--history needs a number")?;
+                    options.history = count
+                        .parse()
+                        .map_err(|_| format!("--history needs a number, not {count}"))?;
+                }
                 "-h" | "--help" => return Ok(None),
                 other => return Err(format!("Unknown option: {other}")),
             }
@@ -87,14 +98,16 @@ mod tests {
     fn parses_options() {
         assert_eq!(parse(&[]), Ok(Some(Options::default())));
         assert_eq!(
-            parse(&["--packs", "assets", "--no-auto-save"]),
+            parse(&["--packs", "assets", "--no-auto-save", "--history", "10"]),
             Ok(Some(Options {
                 packs: "assets".into(),
                 auto_save: false,
+                history: 10,
             }))
         );
         assert_eq!(parse(&["--help"]), Ok(None));
         assert!(parse(&["--packs"]).is_err());
+        assert!(parse(&["--history", "lots"]).is_err());
         assert!(parse(&["--nope"]).is_err());
     }
 }

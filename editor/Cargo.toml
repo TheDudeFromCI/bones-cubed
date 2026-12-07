@@ -8,6 +8,6 @@ publish = false
 [dependencies]
 bevy.workspace = true
 bevy_panorbit_camera = "0.36"
-bones-cubed = { path = "..", features = ["sqlite"] }
+bones-cubed = { path = "..", features = ["sqlite", "gizmos"] }
 neko-maid = { git = "https://github.com/TheDudeFromCI/neko-maid.git", rev = "73b77e690262375a6b12f03c59962eae2c9dd351", default-features = false, features = ["picking"] }
 rfd = "0.18"

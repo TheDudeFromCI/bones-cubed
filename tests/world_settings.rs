@@ -140,6 +140,10 @@ fn application(on_packs_source: bool, wait: bool) -> App {
         ImagePlugin::default(),
         #[cfg(feature = "render")]
         MeshPlugin,
+        // Gizmo systems need it. The editor turns the feature on in
+        // workspace builds.
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
         BonesCubedPlugin,
         SqliteWorldPlugin,
     ));

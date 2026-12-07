@@ -116,6 +116,10 @@ fn application() -> App {
         ImagePlugin::default(),
         #[cfg(feature = "render")]
         MeshPlugin,
+        // Gizmo systems need it. The editor turns the feature on in
+        // workspace builds.
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
         BonesCubedPlugin,
         #[cfg(feature = "sqlite")]
         bones_cubed::sqlite::SqliteWorldPlugin,
