@@ -72,9 +72,19 @@ file has been chosen.
 
 **World settings** shows the open world's `bones3.lock-chunks` and
 `bones3.max-world-size` (see
-[World settings](worlds-and-chunks.md#world-settings)). **Apply** sets them,
-or shows the error for a size that does not parse and changes nothing. Like
-other changes, they are written with the next save.
+[World settings](worlds-and-chunks.md#world-settings)). The size's dropdown
+picks its form, which opens in the form the world has:
+
+| Form | Fields | Setting written |
+| ---- | ------ | --------------- |
+| No limit | None | `null` |
+| Radius | One number, 0 or more | `3` |
+| Cuboid | X, Y and Z half-extents, 0 or more | `(1,2,1)` |
+| Region | Two corner chunks, X, Y and Z each, any whole numbers | `(-2,0,-2,2,1,2)` |
+
+**Apply** sets them, or shows an error and changes nothing if a region
+corner is not a whole number. Like other changes, they are written with the
+next save.
 
 **Stats** shows the open document's loaded chunks and the number of blocks
 of each type (air is not counted, and the 12 most common types are listed).

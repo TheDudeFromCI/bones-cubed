@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{SqliteWorld, keys};
+use bones_cubed::world::bounds::WorldBounds;
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use neko_maid::prelude::*;
@@ -21,10 +22,153 @@ const MAX_LISTED_BLOCKS: usize = 12;
 pub(crate) struct WorldPanels {
     /// The settings panel's `bones3.lock-chunks`.
     pub lock_chunks: bool,
-    /// The settings panel's `bones3.max-world-size`, as typed.
-    pub max_size: String,
+    /// The settings panel's `bones3.max-world-size`.
+    pub size: SizeForm,
     /// The stats of the open document when the stats panel opened.
     pub stats: Option<WorldStats>,
+}
+
+/// The forms of `bones3.max-world-size` the settings panel offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SizeMode {
+    /// `null`: no limit.
+    #[default]
+    None,
+    /// The same half-extent on every axis.
+    Radius,
+    /// Half-extents around the origin chunk.
+    Cuboid,
+    /// Two corners.
+    Region,
+}
+
+impl SizeMode {
+    const ALL: [Self; 4] = [Self::None, Self::Radius, Self::Cuboid, Self::Region];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Radius => "radius",
+            Self::Cuboid => "cuboid",
+            Self::Region => "region",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+}
+
+/// The settings panel's `bones3.max-world-size` fields. Each form keeps its
+/// own fields, so switching between them loses nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SizeForm {
+    pub mode: SizeMode,
+    pub radius: u32,
+    pub half_extents: UVec3,
+    /// The region's corners, as typed.
+    pub from: [String; 3],
+    pub to: [String; 3],
+}
+
+impl Default for SizeForm {
+    fn default() -> Self {
+        Self::with_bounds(SizeMode::None, IVec3::new(-2, 0, -2), IVec3::new(2, 1, 2))
+    }
+}
+
+impl SizeForm {
+    /// Every form's fields filled from the bounds `min..=max`.
+    fn with_bounds(mode: SizeMode, min: IVec3, max: IVec3) -> Self {
+        let half_extents = (-min).max(max).max(IVec3::ZERO).as_uvec3();
+        let text = |v: IVec3| [v.x, v.y, v.z].map(|n| n.to_string());
+        Self {
+            mode,
+            radius: half_extents.max_element(),
+            half_extents,
+            from: text(min),
+            to: text(max),
+        }
+    }
+
+    /// The fields for a `bones3.max-world-size` value, in the form it is
+    /// written in. An invalid value gives no limit.
+    pub(crate) fn from_setting(value: &str) -> Self {
+        let Ok(Some(bounds)) = WorldBounds::parse_setting(value) else {
+            return Self::default();
+        };
+        let mode = match value.split(',').count() {
+            1 => SizeMode::Radius,
+            3 => SizeMode::Cuboid,
+            _ => SizeMode::Region,
+        };
+        Self::with_bounds(mode, *bounds.min(), *bounds.max())
+    }
+
+    /// The `bones3.max-world-size` value of the chosen form.
+    pub(crate) fn setting(&self) -> Result<String, String> {
+        let h = self.half_extents;
+        Ok(match self.mode {
+            SizeMode::None => "null".to_owned(),
+            SizeMode::Radius => self.radius.to_string(),
+            SizeMode::Cuboid => format!("({},{},{})", h.x, h.y, h.z),
+            SizeMode::Region => {
+                let mut corners = Vec::with_capacity(6);
+                for field in self.from.iter().chain(&self.to) {
+                    let n: i32 = field.trim().parse().map_err(|_| {
+                        format!("\"{}\" is not a whole number. The region's corners are chunk positions.", field.trim())
+                    })?;
+                    corners.push(n.to_string());
+                }
+                format!("({})", corners.join(","))
+            }
+        })
+    }
+
+    /// Applies a field's event. Returns whether `name` is one of the
+    /// fields.
+    fn apply(&mut self, name: &str, value: &Value) -> bool {
+        let count = || value.as_f64().map(|n| n.max(0.0).round() as u32);
+        let text = || value.as_str().map(str::to_owned);
+        let axis = |name: &str| match name.chars().last() {
+            Some('x') => 0,
+            Some('y') => 1,
+            _ => 2,
+        };
+        match name {
+            "size-mode" => {
+                if let Some(mode) = value.as_str().and_then(SizeMode::parse) {
+                    self.mode = mode;
+                }
+            }
+            "size-radius" => self.radius = count().unwrap_or(self.radius),
+            "size-x" | "size-y" | "size-z" => {
+                let i = axis(name);
+                self.half_extents[i] = count().unwrap_or(self.half_extents[i]);
+            }
+            "size-from-x" | "size-from-y" | "size-from-z" => {
+                let i = axis(name);
+                self.from[i] = text().unwrap_or_else(|| self.from[i].clone());
+            }
+            "size-to-x" | "size-to-y" | "size-to-z" => {
+                let i = axis(name);
+                self.to[i] = text().unwrap_or_else(|| self.to[i].clone());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Sets the panel's variables to these fields.
+    fn show(&self, tree: &mut NekoUITree) {
+        tree.set_var("size-mode", self.mode.name());
+        tree.set_var("size-radius", self.radius);
+        for (i, axis) in ["x", "y", "z"].into_iter().enumerate() {
+            tree.set_var(&format!("size-{axis}"), self.half_extents[i]);
+            tree.set_var(&format!("size-from-{axis}"), self.from[i].as_str());
+            tree.set_var(&format!("size-to-{axis}"), self.to[i].as_str());
+        }
+    }
 }
 
 /// Counts of a world's chunks and blocks.
@@ -141,8 +285,14 @@ pub(crate) fn panel_events(
             if editor.dialog == Dialog::Settings {
                 match (name.as_str(), value) {
                     (Some("settings-lock"), Value::Bool(lock)) => panels.lock_chunks = *lock,
-                    (Some("settings-size"), Value::String(size)) => {
-                        panels.max_size = size.to_string();
+                    (Some(name), value) => {
+                        let mode = panels.size.mode;
+                        if panels.size.apply(name, value)
+                            && panels.size.mode != mode
+                            && let Some(tree) = &mut tree
+                        {
+                            tree.set_var("size-mode", panels.size.mode.name());
+                        }
                     }
                     _ => {}
                 }
@@ -159,13 +309,11 @@ pub(crate) fn panel_events(
                     continue;
                 };
                 panels.lock_chunks = file.chunks_locked();
-                panels.max_size = file
-                    .setting(keys::MAX_WORLD_SIZE)
-                    .unwrap_or("null")
-                    .to_owned();
+                panels.size =
+                    SizeForm::from_setting(file.setting(keys::MAX_WORLD_SIZE).unwrap_or("null"));
                 if let Some(tree) = &mut tree {
                     tree.set_var("settings-lock", panels.lock_chunks);
-                    tree.set_var("settings-size", panels.max_size.as_str());
+                    panels.size.show(tree);
                     tree.set_var("settings-error", "");
                 }
                 editor.dialog = Dialog::Settings;
@@ -175,7 +323,11 @@ pub(crate) fn panel_events(
                     editor.dialog = Dialog::None;
                     continue;
                 };
-                match apply_settings(&mut file, panels.lock_chunks, &panels.max_size) {
+                let applied = panels
+                    .size
+                    .setting()
+                    .and_then(|size| apply_settings(&mut file, panels.lock_chunks, &size));
+                match applied {
                     Ok(changed) => {
                         editor.dialog = Dialog::None;
                         editor.status = if changed {
@@ -212,12 +364,6 @@ pub(crate) fn panel_events(
 /// Sets the world's chunk lock and size limit. Returns whether either
 /// changed. A size that does not parse changes nothing.
 fn apply_settings(file: &mut SqliteWorld, lock: bool, max_size: &str) -> Result<bool, String> {
-    let max_size = max_size.trim();
-    let max_size = if max_size.is_empty() {
-        "null"
-    } else {
-        max_size
-    };
     let mut changed = false;
     if file.setting(keys::MAX_WORLD_SIZE).unwrap_or("null") != max_size {
         file.set_setting(keys::MAX_WORLD_SIZE, max_size)
@@ -230,4 +376,37 @@ fn apply_settings(file: &mut SqliteWorld, lock: bool, max_size: &str) -> Result<
         changed = true;
     }
     Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_forms_keep_the_setting_form_they_were_written_in() {
+        for (value, mode) in [
+            ("null", SizeMode::None),
+            ("3", SizeMode::Radius),
+            ("(1,2,1)", SizeMode::Cuboid),
+            ("(-4,0,-4,3,2,5)", SizeMode::Region),
+        ] {
+            let form = SizeForm::from_setting(value);
+            assert_eq!(form.mode, mode, "{value}");
+            assert_eq!(form.setting().unwrap(), value);
+        }
+
+        // Every form is filled from the bounds, to switch to.
+        let mut form = SizeForm::from_setting("(-4,0,-4,3,2,5)");
+        assert_eq!(form.half_extents, UVec3::new(4, 2, 5));
+        assert_eq!(form.radius, 5);
+        form.apply("size-mode", &Value::from("cuboid"));
+        form.apply("size-y", &Value::from(-3.0));
+        assert_eq!(form.setting().unwrap(), "(4,0,5)");
+
+        form.apply("size-mode", &Value::from("region"));
+        form.apply("size-from-x", &Value::from(" -12 "));
+        assert_eq!(form.setting().unwrap(), "(-12,0,-4,3,2,5)");
+        form.apply("size-to-z", &Value::from("five"));
+        assert!(form.setting().is_err());
+    }
 }
