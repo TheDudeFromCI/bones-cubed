@@ -294,6 +294,11 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       mirrored with the paste panel's buttons or a click, and applied as
       one `PasteSchematic` edit.
 - [x] Save the selection to a `.b3schem` file; load one to paste.
+- [ ] Paste preview follows markers: whenever the paste moves, turns or
+      mirrors, read the open world under it, work out which cells its
+      markers keep, and edit the temporary world to match (kept cells show
+      the world's block, the rest the schematic's). Today the preview shows
+      every cell's own block.
 - [ ] Open a `.b3schem` file like a world, with a fixed size, to edit it.
       Marker blocks in the `bones3` pack with see-through textures, shown
       on an overlay layer with a layer toggle. Save back to the file.
