@@ -210,13 +210,22 @@ pub(crate) fn place_edit(entry: &PaletteEntry, pos: BlockPos) -> Box<dyn Edit> {
     }
 }
 
+/// The block under the pointer.
+#[derive(Debug, Clone, Copy)]
+struct Hover {
+    hit: HoveredBlock,
+    /// The tools act on the hit cell itself, as when marking a schematic's
+    /// blocks.
+    inside: bool,
+}
+
 /// The cell a tool acts on: the hovered block when erasing or picking, the
 /// empty cell in front of it otherwise.
-fn target(hovered: HoveredBlock, erase: bool) -> BlockPos {
-    if erase {
-        hovered.pos
+fn target(hovered: Hover, erase: bool) -> BlockPos {
+    if erase || hovered.inside {
+        hovered.hit.pos
     } else {
-        hovered.pos.shift(hovered.face)
+        hovered.hit.pos.shift(hovered.hit.face)
     }
 }
 
@@ -361,7 +370,12 @@ pub(crate) fn use_tools(
     (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
     (builtin, blocks): (Res<BuiltinContent>, Res<Assets<Block>>),
 ) {
-    let root = editor.idle_world().filter(|_| !editor.is_busy());
+    let root = editor.edit_world().filter(|_| !editor.is_busy());
+    // In a schematic's markers layer, a hit on a block marks its own cell.
+    let blocks_below = editor.idle_world().filter(|world| Some(*world) != root);
+    let below = blocks_below
+        .and_then(|world| worlds.get(world).ok())
+        .and_then(|(_, picking, _)| picking.hovered);
     let Some((root, (world, picking, mut queue))) =
         root.and_then(|root| Some((root, worlds.get_mut(root).ok()?)))
     else {
@@ -412,6 +426,8 @@ pub(crate) fn use_tools(
     // While a paste is lined up, clicks move it instead.
     let hovered = picking
         .hovered
+        .map(|hit| Hover { hit, inside: false })
+        .or(below.map(|hit| Hover { hit, inside: true }))
         .filter(|_| !over_ui && !clipboard.is_pasting());
     let air = builtin.air();
 
@@ -465,9 +481,9 @@ pub(crate) fn use_tools(
                 state.drag = Some(Drag::new(target(hovered, erase), erase));
             }
             // A selection holds the blocks themselves.
-            Tool::Select => state.drag = Some(Drag::new(hovered.pos, true)),
+            Tool::Select => state.drag = Some(Drag::new(hovered.hit.pos, true)),
             Tool::Pick => {
-                let picked = block_at(world, &chunks, &fixed_actors, hovered.pos);
+                let picked = block_at(world, &chunks, &fixed_actors, hovered.hit.pos);
                 if let Some(block) = picked {
                     let name = blocks
                         .get(&block)
@@ -481,14 +497,15 @@ pub(crate) fn use_tools(
                 }
             }
             _ if erase => {
+                let pos = hovered.hit.pos;
                 let fixed = world
-                    .get_chunk(hovered.pos.chunk_pos())
+                    .get_chunk(pos.chunk_pos())
                     .and_then(|chunk| chunks.get(chunk).ok())
-                    .and_then(|chunk| chunk.get_fixed_actor(hovered.pos.local_pos()));
+                    .and_then(|chunk| chunk.get_fixed_actor(pos.local_pos()));
                 if fixed.is_some() {
-                    queue.push(RemoveFixedActor(hovered.pos));
+                    queue.push(RemoveFixedActor(pos));
                 } else {
-                    queue.push(RegionModify::single(hovered.pos, air.clone()));
+                    queue.push(RegionModify::single(pos, air.clone()));
                 }
             }
             _ => match palette.selected() {

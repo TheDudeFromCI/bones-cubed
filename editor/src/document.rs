@@ -7,6 +7,7 @@ use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
 use bones_cubed::edit::queue::EditQueue;
+use bones_cubed::schematic::format::EXTENSION;
 use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
 use bones_cubed::world::generator::WorldGenerator;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
@@ -18,6 +19,7 @@ use rfd::AsyncFileDialog;
 
 use crate::new_world::{NewWorld, pack_blocks};
 use crate::options::Options;
+use crate::schematic_doc::{Layer, SchematicDocument, open_schematic};
 use crate::{EditorAssets, camera_transform, orbit_camera};
 
 const MAX_IN_FLIGHT: usize = 32;
@@ -44,7 +46,7 @@ impl Dialog {
 #[derive(Resource)]
 pub(crate) struct Editor {
     camera: Entity,
-    active_world: Option<Entity>,
+    pub(crate) active_world: Option<Entity>,
     file_dialog: Option<Task<Option<Selection>>>,
     closing: Option<ClosingWorld>,
     pending: Option<PendingWorld>,
@@ -54,6 +56,8 @@ pub(crate) struct Editor {
     pub(crate) floor_blocks: Vec<String>,
     pub(crate) world_name: String,
     pub(crate) status: String,
+    /// The open document is a schematic file, not a world file.
+    pub(crate) schematic: Option<SchematicDocument>,
 }
 
 impl Editor {
@@ -69,6 +73,7 @@ impl Editor {
             floor_blocks: Vec::new(),
             world_name: "No world open".into(),
             status: String::new(),
+            schematic: None,
         }
     }
 
@@ -77,9 +82,23 @@ impl Editor {
     }
 
     /// The open world, unless it is closing or another world is opening.
+    /// For a schematic, its block world, once it is filled.
     pub(crate) fn idle_world(&self) -> Option<Entity> {
-        self.active_world
-            .filter(|_| self.closing.is_none() && self.pending.is_none())
+        self.active_world.filter(|_| {
+            self.closing.is_none()
+                && self.pending.is_none()
+                && !self.schematic.as_ref().is_some_and(|doc| doc.filling)
+        })
+    }
+
+    /// The world the tools edit: the idle world, or a schematic's marker
+    /// world while its markers layer is shown.
+    pub(crate) fn edit_world(&self) -> Option<Entity> {
+        let root = self.idle_world()?;
+        match &self.schematic {
+            Some(doc) if doc.layer == Layer::Markers => Some(doc.markers),
+            _ => Some(root),
+        }
     }
 
     /// Whether a world is being chosen, opened or closed. The toolbar's
@@ -234,6 +253,18 @@ async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
         // "Bones³", and the dialog then fails without showing.
         .add_filter("World files", &["sqlite", "sqlite3", "db", "world"])
         .add_filter("All files", &["*"]);
+    // A schematic can be opened, but not created, here.
+    let dialog = if create.is_some() {
+        dialog
+    } else {
+        AsyncFileDialog::new()
+            .add_filter(
+                "Worlds and schematics",
+                &["sqlite", "sqlite3", "db", "world", EXTENSION],
+            )
+            .add_filter("Schematic files", &[EXTENSION])
+            .add_filter("All files", &["*"])
+    };
     let file = if create.is_some() {
         dialog
             .set_title("Create World")
@@ -284,6 +315,14 @@ fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
             });
         }
         None => {
+            // A schematic has no file to close.
+            if let Some(old) = editor.active_world.take() {
+                despawn_world(world, old);
+            }
+            if let Some(doc) = editor.schematic.take() {
+                despawn_world(world, doc.markers);
+            }
+            editor.world_name = "No world open".into();
             if let Err(error) = open_selection(world, editor, selection) {
                 report_error(editor, error);
             }
@@ -327,6 +366,9 @@ fn open_selection(
     selection: Selection,
 ) -> Result<(), String> {
     let Selection { path, create } = selection;
+    if create.is_none() && path.extension().is_some_and(|ext| ext == EXTENSION) {
+        return open_schematic(world, editor, path);
+    }
     if create.is_some() {
         // The save dialog already asked before overwriting a file.
         replace_file(&path)
@@ -489,21 +531,8 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
             queue,
             PickableWorld::default(),
         ));
-        let (focus, distance) = pending.framing;
-        world.entity_mut(editor.camera).insert((
-            camera_transform(focus, distance),
-            orbit_camera(focus),
-            Projection::Perspective(PerspectiveProjection {
-                far: (distance * 4.0).max(1000.0),
-                ..default()
-            }),
-        ));
-        editor.world_name = pending
-            .path
-            .file_name()
-            .unwrap_or(pending.path.as_os_str())
-            .to_string_lossy()
-            .into_owned();
+        frame_camera(world, editor.camera, pending.framing);
+        editor.world_name = file_name(&pending.path);
         let action = if pending.create.is_some() {
             "Created"
         } else {
@@ -513,7 +542,26 @@ fn poll_world(world: &mut World, editor: &mut Editor) {
     }
 }
 
-fn despawn_world(world: &mut World, root: Entity) {
+/// Points the camera at `focus` from `distance` away.
+pub(crate) fn frame_camera(world: &mut World, camera: Entity, (focus, distance): (Vec3, f32)) {
+    world.entity_mut(camera).insert((
+        camera_transform(focus, distance),
+        orbit_camera(focus),
+        Projection::Perspective(PerspectiveProjection {
+            far: (distance * 4.0).max(1000.0),
+            ..default()
+        }),
+    ));
+}
+
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+pub(crate) fn despawn_world(world: &mut World, root: Entity) {
     // Chunk removal observers still need the BWorld while its children despawn.
     world.entity_mut(root).despawn_related::<Children>();
     world.despawn(root);
@@ -939,6 +987,157 @@ mod tests {
         ] {
             assert_eq!(&block_at(&app, root, pos), block, "pasted {pos:?}");
         }
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn schematics_open_with_their_markers_and_save_back() {
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::schematic::format::SchematicFile;
+        use bones_cubed::schematic::marker::SchematicMarker;
+        use bones_cubed::schematic::schematic::Schematic;
+
+        use crate::palette::Palette;
+        use crate::schematic_doc::{MarkerBlocks, show_layer_palette, update_schematic};
+
+        let dir = temp_dir();
+        let path = dir.join("house.b3schem");
+        let mut app = editor();
+        app.register_asset_source(
+            "editor",
+            AssetSourceBuilder::platform_default(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/assets"),
+                None,
+            ),
+        );
+        let markers = MarkerBlocks::load(app.world().resource::<AssetServer>());
+        app.insert_resource(markers)
+            .init_resource::<Palette>()
+            .add_message::<NekoEvent>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(
+                Update,
+                (update_schematic, show_layer_palette)
+                    .chain()
+                    .after(update_document),
+            );
+
+        let registry = app.world().resource::<ContentRegistry>();
+        let block = |name: &str| {
+            registry
+                .handle(&name.parse().unwrap())
+                .unwrap()
+                .clone()
+                .typed::<Block>()
+        };
+        let (dirt, grass, air) = (
+            block("<block:terrain:dirt>"),
+            block("<block:terrain:grass>"),
+            block("<block:terrain:air>"),
+        );
+        let mut schematic = Schematic::new(UVec3::new(3, 2, 18), air.clone());
+        schematic.set_block(UVec3::new(0, 0, 0), &dirt);
+        schematic.set_block(UVec3::new(2, 1, 17), &grass);
+        schematic.set_marker(UVec3::new(1, 0, 0), Some(SchematicMarker::AnySolid));
+        let bytes = schematic.to_file(registry).unwrap().encode().unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        select(&mut app, &path, None);
+        wait(&mut app, "filled schematic", |world| {
+            world.resource::<Editor>().idle_world().is_some()
+        });
+        let root = open_world(&mut app);
+        let editor = app.world().resource::<Editor>();
+        let doc = editor.schematic.as_ref().unwrap();
+        let (marker_world, bounds) = (doc.markers, doc.bounds);
+        assert_eq!(bounds.size(), UVec3::new(3, 2, 18));
+        assert_eq!(editor.edit_world(), Some(root));
+        let marker_blocks = app.world().resource::<MarkerBlocks>();
+        let any_solid = marker_blocks.block(SchematicMarker::AnySolid).clone();
+        let any = marker_blocks.block(SchematicMarker::Any).clone();
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), dirt);
+        assert_eq!(block_at(&app, root, BlockPos::new(2, 1, 17)), grass);
+        assert_eq!(block_at(&app, root, BlockPos::new(1, 0, 0)), air);
+        assert_eq!(
+            block_at(&app, marker_world, BlockPos::new(1, 0, 0)),
+            any_solid
+        );
+        for world in [root, marker_world] {
+            let queue = app.world().get::<EditQueue>(world).unwrap();
+            assert_eq!(queue.undo_len(), 0, "the fill is not undoable");
+            assert_eq!(queue.limit(), Some(bounds));
+        }
+
+        // The markers layer edits the marker world.
+        app.world_mut().write_message(NekoEvent {
+            tree: Entity::PLACEHOLDER,
+            element: None,
+            value: Value::dict([
+                ("name", Value::from("layer")),
+                ("value", Value::from("markers")),
+            ]),
+        });
+        app.update();
+        let editor = app.world().resource::<Editor>();
+        assert_eq!(editor.edit_world(), Some(marker_world));
+        assert_eq!(
+            app.world().get::<Visibility>(marker_world),
+            Some(&Visibility::Inherited)
+        );
+        let palette = app.world().resource::<Palette>();
+        assert_eq!(palette.entries.len(), 4);
+        assert_eq!(palette.entries[0].block, any);
+
+        // Edits stay inside the box.
+        let mut queue = app.world_mut().get_mut::<EditQueue>(marker_world).unwrap();
+        queue.push(RegionModify::single(BlockPos::new(2, 1, 17), any.clone()));
+        queue.push(RegionModify::single(BlockPos::new(3, 0, 0), any.clone()));
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        queue.push(RegionModify::single(BlockPos::new(1, 1, 1), dirt.clone()));
+        wait(&mut app, "edits", |world| {
+            [root, marker_world]
+                .iter()
+                .all(|world_entity| world.get::<EditQueue>(*world_entity).unwrap().is_idle())
+        });
+
+        // Ctrl+S writes both layers back.
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyS);
+        app.update();
+        let status = &app.world().resource::<Editor>().status;
+        assert!(status.starts_with("Saved"), "{status}");
+        let file = SchematicFile::decode(&std::fs::read(&path).unwrap()).unwrap();
+        let saved = Schematic::from_file(&file, app.world().resource::<ContentRegistry>()).unwrap();
+        assert_eq!(saved.size(), UVec3::new(3, 2, 18));
+        assert_eq!(saved.block(UVec3::new(0, 0, 0)), Some(&dirt));
+        assert_eq!(saved.block(UVec3::new(1, 1, 1)), Some(&dirt));
+        assert_eq!(
+            saved.marker(UVec3::new(1, 0, 0)),
+            Some(SchematicMarker::AnySolid)
+        );
+        assert_eq!(
+            saved.marker(UVec3::new(2, 1, 17)),
+            Some(SchematicMarker::Any)
+        );
+        let marked = saved
+            .cells()
+            .filter(|(_, _, marker)| marker.is_some())
+            .count();
+        assert_eq!(marked, 2);
+
+        // Opening a world closes both of the schematic's worlds.
+        let world_path = dir.join("after.sqlite");
+        select(&mut app, &world_path, Some(NewWorld::default()));
+        wait(&mut app, "world", settled);
+        app.update();
+        assert!(app.world().get_entity(marker_world).is_err());
+        assert!(app.world().get_entity(root).is_err());
+        assert!(app.world().resource::<Editor>().schematic.is_none());
+        assert!(!app.world().resource::<Palette>().is_swapped());
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();

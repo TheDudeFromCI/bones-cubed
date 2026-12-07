@@ -207,7 +207,10 @@ async fn open_dialog() -> Option<PathBuf> {
 }
 
 /// Reads a schematic file and finds its content in the loaded packs.
-fn read_schematic(path: &std::path::Path, registry: &ContentRegistry) -> Result<Schematic, String> {
+pub(crate) fn read_schematic(
+    path: &std::path::Path,
+    registry: &ContentRegistry,
+) -> Result<Schematic, String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let file = SchematicFile::decode(&bytes).map_err(|error| error.to_string())?;
     Schematic::from_file(&file, registry).map_err(|error| error.to_string())
