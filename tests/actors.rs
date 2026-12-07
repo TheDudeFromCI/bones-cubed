@@ -92,6 +92,8 @@ fn registry_requires_compatible_acyclic_pack_dependencies() {
         MeshPlugin,
         BonesCubedPlugin,
     ));
+    #[cfg(feature = "gizmos")]
+    app.init_asset::<bevy::gizmos::GizmoAsset>();
     #[cfg(feature = "render")]
     app.init_asset::<StandardMaterial>()
         .init_resource::<RayMap>()
@@ -305,6 +307,8 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         MeshPlugin,
         BonesCubedPlugin,
     ));
+    #[cfg(feature = "gizmos")]
+    app.init_asset::<bevy::gizmos::GizmoAsset>();
     #[cfg(feature = "render")]
     app.init_asset::<StandardMaterial>()
         .init_asset::<bevy::shader::Shader>()
