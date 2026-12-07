@@ -1,4 +1,5 @@
-//! Editing tools: place, erase, pick and shapes, with undo and redo.
+//! Editing tools: place, erase, pick, flood fill, lines and shapes, with
+//! undo and redo.
 
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, PlaceFixedActor, RegionModify, RemoveFixedActor};
 use bones_cubed::edit::filter::SingleBlock;
 use bones_cubed::edit::gizmos::ShapePreview;
-use bones_cubed::edit::queue::{EditEvent, EditQueue};
+use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue};
 use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
@@ -21,12 +22,17 @@ use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
+use crate::actions::{FloodFill, Line, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
 use crate::palette::{Palette, PaletteEntry};
 
 /// Pixels of a touchpad scroll that make one step of shape height.
 const PIXELS_PER_STEP: f32 = 40.0;
+
+/// Outside a selection, a flood fill reaches this many blocks from where it
+/// starts along each axis.
+pub(crate) const FLOOD_RADIUS: i32 = 32;
 
 const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
 const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
@@ -39,7 +45,9 @@ pub(crate) enum Tool {
     Place,
     Erase,
     Pick,
+    Flood,
     Select,
+    Line,
     Cube,
     Sphere,
     Cylinder,
@@ -47,11 +55,13 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
         Self::Place,
         Self::Erase,
         Self::Pick,
+        Self::Flood,
         Self::Select,
+        Self::Line,
         Self::Cube,
         Self::Sphere,
         Self::Cylinder,
@@ -63,7 +73,9 @@ impl Tool {
             Self::Place => "place",
             Self::Erase => "erase",
             Self::Pick => "pick",
+            Self::Flood => "flood-fill",
             Self::Select => "select",
+            Self::Line => "line",
             Self::Cube => "cube",
             Self::Sphere => "sphere",
             Self::Cylinder => "cylinder",
@@ -80,6 +92,11 @@ impl Tool {
             self,
             Self::Cube | Self::Sphere | Self::Cylinder | Self::Cone
         )
+    }
+
+    /// Whether the tool fills what is dragged out: a shape or a line.
+    pub fn draws(self) -> bool {
+        self.is_shape() || self == Self::Line
     }
 }
 
@@ -194,7 +211,9 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
             },
             mode,
         ),
-        Tool::Place | Tool::Erase | Tool::Pick | Tool::Select => return None,
+        Tool::Place | Tool::Erase | Tool::Pick | Tool::Flood | Tool::Select | Tool::Line => {
+            return None;
+        }
     })
 }
 
@@ -267,12 +286,39 @@ impl Drag {
     fn bounds(&self) -> BlockBox {
         shape_bounds(self.anchor, self.end, self.extra)
     }
+
+    /// The far end of a line: where the drag ends, raised or lowered by
+    /// the wheel.
+    fn line_end(&self) -> BlockPos {
+        BlockPos(*self.end + IVec3::Y * self.extra)
+    }
+
+    /// What a drawing tool fills for this drag.
+    fn shape(&self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
+        match tool {
+            Tool::Line => Some(Box::new(Line::new(self.anchor, self.line_end()))),
+            tool => tool_shape(tool, mode, self.bounds()),
+        }
+    }
+
+    /// The size of the drag, for the status bar.
+    fn describe(&self, tool: Tool) -> String {
+        if tool == Tool::Line {
+            let length = Line::new(self.anchor, self.line_end()).len();
+            format!("Line of {length} blocks")
+        } else {
+            let size = self.bounds().size();
+            format!("{} x {} x {} blocks", size.x, size.y, size.z)
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct ToolState {
     drag: Option<Drag>,
     preview: Option<Entity>,
+    /// The latest flood fill, to report how many blocks it changed.
+    flood: Option<EditId>,
 }
 
 /// Handles the tool and palette events of the toolbar.
@@ -296,7 +342,8 @@ pub(crate) fn tool_events(
             "palette" => {
                 if let Some(index) = value.as_f64() {
                     palette.select(index as usize);
-                    // Picking a block to place means placing it.
+                    // Picking a block to place means placing it. Flood fill
+                    // and the drawing tools keep going with it.
                     if matches!(tools.tool, Tool::Erase | Tool::Pick) {
                         tools.tool = Tool::Place;
                     }
@@ -392,6 +439,10 @@ pub(crate) fn use_tools(
     // Report what the edits did.
     while let Some(event) = queue.poll() {
         let message = match event {
+            EditEvent::Applied(id, summary) if Some(id) == state.flood => {
+                state.flood = None;
+                format!("Filled {} blocks", summary.changed)
+            }
             EditEvent::Applied(_, summary) if summary.clipped > 0 => format!(
                 "Skipped {} blocks outside the world or in chunks that could not load",
                 summary.clipped
@@ -461,8 +512,7 @@ pub(crate) fn use_tools(
             drag.end = target(hovered, drag.erase);
         }
         if drag.scroll(lines) {
-            let size = drag.bounds().size();
-            editor.status = format!("{} x {} x {} blocks", size.x, size.y, size.z);
+            editor.status = drag.describe(tools.tool);
         }
         if !mouse.pressed(MouseButton::Left) {
             let drag = state.drag.take().unwrap();
@@ -472,7 +522,7 @@ pub(crate) fn use_tools(
                 let size = bounds.size();
                 editor.status = format!("Selected {} x {} x {} blocks", size.x, size.y, size.z);
             }
-            let shape = tool_shape(tools.tool, tools.mode, bounds);
+            let shape = drag.shape(tools.tool, tools.mode);
             match (shape, palette.selected()) {
                 (Some(shape), _) if drag.erase => {
                     queue.push(RegionModify::new(shape, SingleBlock(air.clone())));
@@ -492,8 +542,37 @@ pub(crate) fn use_tools(
     {
         let erase = shift || tools.tool == Tool::Erase;
         match tools.tool {
-            tool if tool.is_shape() => {
+            tool if tool.draws() => {
                 state.drag = Some(Drag::new(target(hovered, erase), erase));
+            }
+            // Fills the clicked block and the ones like it around it.
+            Tool::Flood => {
+                let block = match palette.selected() {
+                    _ if erase => Some(air.clone()),
+                    Some(entry) if entry.fixed => {
+                        editor.status = "Flood fill cannot place fixed actors".into();
+                        None
+                    }
+                    Some(entry) => Some(entry.block.clone()),
+                    None => {
+                        editor.status = "Select a block in the palette first".into();
+                        None
+                    }
+                };
+                if let Some(block) = block {
+                    let start = hovered.hit.pos;
+                    let bounds = flood_bounds(start, clipboard.selection, FLOOD_RADIUS);
+                    let chunks = bounds
+                        .chunks()
+                        .filter(|chunk| world.get_chunk(*chunk).is_some())
+                        .collect();
+                    state.flood = Some(queue.push(FloodFill {
+                        start,
+                        block,
+                        bounds,
+                        chunks,
+                    }));
+                }
             }
             // A selection holds the blocks themselves.
             Tool::Select => state.drag = Some(Drag::new(hovered.hit.pos, true)),
@@ -546,11 +625,13 @@ pub(crate) fn use_tools(
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
             Some((shape, false))
         }
-        Some(drag) => tool_shape(tools.tool, tools.mode, drag.bounds())
+        Some(drag) => drag
+            .shape(tools.tool, tools.mode)
             .map(|shape| (Arc::from(shape), drag.erase)),
         None => hovered.map(|hovered| {
             let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
-            let pos = target(hovered, erase);
+            // A flood fill starts at the clicked block itself.
+            let pos = target(hovered, erase || tools.tool == Tool::Flood);
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(BlockBox::single(pos)));
             (shape, erase)
         }),
@@ -663,7 +744,14 @@ mod tests {
         assert_eq!(count(Tool::Cube, ShapeMode::Walls), 80);
         assert!(count(Tool::Sphere, ShapeMode::Fill) < 125);
         assert!(count(Tool::Cone, ShapeMode::Fill) < count(Tool::Cylinder, ShapeMode::Fill));
-        for tool in [Tool::Place, Tool::Erase, Tool::Pick, Tool::Select] {
+        for tool in [
+            Tool::Place,
+            Tool::Erase,
+            Tool::Pick,
+            Tool::Flood,
+            Tool::Select,
+            Tool::Line,
+        ] {
             assert!(tool_shape(tool, ShapeMode::Fill, bounds).is_none());
         }
     }

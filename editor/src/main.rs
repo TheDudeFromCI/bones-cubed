@@ -1,3 +1,4 @@
+mod actions;
 mod block_icons;
 mod clipboard;
 mod document;

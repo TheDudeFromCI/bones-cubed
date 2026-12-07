@@ -81,7 +81,9 @@ not listed.
 | **Place** | Places the selected block or fixed actor against the face under the pointer. |
 | **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
 | **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
+| **Flood fill** | Replaces the clicked block, and every block like it joined to it by a face, with the selected block. Inside the selection, the fill stays in it. Otherwise it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and does not create chunks. |
 | **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
+| **Line** | Drag from one block to another to draw a one block thick line between them with the selected block. Scroll while dragging to raise or lower its far end. |
 | **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
 
 Shape tools have three modes, shown under the shapes in the rail while one
@@ -93,7 +95,8 @@ bottom, and scrolling up again raises the bottom first. The camera does not
 zoom during a drag, and the status bar shows the shape's size. Shapes
 cannot be filled with fixed actors.
 
-Hold **Shift** to erase with **Place** or a shape tool. An outline shows
+Hold **Shift** to erase with **Place**, **Line** or a shape tool, or to flood
+fill with air. An outline shows
 what a click or drag changes: white to place, red to erase, yellow to pick.
 **Escape** cancels a drag.
 

@@ -428,7 +428,7 @@ layout div {
     }
     with icon-button {
       icon: "erase";
-      tip: "Erase (or hold Shift with Place or a shape)";
+      tip: "Erase (or hold Shift while placing, filling or drawing)";
       tip-right: true;
       active: $tool == "erase";
       on click { emit { name: "tool", value: "erase" }; }
@@ -441,6 +441,13 @@ layout div {
       on click { emit { name: "tool", value: "pick" }; }
     }
     with icon-button {
+      icon: "flood-fill";
+      tip: "Flood fill";
+      tip-right: true;
+      active: $tool == "flood-fill";
+      on click { emit { name: "tool", value: "flood-fill" }; }
+    }
+    with icon-button {
       icon: "box-select";
       tip: "Select a box; scroll while dragging to raise it";
       tip-right: true;
@@ -448,6 +455,13 @@ layout div {
       on click { emit { name: "tool", value: "select" }; }
     }
     with div { class rail-divider; }
+    with icon-button {
+      icon: "line";
+      tip: "Line";
+      tip-right: true;
+      active: $tool == "line";
+      on click { emit { name: "tool", value: "line" }; }
+    }
     with icon-button {
       icon: "cube";
       tip: "Cube";
@@ -513,7 +527,9 @@ layout div {
     }
     with p {
       class keys;
-      text: if $world-open && ($tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone")
+      text: if $world-open && $tool == "flood-fill"
+        then "Click: fill the connected blocks  |  Shift: fill with air  |  Right drag: pan  |  Middle drag: orbit"
+        else if $world-open && ($tool == "line" || $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone")
         then "Drag to draw  |  Scroll while dragging: height  |  Shift: erase  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $layer == "markers" && $schematic-open
         then "Click: mark a cell  |  Shift: unmark  |  Right drag: pan  |  Middle drag: orbit  |  Scroll: zoom"

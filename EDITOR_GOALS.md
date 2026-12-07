@@ -310,8 +310,9 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       buttons (and the layer toggle for schematics), a tool rail on the
       left, tooltips with shortcuts, and a status bar with the controls
       for the current tool.
-- [ ] Editor-defined actions built on the library's extension points:
-      flood fill, line.
+- [x] Editor-defined actions built on the library's extension points:
+      flood fill (an `Edit` that reads the world as it fills), line (a
+      `Shape`).
 - [ ] Tool-specific gizmos where the defaults are not enough.
 - [x] Place and remove fixed actors.
 - [x] Selection and brush previews: outlines of the target cell, dragged
