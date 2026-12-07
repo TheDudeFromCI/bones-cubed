@@ -81,6 +81,11 @@ spawned during `Update`.
 | `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
 | `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |
 
+In the editor, Layer Slice synchronizes its visual chunks after
+`SyncFixedActors` and before `FindDirtyChunks`. After `UpdateHover`, the
+editor forwards hits on those chunks to the document world before the tools
+and clipboard read them.
+
 ## Data flow: from a block edit to pixels
 
 With `render` enabled, a block edit follows this path.

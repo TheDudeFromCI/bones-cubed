@@ -25,6 +25,7 @@ use neko_maid::prelude::*;
 use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
+use crate::layer_slice::LayerSlice;
 use crate::palette::{Palette, PaletteEntry};
 
 /// Pixels of a touchpad scroll that make one step of shape height.
@@ -38,6 +39,8 @@ const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
 const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
 const PICK_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
 const SELECT_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
+pub(crate) const INVALID_COLOR: Color = Color::srgb(1.0, 0.1, 0.1);
+const SLICE_EDIT_ERROR: &str = "Cannot edit blocks above Layer Slice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tool {
@@ -532,6 +535,7 @@ pub(crate) fn use_tools(
     mut tools: ResMut<Tools>,
     mut palette: ResMut<Palette>,
     mut clipboard: ResMut<Clipboard>,
+    slice: Res<LayerSlice>,
     (mouse, keys, focus): (
         Res<ButtonInput<MouseButton>>,
         Res<ButtonInput<KeyCode>>,
@@ -645,6 +649,13 @@ pub(crate) fn use_tools(
         .or(below.map(|hit| Hover { hit, inside: true }))
         .filter(|_| !over_ui && !clipboard.is_pasting());
     let air = builtin.air();
+    let slice_y = slice.max_y();
+    let outside_slice = |top| slice_y.is_some_and(|height| top > height);
+    let editing = !matches!(tools.tool, Tool::Pick | Tool::Select);
+    let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
+    let hover_target = hovered.map(|hovered| target(hovered, erase || tools.tool == Tool::Flood));
+    let hover_invalid = editing && hover_target.is_some_and(|pos| outside_slice(pos.y));
+    let mut rejected_drag = None;
 
     // The wheel raises and lowers a dragged shape.
     let lines: f32 = wheel
@@ -694,6 +705,10 @@ pub(crate) fn use_tools(
                 drag.shape(tools.tool, tools.mode)
             };
             let filled = match (shape, palette.selected()) {
+                (Some(shape), _) if outside_slice(shape.bounds().max().y) => {
+                    rejected_drag = Some(drag.clone());
+                    None
+                }
                 (Some(shape), _) if drag.erase => {
                     Some(queue.push(RegionModify::new(shape, SingleBlock(air.clone()))))
                 }
@@ -725,8 +740,8 @@ pub(crate) fn use_tools(
         }
     } else if let Some(hovered) = hovered
         && mouse.just_pressed(MouseButton::Left)
+        && !hover_invalid
     {
-        let erase = shift || tools.tool == Tool::Erase;
         match tools.tool {
             tool if tool.draws() => {
                 state.drag = Some(Drag::new(target(hovered, erase), erase));
@@ -748,6 +763,11 @@ pub(crate) fn use_tools(
                 if let Some(block) = block {
                     let start = hovered.hit.pos;
                     let bounds = flood_bounds(start, clipboard.selection, FLOOD_RADIUS);
+                    let mut max = bounds.max();
+                    if let Some(height) = slice_y {
+                        max.y = max.y.min(height);
+                    }
+                    let bounds = BlockBox::from_corners(bounds.min(), max);
                     let chunks = bounds
                         .chunks()
                         .filter(|chunk| world.get_chunk(*chunk).is_some())
@@ -811,7 +831,7 @@ pub(crate) fn use_tools(
         .last_line
         .as_mut()
         .filter(|_| tools.tool == Tool::Line);
-    let preview = match &mut state.drag {
+    let preview = match state.drag.as_mut().or(rejected_drag.as_mut()) {
         // Clicking continues the latest line.
         Some(drag) if drag.is_click() && continuation.is_some() => {
             let line = continuation.unwrap().segment(drag.anchor, tools.thickness);
@@ -825,10 +845,7 @@ pub(crate) fn use_tools(
         Some(drag) => drag
             .shape(tools.tool, tools.mode)
             .map(|shape| (Arc::from(shape), drag.erase)),
-        None => hovered.map(|hovered| {
-            let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
-            // A flood fill starts at the clicked block itself.
-            let pos = target(hovered, erase || tools.tool == Tool::Flood);
+        None => hover_target.map(|pos| {
             // The line tool shows how thick it draws.
             let shape: Arc<dyn Shape> = match (tools.tool, continuation) {
                 (Tool::Line, Some(line)) => Arc::new(line.segment(pos, tools.thickness)),
@@ -840,7 +857,14 @@ pub(crate) fn use_tools(
     };
     match preview {
         Some((shape, erase)) => {
+            let invalid = editing && outside_slice(shape.bounds().max().y);
+            if invalid && editor.status != SLICE_EDIT_ERROR {
+                editor.status = SLICE_EDIT_ERROR.into();
+            } else if !invalid && editor.status == SLICE_EDIT_ERROR {
+                editor.status.clear();
+            }
             let color = match tools.tool {
+                _ if invalid => INVALID_COLOR,
                 Tool::Pick => PICK_COLOR,
                 Tool::Select => SELECT_COLOR,
                 _ if erase => ERASE_COLOR,
@@ -859,6 +883,9 @@ pub(crate) fn use_tools(
             }
         }
         None => {
+            if editor.status == SLICE_EDIT_ERROR {
+                editor.status.clear();
+            }
             if let Some(entity) = state.preview.take() {
                 commands.entity(entity).despawn();
             }

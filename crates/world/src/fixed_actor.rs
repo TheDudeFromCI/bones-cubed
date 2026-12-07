@@ -8,7 +8,7 @@ use bones_cubed_actor::scene::ActorInstance;
 use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::BlockModel;
 
-use crate::chunk::BChunk;
+use crate::chunk::{BChunk, RenderOnlyChunk};
 use crate::deletion::MarkedForDeletion;
 use crate::param::BChunkWriter;
 use crate::pos::LocalPos;
@@ -178,7 +178,7 @@ impl FixedActorTypes {
 
 pub(super) fn sync_fixed_actors(
     types: Res<FixedActorTypes>,
-    mut chunks: Query<(Entity, &mut BChunk), Changed<BChunk>>,
+    mut chunks: Query<(Entity, &mut BChunk), (Changed<BChunk>, Without<RenderOnlyChunk>)>,
     mut commands: Commands,
 ) {
     for (chunk_entity, mut chunk) in &mut chunks {

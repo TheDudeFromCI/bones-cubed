@@ -68,6 +68,13 @@ impl Default for RenderedChunk {
     }
 }
 
+/// Overrides one chunk boundary during meshing. A missing neighbour is air.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Component)]
+pub struct ChunkRenderNeighbour {
+    pub face: BlockFace,
+    pub chunk: Option<Entity>,
+}
+
 /// A simple marker component that indicates that the entity is a sub-mesh of a
 /// chunk.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Component, Reflect)]
@@ -121,6 +128,7 @@ pub(super) fn remesh_chunks(
             &mut RenderedChunk,
             Has<PickableChunk>,
             Option<&ChildOf>,
+            Option<&ChunkRenderNeighbour>,
         ),
         With<NeedsRemesh>,
     >,
@@ -144,11 +152,18 @@ pub(super) fn remesh_chunks(
         .batching_strategy(BatchingStrategy::fixed(1))
         .for_each_init(
             || queue.borrow_local_mut(),
-            |out, (entity, chunk, mut chunk_culling, mut rendered, is_pickable, parent)| {
+            |out, (entity, chunk, mut chunk_culling, mut rendered, is_pickable, parent, edge)| {
                 let mut meshes = TilesetMeshesMap::default();
                 let world = parent.and_then(|parent| worlds.get(parent.parent()).ok());
+                if let Some(edge) = edge {
+                    // The block writer caches culling against the data world.
+                    chunk_culling.invalidate_edge(edge.face);
+                }
                 let neighbours = BlockFace::ALL.map(|face| {
-                    let entity = world?.get_neighbour(chunk.pos(), face)?;
+                    let entity = match edge {
+                        Some(edge) if edge.face == face => edge.chunk?,
+                        _ => world?.get_neighbour(chunk.pos(), face)?,
+                    };
                     world_chunks.get(entity).ok()
                 });
                 rendered.missing_neighbour_blocks.clear();
