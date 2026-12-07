@@ -25,8 +25,6 @@ var world-open = false;
 // The tools, set by the editor.
 var tool = "place";
 var shape-mode = "fill";
-// 0 matches the longer side of the dragged area.
-var shape-height = 0;
 
 // The palette: `[{ name, items: [{ index, label, fixed }] }]`.
 var palette-groups = [];
@@ -197,11 +195,9 @@ layout div {
         labels: { fill: "Fill", hollow: "Hollow", walls: "Walls" };
         value: $shape-mode;
       }
-      with div if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
-        class row;
-        with p { class hint; text: "Height"; }
-        with number-spinner { name: "shape-height"; value: $shape-height; min: 0; max: 256; }
-        with p if $shape-height == 0 { class hint; text: "(auto)"; }
+      with p if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
+        class hint;
+        text: "Scroll while dragging to raise or lower the shape";
       }
     }
     with p {

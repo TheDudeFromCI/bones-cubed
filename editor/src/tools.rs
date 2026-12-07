@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
+use bevy_panorbit_camera::PanOrbitCamera;
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, PlaceFixedActor, RegionModify, RemoveFixedActor};
 use bones_cubed::edit::filter::SingleBlock;
@@ -22,8 +24,8 @@ use neko_maid::prelude::*;
 use crate::document::Editor;
 use crate::palette::{Palette, PaletteEntry};
 
-/// The largest shape height the toolbar offers, in blocks.
-pub(crate) const MAX_HEIGHT: u32 = 256;
+/// Pixels of a touchpad scroll that make one step of shape height.
+const PIXELS_PER_STEP: f32 = 40.0;
 
 const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
 const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
@@ -108,9 +110,6 @@ impl ShapeMode {
 pub(crate) struct Tools {
     pub tool: Tool,
     pub mode: ShapeMode,
-    /// The height of shapes, in blocks, or `0` to match the longer side of
-    /// the dragged area.
-    pub height: u32,
 }
 
 impl Default for Tools {
@@ -118,7 +117,6 @@ impl Default for Tools {
         Self {
             tool: Tool::Place,
             mode: ShapeMode::Fill,
-            height: 0,
         }
     }
 }
@@ -138,11 +136,6 @@ impl Tools {
                     self.mode = mode;
                 }
             }
-            "shape-height" => {
-                if let Some(height) = value.as_f64() {
-                    self.height = (height.max(0.0).round() as u32).min(MAX_HEIGHT);
-                }
-            }
             _ => return false,
         }
         true
@@ -151,21 +144,21 @@ impl Tools {
     fn show(&self, tree: &mut NekoUITree) {
         tree.set_var("tool", self.tool.name());
         tree.set_var("shape-mode", self.mode.name());
-        tree.set_var("shape-height", self.height);
     }
 }
 
-/// The box a shape fills when dragged from `anchor` to `end`. It reaches
-/// `height - 1` blocks above the higher of the two. A height of `0` matches
-/// the longer side of the dragged area, so spheres and cones are round.
-pub(crate) fn shape_bounds(anchor: BlockPos, end: BlockPos, height: u32) -> BlockBox {
+/// The box a shape fills when dragged from `anchor` to `end`, raised or
+/// lowered by `extra` blocks: a positive `extra` raises its top, a negative
+/// one lowers its bottom.
+pub(crate) fn shape_bounds(anchor: BlockPos, end: BlockPos, extra: i32) -> BlockBox {
     let area = BlockBox::from_corners(anchor, end);
-    let height = match height {
-        0 => area.size().x.max(area.size().z),
-        height => height,
-    };
-    let rise = height as i32 - 1;
-    BlockBox::from_corners(area.min(), BlockPos(*area.max() + IVec3::Y * rise))
+    let (mut min, mut max) = (area.min(), area.max());
+    if extra >= 0 {
+        max.y += extra;
+    } else {
+        min.y += extra;
+    }
+    BlockBox::from_corners(min, max)
 }
 
 /// The shape of a shape tool, or `None` for the other tools.
@@ -228,6 +221,38 @@ struct Drag {
     anchor: BlockPos,
     end: BlockPos,
     erase: bool,
+    /// Blocks added above (positive) or below (negative) the dragged area
+    /// with the mouse wheel.
+    extra: i32,
+    /// Scrolled lines not yet turned into a step.
+    scroll: f32,
+}
+
+impl Drag {
+    fn new(pos: BlockPos, erase: bool) -> Self {
+        Self {
+            anchor: pos,
+            end: pos,
+            erase,
+            extra: 0,
+            scroll: 0.0,
+        }
+    }
+
+    /// Adds scrolled lines. Each whole line raises the top by one block, or,
+    /// scrolling down, lowers it back to the dragged area and then lowers
+    /// the bottom. Returns whether the shape changed.
+    fn scroll(&mut self, lines: f32) -> bool {
+        self.scroll += lines;
+        let steps = self.scroll.trunc();
+        self.scroll -= steps;
+        self.extra += steps as i32;
+        steps != 0.0
+    }
+
+    fn bounds(&self) -> BlockBox {
+        shape_bounds(self.anchor, self.end, self.extra)
+    }
 }
 
 #[derive(Default)]
@@ -325,6 +350,7 @@ pub(crate) fn use_tools(
         Res<NekoFocus>,
     ),
     (hover_map, nodes): (Option<Res<HoverMap>>, UiNodes),
+    (mut wheel, mut cameras): (MessageReader<MouseWheel>, Query<&mut PanOrbitCamera>),
     mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
     (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
     (builtin, blocks): (Res<BuiltinContent>, Res<Assets<Block>>),
@@ -334,6 +360,7 @@ pub(crate) fn use_tools(
         root.and_then(|root| Some((root, worlds.get_mut(root).ok()?)))
     else {
         state.drag = None;
+        wheel.clear();
         if let Some(preview) = state.preview.take() {
             commands.entity(preview).despawn();
         }
@@ -379,14 +406,27 @@ pub(crate) fn use_tools(
     let hovered = picking.hovered.filter(|_| !over_ui);
     let air = builtin.air();
 
+    // The wheel raises and lowers a dragged shape.
+    let lines: f32 = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y,
+            MouseScrollUnit::Pixel => event.y / PIXELS_PER_STEP,
+        })
+        .sum();
+
     // Shapes are dragged out with the left button.
     if let Some(drag) = &mut state.drag {
         if let Some(hovered) = hovered {
             drag.end = target(hovered, drag.erase);
         }
+        if drag.scroll(lines) {
+            let size = drag.bounds().size();
+            editor.status = format!("{} x {} x {} blocks", size.x, size.y, size.z);
+        }
         if !mouse.pressed(MouseButton::Left) {
             let drag = state.drag.take().unwrap();
-            let bounds = shape_bounds(drag.anchor, drag.end, tools.height);
+            let bounds = drag.bounds();
             let shape = tool_shape(tools.tool, tools.mode, bounds);
             match (shape, palette.selected()) {
                 (Some(shape), _) if drag.erase => {
@@ -408,12 +448,7 @@ pub(crate) fn use_tools(
         let erase = shift || tools.tool == Tool::Erase;
         match tools.tool {
             tool if tool.is_shape() => {
-                let pos = target(hovered, erase);
-                state.drag = Some(Drag {
-                    anchor: pos,
-                    end: pos,
-                    erase,
-                });
+                state.drag = Some(Drag::new(target(hovered, erase), erase));
             }
             Tool::Pick => {
                 let picked = block_at(world, &chunks, &fixed_actors, hovered.pos);
@@ -449,14 +484,18 @@ pub(crate) fn use_tools(
         }
     }
 
+    // The wheel resizes the shape instead of zooming while dragging.
+    let dragging = state.drag.is_some();
+    if let Ok(mut camera) = cameras.get_mut(editor.camera())
+        && camera.enabled == dragging
+    {
+        camera.enabled = !dragging;
+    }
+
     // The outline of what a click or drag would change.
     let preview = match state.drag {
-        Some(drag) => tool_shape(
-            tools.tool,
-            tools.mode,
-            shape_bounds(drag.anchor, drag.end, tools.height),
-        )
-        .map(|shape| (Arc::from(shape), drag.erase)),
+        Some(drag) => tool_shape(tools.tool, tools.mode, drag.bounds())
+            .map(|shape| (Arc::from(shape), drag.erase)),
         None => hovered.map(|hovered| {
             let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick);
             let pos = target(hovered, erase);
@@ -518,15 +557,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shapes_extend_upwards_by_their_height() {
-        let bounds = shape_bounds(BlockPos::new(4, 2, -1), BlockPos::new(1, 0, 3), 3);
-        assert_eq!(bounds.min(), BlockPos::new(1, 0, -1));
-        assert_eq!(bounds.max(), BlockPos::new(4, 4, 3));
-        // Height 0 matches the longer side.
-        let round = shape_bounds(BlockPos::new(0, 1, 0), BlockPos::new(4, 1, 2), 0);
-        assert_eq!(round.size(), UVec3::new(5, 5, 3));
-        let flat = shape_bounds(BlockPos::new(0, 1, 0), BlockPos::new(4, 1, 2), 1);
-        assert_eq!(flat.size(), UVec3::new(5, 1, 3));
+    fn the_wheel_raises_the_top_then_lowers_the_bottom() {
+        let mut drag = Drag::new(BlockPos::new(1, 2, 3), false);
+        drag.end = BlockPos::new(10, 3, 10);
+        let corners = |drag: &Drag| {
+            let bounds = drag.bounds();
+            (*bounds.min(), *bounds.max())
+        };
+        assert_eq!(corners(&drag), (IVec3::new(1, 2, 3), IVec3::new(10, 3, 10)));
+        let steps = [
+            (3.0, IVec3::new(1, 2, 3), IVec3::new(10, 6, 10)),
+            (-2.0, IVec3::new(1, 2, 3), IVec3::new(10, 4, 10)),
+            // The top reaches the dragged area, then the bottom drops.
+            (-2.0, IVec3::new(1, 1, 3), IVec3::new(10, 3, 10)),
+            (-2.0, IVec3::new(1, -1, 3), IVec3::new(10, 3, 10)),
+            // Back up: the bottom rises first.
+            (4.0, IVec3::new(1, 2, 3), IVec3::new(10, 4, 10)),
+        ];
+        for (lines, min, max) in steps {
+            assert!(drag.scroll(lines));
+            assert_eq!(corners(&drag), (min, max), "after {lines}");
+        }
+    }
+
+    #[test]
+    fn partial_scrolls_add_up_to_steps() {
+        let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
+        assert!(!drag.scroll(0.4));
+        assert!(!drag.scroll(0.4));
+        assert!(drag.scroll(0.4));
+        assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
+        // 0.2 left over, minus 1.5: one step down, -0.3 left over.
+        assert!(drag.scroll(-1.5));
+        assert_eq!(drag.bounds().size(), UVec3::ONE);
+        assert!(drag.scroll(-0.8));
+        assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
+        assert_eq!(drag.bounds().min(), BlockPos::new(0, -1, 0));
     }
 
     #[test]
@@ -554,14 +620,12 @@ mod tests {
         let mut tools = Tools::default();
         assert!(tools.apply("tool", &Value::from("sphere")));
         assert!(tools.apply("shape-mode", &Value::from("walls")));
-        assert!(tools.apply("shape-height", &Value::from(1000.0)));
         assert!(!tools.apply("search", &Value::from("grass")));
         assert_eq!(
             tools,
             Tools {
                 tool: Tool::Sphere,
                 mode: ShapeMode::Walls,
-                height: MAX_HEIGHT,
             }
         );
         // Unknown names are ignored.

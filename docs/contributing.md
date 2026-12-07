@@ -73,13 +73,15 @@ blocks, such as air, and dynamic actors are not listed.
 
 Shape tools have three modes: **Fill**, **Hollow** (a one block thick
 surface) and **Walls** (one block thick sides, open at the top and bottom).
-**Height** sets how many blocks the shape reaches up from the dragged area;
-`0` (auto, the default) matches the longer side of the area, so spheres and
-cones come out round. Shapes cannot be filled with fixed actors.
+While dragging, scroll up to raise the shape's top by one block per step.
+Scrolling down lowers the top back to the dragged area, then lowers the
+bottom, and scrolling up again raises the bottom first. The camera does not
+zoom during a drag, and the status line shows the shape's size. Shapes
+cannot be filled with fixed actors.
 
 Hold **Shift** to erase with **Place** or a shape tool. An outline shows
-what a click or drag changes: white to place, red to erase, yellow to pick. **Escape** cancels a
-drag.
+what a click or drag changes: white to place, red to erase, yellow to pick.
+**Escape** cancels a drag.
 
 **Ctrl+Z** undoes the latest edit, and **Ctrl+Shift+Z** or **Ctrl+Y** redoes
 it. The toolbar reports undo and redo, and the blocks an edit skipped
