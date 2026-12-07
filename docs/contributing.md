@@ -66,6 +66,14 @@ written, then "Saved", which fades after a few seconds. With
 `--no-auto-save` it only appears for saves started with **Ctrl+S**. A
 failed save shows its error for a few seconds.
 
+An amber dot after the file name in the top bar shows that the open world
+has changes that are not saved yet. With auto-save, the editor saves a world
+before it closes it. With `--no-auto-save`, opening another file, choosing a
+file for **New**, or closing the window while the world has unsaved changes
+asks first: **Save** saves it and goes on, **Don't Save** drops the changes
+and goes on, and **Cancel** keeps the world open. **New** asks only after its
+file has been chosen.
+
 ### Editing
 
 Once a world is open, the rail shows the tools and a palette panel appears
@@ -169,8 +177,10 @@ Shapes fill a box of cells with a marker.
 layer only, without markers.
 
 **Save** or **Ctrl+S** writes the blocks and markers back to the file. Every block must
-come from a pack. There is no save indicator, and no warning about unsaved
-changes when another file is opened.
+come from a pack. Schematics are never saved automatically. The amber dot
+shows unsaved edits, and opening another file or closing the window asks
+whether to save them first, as for a world without auto-save. Undoing back
+to the saved blocks clears the dot.
 
 The marker blocks are editor assets, in `editor/assets/markers/`. They are
 not part of any pack and never reach a world file.

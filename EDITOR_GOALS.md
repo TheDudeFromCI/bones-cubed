@@ -305,7 +305,9 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       on a second world, with a Blocks/Markers layer toggle. Edits are
       clipped to the box (`EditQueue::set_limit`). `Ctrl+S` saves back to
       the file.
-- [ ] Unsaved-changes indicator and prompt for schematic documents.
+- [x] Unsaved-changes indicator and prompt for schematic documents.
+      Driven by `EditQueue::history_state`, so undoing back to the saved
+      state clears it.
 - [x] Icon UI: a top bar with file, undo/redo, clipboard and schematic
       buttons (and the layer toggle for schematics), a tool rail on the
       left, tooltips with shortcuts, and a status bar with the controls
@@ -329,8 +331,10 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       while anything is unsaved or being written (with auto-save) or while
       a `Ctrl+S` save runs (without), then "Saved", which fades. Uses
       `SqliteWorld::is_saving()` and `has_unsaved_changes()`.
-- [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
-      world switch with unsaved changes.
+- [x] Modified marker driven by `Unsaved`, and a confirmation on close or
+      world switch with unsaved changes. With auto-save, a world is saved
+      on close instead of asking. Closing the window now closes the world
+      cleanly, so its last changes are saved.
 - [x] Command line options: auto-save (enabled by default, with a way to
       turn it off), undo history size (default 256), packs folder:
       `--packs`, `--no-auto-save`, `--history`.

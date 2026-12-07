@@ -6,9 +6,12 @@ import "neko://scroll-pane";
 import "neko://tooltip";
 
 var world-name = "No world open";
+// The open document has changes that are not saved.
+var modified = false;
 var status = "";
 var busy = false;
-// The panel under the toolbar: "", "new-world" or "unlisted-packs".
+// The panel under the toolbar: "", "new-world", "unlisted-packs" or
+// "unsaved".
 var dialog = "";
 
 // New world settings, set by the editor when the dialog opens.
@@ -144,6 +147,14 @@ style div +topbar {
   background-color: #17212e;
 }
 style p +doc-name { margin-left: 8px; margin-right: 8px; }
+// Shown after the document's name while it has unsaved changes.
+style div +modified-dot {
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 4px;
+  background-color: #f0b44c;
+}
 style div +rail {
   position: absolute;
   top: 62px;
@@ -356,6 +367,10 @@ layout div {
       on click { emit "save"; }
     }
     with p { class doc-name; text: $world-name; }
+    with div if $modified {
+      class modified-dot;
+      with tooltip { class neko-tooltip-below; text: "Unsaved changes"; }
+    }
 
     with div if $world-open {
       class row;
@@ -650,6 +665,34 @@ layout div {
         class primary;
         on click { emit "continue"; }
         with p { text: "Open"; }
+      }
+      with button {
+        class tool;
+        on click { emit "cancel"; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $dialog == "unsaved" {
+    class panel;
+    with p { font-size: 16px; text: "Save changes to " + $world-name + "?"; }
+    with p {
+      width: 420px;
+      text: "Its changes are lost if it closes without saving.";
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "save-changes"; }
+        with p { text: "Save"; }
+      }
+      with button {
+        class tool;
+        on click { emit "discard-changes"; }
+        with p { text: "Don't Save"; }
       }
       with button {
         class tool;

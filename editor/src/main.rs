@@ -72,6 +72,9 @@ fn main() {
                         title: "Bones³ World Editor".into(),
                         ..default()
                     }),
+                    // The editor closes the open document first, and asks
+                    // about unsaved changes.
+                    close_when_requested: false,
                     ..default()
                 }),
             BonesCubedPlugin,
@@ -90,6 +93,7 @@ fn main() {
             Update,
             (
                 choose_world,
+                document::watch_quit,
                 update_document,
                 schematic_doc::update_schematic,
                 layer_slice::controls,
@@ -104,6 +108,7 @@ fn main() {
                 tools::use_tools,
                 clipboard::use_clipboard,
                 save_indicator::track_saves,
+                document::track_modified,
                 tools::show_tools,
                 palette::show_tooltip,
                 clipboard::show_clipboard,
@@ -209,6 +214,7 @@ fn update_toolbar(
         toolbar.set_var("busy", editor.is_busy());
         toolbar.set_var("world-open", editor.idle_world().is_some());
         toolbar.set_var("world-name", editor.world_name.as_str());
+        toolbar.set_var("modified", editor.modified);
         toolbar.set_var("status", editor.status.as_str());
         toolbar.set_var("dialog", editor.dialog.name());
         toolbar.set_var("schematic-open", editor.schematic.is_some());

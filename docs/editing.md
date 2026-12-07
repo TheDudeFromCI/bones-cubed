@@ -176,6 +176,13 @@ loads it first through the chunk source.
   `set_history_limit`, and empty it with `clear_history`. `undo_len` and
   `redo_len` count the entries.
 
+`history_state` returns a `HistoryState` to compare with a later one, to
+tell whether a world changed since, for example since it was saved. An edit
+that changes something, an undo or a redo gives a new state, and undoing or
+redoing back gives the earlier state again. `clear_history` keeps the
+state. Undoing never comes back to a state whose entry fell out of the
+history, and with a history limit of `0` every change gives a new state.
+
 Each entry stores only the cells that changed, with a palette per chunk:
 6 bytes per cell plus one handle per distinct block in each chunk. Undo and
 redo write the recorded blocks back, so a redo is exact even for random
