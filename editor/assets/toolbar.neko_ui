@@ -26,10 +26,11 @@ var world-open = false;
 var tool = "place";
 var shape-mode = "fill";
 
-// The palette: `[{ name, items: [{ index, label, fixed }] }]`.
+// The palette: `[{ name, items: [{ index, label, fixed, icon }] }]`.
 var palette-groups = [];
 var palette-selected = null;
 var palette-label = "Nothing selected";
+var palette-hovered = null;
 
 // The clipboard, set by the editor.
 var has-selection = false;
@@ -122,10 +123,27 @@ style text-input {
 }
 style text-input +focused { border-color: #4165ab; }
 style p +group { font-size: 12px; color: #8fa1b8; margin-top: 6px; }
+style div +palette-items {
+  flex-wrap: wrap;
+  gap: 4px;
+}
 style button +entry {
+  width: 100%;
   padding: 5px;
   padding-left: 8px;
   border-radius: 4px;
+}
+style button +entry +block-icon {
+  width: 46px;
+  height: 46px;
+  padding: 0px;
+  justify-content: center;
+  align-items: center;
+  background-color: #202d3d;
+}
+style img +block-icon-image {
+  width: 42px;
+  height: 42px;
 }
 style button +entry +hover { background-color: #2c394b; }
 style button +entry +selected { background-color: #344f90; }
@@ -168,6 +186,8 @@ layout div {
   width: 100%;
   height: 100%;
   flex-direction: column;
+  on changed($world-open) { set palette-hovered = null; }
+  on changed($dialog) { set palette-hovered = null; }
 
   // The root covers the window. Only the panels need a background.
   with div {
@@ -356,10 +376,19 @@ layout div {
 
   with div if $world-open && $dialog == "" {
     class palette;
-    with p { font-size: 16px; text: $palette-label; }
+    on leave { set palette-hovered = null; }
+    with p {
+      font-size: 16px;
+      line-break: nowrap;
+      overflow: clip;
+      text: if $palette-hovered == null then $palette-label else $palette-hovered["label"];
+    }
     with text-input {
       placeholder: "Search blocks...";
-      on changed { emit { name: "search", value: $value }; }
+      on changed {
+        set palette-hovered = null;
+        emit { name: "search", value: $value };
+      }
     }
     with scroll-pane {
       id: "palette-scroll";
@@ -370,13 +399,23 @@ layout div {
         with div for local group of $palette-groups {
           flex-direction: column;
           with p { class group; text: $group["name"]; }
-          with button for local item of $group["items"] {
-            class entry;
-            class selected if $item["index"] == $palette-selected;
-            on click { emit { name: "palette", value: $item["index"] }; }
-            with p {
-              class fixed if $item["fixed"];
-              text: $item["label"];
+          with div {
+            class palette-items;
+            with button for local item of $group["items"] {
+              class entry;
+              class block-icon if $item["icon"] != null;
+              class selected if $item["index"] == $palette-selected;
+              on hover { set palette-hovered = $item; }
+              on leave if $palette-hovered["index"] == $item["index"] { set palette-hovered = null; }
+              on click { emit { name: "palette", value: $item["index"] }; }
+              with img if $item["icon"] != null {
+                class block-icon-image;
+                src: $item["icon"];
+              }
+              with p if $item["icon"] == null {
+                class fixed if $item["fixed"];
+                text: $item["label"];
+              }
             }
           }
         }

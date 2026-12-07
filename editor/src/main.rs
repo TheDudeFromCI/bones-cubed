@@ -1,3 +1,4 @@
+mod block_icons;
 mod clipboard;
 mod document;
 mod new_world;
@@ -86,6 +87,7 @@ fn main() {
                 choose_world,
                 update_document,
                 palette::build_palette,
+                block_icons::render_icons,
                 tools::tool_events,
                 tools::use_tools,
                 clipboard::use_clipboard,
@@ -219,7 +221,12 @@ mod tests {
             },
             NekoMaidPlugin,
         ))
-        .init_asset::<Font>();
+        .init_asset::<Font>()
+        .init_asset::<Image>();
+        let icon = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
         let ui = app
             .world()
             .resource::<AssetServer>()
@@ -287,11 +294,12 @@ mod tests {
             app.update();
             nodes(app)
         };
-        let item = |index: f64, label: &str, fixed: bool| {
+        let item = |index: f64, label: &str, fixed: bool, image: Value| {
             Value::dict([
                 ("index", Value::from(index)),
                 ("label", Value::from(label)),
                 ("fixed", Value::from(fixed)),
+                ("icon", image),
             ])
         };
         let groups = Value::list([
@@ -299,12 +307,15 @@ mod tests {
                 ("name", Value::from("terrain")),
                 (
                     "items",
-                    Value::list([item(0.0, "Grass", false), item(1.0, "Dirt", false)]),
+                    Value::list([
+                        item(0.0, "Grass", false, Value::from(icon.clone())),
+                        item(1.0, "Dirt", false, Value::Null),
+                    ]),
                 ),
             ]),
             Value::dict([
                 ("name", Value::from("placement")),
-                ("items", Value::list([item(2.0, "Door", true)])),
+                ("items", Value::list([item(2.0, "Door", true, Value::Null)])),
             ]),
         ]);
         let open = set(
@@ -316,6 +327,13 @@ mod tests {
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        assert!(
+            app.world_mut()
+                .query::<&ImageNode>()
+                .iter(app.world())
+                .any(|node| node.image == icon),
+            "the palette displays the rendered block image"
+        );
         let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
         assert!(shape > open, "shape tools show their mode and height");
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);

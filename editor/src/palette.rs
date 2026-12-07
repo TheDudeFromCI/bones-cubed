@@ -17,6 +17,7 @@ pub(crate) struct PaletteEntry {
     /// The block, or the fixed actor's marker block.
     pub block: Handle<Block>,
     pub fixed: bool,
+    pub icon: Option<Handle<Image>>,
 }
 
 #[derive(Resource, Default)]
@@ -51,7 +52,7 @@ impl Palette {
     }
 
     /// The listed entries by pack, in pack order, for the UI:
-    /// `[{ name, items: [{ index, label, fixed }] }]`.
+    /// `[{ name, items: [{ index, label, fixed, icon }] }]`.
     pub fn groups(&self) -> Value {
         let search = self.search.trim().to_lowercase();
         let mut groups: Vec<(&str, Vec<Value>)> = Vec::new();
@@ -66,6 +67,7 @@ impl Palette {
                 ("index", Value::from(index as f64)),
                 ("label", Value::from(entry.label.as_str())),
                 ("fixed", Value::from(entry.fixed)),
+                ("icon", entry.icon.clone().map_or(Value::Null, Value::from)),
             ]);
             match groups.last_mut() {
                 Some((pack, items)) if *pack == entry.pack => items.push(item),
@@ -148,6 +150,7 @@ pub(crate) fn build_palette(
                 pack: pack.clone(),
                 block,
                 fixed,
+                icon: None,
             });
         }
     }
@@ -166,6 +169,7 @@ mod tests {
             pack: pack.into(),
             block: Handle::default(),
             fixed: false,
+            icon: None,
         }
     }
 

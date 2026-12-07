@@ -4053,8 +4053,8 @@ dependencies = [
 
 [[package]]
 name = "neko-maid"
-version = "0.1.0"
-source = "git+https://github.com/TheDudeFromCI/neko-maid.git?rev=73b77e690262375a6b12f03c59962eae2c9dd351#73b77e690262375a6b12f03c59962eae2c9dd351"
+version = "0.2.0"
+source = "git+https://github.com/TheDudeFromCI/neko-maid.git?rev=43313eb02a3e169f27c97a4000f6ed15a6290052#43313eb02a3e169f27c97a4000f6ed15a6290052"
 dependencies = [
  "bevy",
  "smallvec",

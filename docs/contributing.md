@@ -62,8 +62,10 @@ failed save shows its error for a few seconds.
 
 Once a world is open, the toolbar shows the tools and a palette panel
 appears on the right. The palette lists the blocks and fixed actors of the
-loaded packs, grouped by pack. Its search box filters by name or pack. Empty
-blocks, such as air, and dynamic actors are not listed.
+loaded packs, grouped by pack. Blocks appear as 3D icons rendered from their
+models and textures. Hover over an icon to see its name, or click it to
+select the block. Fixed actors appear by name. The search box filters by name
+or pack. Empty blocks, such as air, and dynamic actors are not listed.
 
 | Tool | Left click or drag |
 | ---- | ------------------ |
