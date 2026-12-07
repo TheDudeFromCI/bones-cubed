@@ -22,7 +22,7 @@ use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
-use crate::actions::{FloodFill, Line, flood_bounds};
+use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
 use crate::layer_slice::LayerSlice;
@@ -135,6 +135,8 @@ impl ShapeMode {
 pub(crate) struct Tools {
     pub tool: Tool,
     pub mode: ShapeMode,
+    /// How many blocks thick the line tool draws.
+    pub thickness: u32,
 }
 
 impl Default for Tools {
@@ -142,11 +144,21 @@ impl Default for Tools {
         Self {
             tool: Tool::Place,
             mode: ShapeMode::Fill,
+            thickness: 1,
         }
     }
 }
 
 impl Tools {
+    /// Makes lines `steps` blocks thicker, or thinner if negative, from 1
+    /// to [`MAX_LINE_THICKNESS`]. Returns whether the thickness changed.
+    fn thicken(&mut self, steps: i32) -> bool {
+        let thickness = (self.thickness as i32 + steps).clamp(1, MAX_LINE_THICKNESS as i32) as u32;
+        let changed = thickness != self.thickness;
+        self.thickness = thickness;
+        changed
+    }
+
     /// Applies a `{ name, value }` event from the toolbar. Returns whether
     /// it was one of the tool settings.
     fn apply(&mut self, name: &str, value: &Value) -> bool {
@@ -251,8 +263,17 @@ fn target(hovered: Hover, erase: bool) -> BlockPos {
     }
 }
 
+/// What the mouse wheel changes while dragging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wheel {
+    /// The height of a shape, or of a line's far end.
+    Height,
+    /// The height of both ends of a line.
+    BothEnds,
+}
+
 /// A shape being dragged out.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 struct Drag {
     anchor: BlockPos,
     end: BlockPos,
@@ -260,8 +281,15 @@ struct Drag {
     /// Blocks added above (positive) or below (negative) the dragged area
     /// with the mouse wheel.
     extra: i32,
+    /// Blocks both ends of a line are raised (positive) or lowered
+    /// (negative) by.
+    lift: i32,
+    /// How many blocks thick a line is.
+    thickness: u32,
     /// Scrolled lines not yet turned into a step.
     scroll: f32,
+    /// The line for the drag as it is, kept while it does not change.
+    line: Option<Line>,
 }
 
 impl Drag {
@@ -271,44 +299,92 @@ impl Drag {
             end: pos,
             erase,
             extra: 0,
+            lift: 0,
+            thickness: 1,
             scroll: 0.0,
+            line: None,
         }
     }
 
-    /// Adds scrolled lines. Each whole line raises the top by one block, or,
-    /// scrolling down, lowers it back to the dragged area and then lowers
-    /// the bottom. Returns whether the shape changed.
-    fn scroll(&mut self, lines: f32) -> bool {
+    /// Sets how many blocks thick a line is.
+    fn set_thickness(&mut self, thickness: u32) {
+        if thickness != self.thickness {
+            self.thickness = thickness;
+            self.line = None;
+        }
+    }
+
+    /// Moves the end of the drag. Returns whether it moved.
+    fn set_end(&mut self, end: BlockPos) -> bool {
+        let moved = end != self.end;
+        if moved {
+            self.end = end;
+            self.line = None;
+        }
+        moved
+    }
+
+    /// Adds scrolled lines. For [`Wheel::Height`], each whole line raises
+    /// the top by one block, or, scrolling down, lowers it back to the
+    /// dragged area and then lowers the bottom. Returns whether the shape
+    /// changed.
+    fn scroll(&mut self, lines: f32, wheel: Wheel) -> bool {
         self.scroll += lines;
         let steps = self.scroll.trunc();
         self.scroll -= steps;
-        self.extra += steps as i32;
-        steps != 0.0
+        let steps = steps as i32;
+        if steps == 0 {
+            return false;
+        }
+        match wheel {
+            Wheel::Height => self.extra += steps,
+            Wheel::BothEnds => self.lift += steps,
+        }
+        self.line = None;
+        true
     }
 
     fn bounds(&self) -> BlockBox {
         shape_bounds(self.anchor, self.end, self.extra)
     }
 
-    /// The far end of a line: where the drag ends, raised or lowered by
-    /// the wheel.
+    /// Whether the drag is only a click: it ends where it started, and the
+    /// wheel did not move either end.
+    fn is_click(&self) -> bool {
+        self.end == self.anchor && self.extra == 0 && self.lift == 0
+    }
+
+    /// The far end of the line for this drag.
     fn line_end(&self) -> BlockPos {
-        BlockPos(*self.end + IVec3::Y * self.extra)
+        BlockPos(*self.end + IVec3::Y * (self.lift + self.extra))
+    }
+
+    /// The line for this drag: from where it started to where it ends,
+    /// with both ends lifted and the far end raised or lowered with the
+    /// wheel, at the line tool's thickness.
+    fn line(&mut self) -> Line {
+        let end = self.line_end();
+        self.line
+            .get_or_insert_with(|| {
+                let lift = IVec3::Y * self.lift;
+                Line::new(BlockPos(*self.anchor + lift), end, self.thickness)
+            })
+            .clone()
     }
 
     /// What a drawing tool fills for this drag.
-    fn shape(&self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
+    fn shape(&mut self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
         match tool {
-            Tool::Line => Some(Box::new(Line::new(self.anchor, self.line_end()))),
+            Tool::Line => Some(Box::new(self.line())),
             tool => tool_shape(tool, mode, self.bounds()),
         }
     }
 
     /// The size of the drag, for the status bar.
-    fn describe(&self, tool: Tool) -> String {
+    fn describe(&mut self, tool: Tool) -> String {
         if tool == Tool::Line {
-            let length = Line::new(self.anchor, self.line_end()).len();
-            format!("Line of {length} blocks")
+            let blocks = self.line().len();
+            format!("Line of {blocks} blocks, {} thick", self.thickness)
         } else {
             let size = self.bounds().size();
             format!("{} x {} x {} blocks", size.x, size.y, size.z)
@@ -322,6 +398,56 @@ pub(crate) struct ToolState {
     preview: Option<Entity>,
     /// The latest flood fill, to report how many blocks it changed.
     flood: Option<EditId>,
+    /// The latest edit, if it is a line, which a click continues.
+    last_line: Option<LastLine>,
+}
+
+/// A line a click can continue: the latest edit of its world.
+struct LastLine {
+    world: Entity,
+    /// Where the next segment starts.
+    end: BlockPos,
+    /// The segments queued but not applied yet. Any other edit that applies
+    /// means the latest edit is no longer a line.
+    pending: Vec<EditId>,
+    /// The segment a click would add, kept while it does not change.
+    next: Option<(BlockPos, u32, Line)>,
+}
+
+impl LastLine {
+    fn new(world: Entity, end: BlockPos, id: EditId) -> Self {
+        Self {
+            world,
+            end,
+            pending: vec![id],
+            next: None,
+        }
+    }
+
+    /// The segment from the end of the line to `to`.
+    fn segment(&mut self, to: BlockPos, thickness: u32) -> Line {
+        match &self.next {
+            Some((pos, size, line)) if *pos == to && *size == thickness => line.clone(),
+            _ => {
+                let line = Line::new(self.end, to, thickness);
+                self.next = Some((to, thickness, line.clone()));
+                line
+            }
+        }
+    }
+
+    /// Notes a finished edit, undo or redo. Returns whether the latest
+    /// edit is still this line.
+    fn follow(&mut self, event: &EditEvent) -> bool {
+        match event {
+            EditEvent::Applied(id, _) => {
+                let len = self.pending.len();
+                self.pending.retain(|pending| pending != id);
+                self.pending.len() < len
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Handles the tool and palette events of the toolbar.
@@ -432,6 +558,7 @@ pub(crate) fn use_tools(
         root.and_then(|root| Some((root, worlds.get_mut(root).ok()?)))
     else {
         state.drag = None;
+        state.last_line = None;
         wheel.clear();
         buttons.clear();
         if let Some(preview) = state.preview.take() {
@@ -440,8 +567,22 @@ pub(crate) fn use_tools(
         return;
     };
 
+    // Only the open world's latest line can be continued.
+    if state
+        .last_line
+        .as_ref()
+        .is_some_and(|line| line.world != root)
+    {
+        state.last_line = None;
+    }
+
     // Report what the edits did.
     while let Some(event) = queue.poll() {
+        if let Some(line) = &mut state.last_line
+            && !line.follow(&event)
+        {
+            state.last_line = None;
+        }
         let message = match event {
             EditEvent::Applied(id, summary) if Some(id) == state.flood => {
                 state.flood = None;
@@ -489,6 +630,14 @@ pub(crate) fn use_tools(
         if keys.just_pressed(KeyCode::Escape) {
             state.drag = None;
         }
+        // `[` and `]` make lines thinner and thicker.
+        if tools.tool == Tool::Line {
+            let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
+                - i32::from(keys.just_pressed(KeyCode::BracketLeft));
+            if steps != 0 && tools.thicken(steps) && state.drag.is_none() {
+                editor.status = format!("Lines are {} blocks thick", tools.thickness);
+            }
+        }
     }
 
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -519,36 +668,74 @@ pub(crate) fn use_tools(
 
     // Shapes are dragged out with the left button.
     if let Some(drag) = &mut state.drag {
-        if let Some(hovered) = hovered {
-            drag.end = target(hovered, drag.erase);
-        }
-        if drag.scroll(lines) {
+        // A line's length shows as it is dragged.
+        let moved = hovered.is_some_and(|hovered| drag.set_end(target(hovered, drag.erase)));
+        // With Ctrl, a line's wheel lifts both its ends.
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let wheel = match tools.tool {
+            Tool::Line if ctrl => Wheel::BothEnds,
+            _ => Wheel::Height,
+        };
+        let thicker = tools.tool == Tool::Line && tools.thickness != drag.thickness;
+        drag.set_thickness(tools.thickness);
+        if drag.scroll(lines, wheel) || thicker || (moved && tools.tool == Tool::Line) {
             editor.status = drag.describe(tools.tool);
         }
         if !mouse.pressed(MouseButton::Left) {
-            let drag = state.drag.take().unwrap();
+            let mut drag = state.drag.take().unwrap();
             let bounds = drag.bounds();
             if tools.tool == Tool::Select {
                 clipboard.selection = Some(bounds);
                 let size = bounds.size();
                 editor.status = format!("Selected {} x {} x {} blocks", size.x, size.y, size.z);
             }
-            let shape = drag.shape(tools.tool, tools.mode);
-            match (shape, palette.selected()) {
+            // A click with the line tool continues the latest line from
+            // its end, and does nothing if the latest edit is not a line.
+            let continuing = tools.tool == Tool::Line && drag.is_click();
+            let shape: Option<Box<dyn Shape>> = if continuing {
+                match &mut state.last_line {
+                    Some(line) => Some(Box::new(line.segment(drag.anchor, tools.thickness))),
+                    None => {
+                        editor.status =
+                            "Drag to draw a line. A click continues the latest line.".into();
+                        None
+                    }
+                }
+            } else {
+                drag.shape(tools.tool, tools.mode)
+            };
+            let filled = match (shape, palette.selected()) {
                 (Some(shape), _) if outside_slice(shape.bounds().max().y) => {
-                    rejected_drag = Some(drag);
+                    rejected_drag = Some(drag.clone());
+                    None
                 }
                 (Some(shape), _) if drag.erase => {
-                    queue.push(RegionModify::new(shape, SingleBlock(air.clone())));
+                    Some(queue.push(RegionModify::new(shape, SingleBlock(air.clone()))))
                 }
                 (Some(_), Some(entry)) if entry.fixed => {
                     editor.status = "Shapes cannot be filled with fixed actors".into();
+                    None
                 }
                 (Some(shape), Some(entry)) => {
-                    queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone())));
+                    Some(queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone()))))
                 }
-                (Some(_), None) => editor.status = "Select a block in the palette first".into(),
-                (None, _) => {}
+                (Some(_), None) => {
+                    editor.status = "Select a block in the palette first".into();
+                    None
+                }
+                (None, _) => None,
+            };
+            match filled {
+                Some(id) if tools.tool == Tool::Line => match &mut state.last_line {
+                    Some(line) if continuing => {
+                        line.end = drag.anchor;
+                        line.next = None;
+                        line.pending.push(id);
+                    }
+                    _ => state.last_line = Some(LastLine::new(root, drag.line_end(), id)),
+                },
+                Some(_) => state.last_line = None,
+                None => {}
             }
         }
     } else if let Some(hovered) = hovered
@@ -639,7 +826,18 @@ pub(crate) fn use_tools(
     }
 
     // The outline of what a click or drag would change.
-    let preview = match state.drag.or(rejected_drag) {
+    let state = &mut *state;
+    let continuation = state
+        .last_line
+        .as_mut()
+        .filter(|_| tools.tool == Tool::Line);
+    let preview = match state.drag.as_mut().or(rejected_drag.as_mut()) {
+        // Clicking continues the latest line.
+        Some(drag) if drag.is_click() && continuation.is_some() => {
+            let line = continuation.unwrap().segment(drag.anchor, tools.thickness);
+            let shape: Arc<dyn Shape> = Arc::new(line);
+            Some((shape, drag.erase))
+        }
         Some(drag) if tools.tool == Tool::Select => {
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
             Some((shape, false))
@@ -648,7 +846,12 @@ pub(crate) fn use_tools(
             .shape(tools.tool, tools.mode)
             .map(|shape| (Arc::from(shape), drag.erase)),
         None => hover_target.map(|pos| {
-            let shape: Arc<dyn Shape> = Arc::new(Cuboid(BlockBox::single(pos)));
+            // The line tool shows how thick it draws.
+            let shape: Arc<dyn Shape> = match (tools.tool, continuation) {
+                (Tool::Line, Some(line)) => Arc::new(line.segment(pos, tools.thickness)),
+                (Tool::Line, None) => Arc::new(Line::new(pos, pos, tools.thickness)),
+                _ => Arc::new(Cuboid(BlockBox::single(pos))),
+            };
             (shape, erase)
         }),
     };
@@ -735,22 +938,78 @@ mod tests {
             (4.0, IVec3::new(1, 2, 3), IVec3::new(10, 4, 10)),
         ];
         for (lines, min, max) in steps {
-            assert!(drag.scroll(lines));
+            assert!(drag.scroll(lines, Wheel::Height));
             assert_eq!(corners(&drag), (min, max), "after {lines}");
         }
     }
 
     #[test]
+    fn lines_thicken_and_the_wheel_lifts_both_ends() {
+        let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
+        drag.set_end(BlockPos::new(8, 0, 0));
+        assert_eq!(drag.line().len(), 9);
+        drag.set_thickness(3);
+        assert!(drag.line().contains(BlockPos::new(4, 1, 1)));
+        drag.set_thickness(1);
+        assert!(!drag.line().contains(BlockPos::new(4, 1, 1)));
+
+        // Both ends rise together; the far end rises on its own.
+        assert!(drag.scroll(3.0, Wheel::BothEnds));
+        assert!(drag.scroll(2.0, Wheel::Height));
+        let line = drag.line();
+        assert!(line.contains(BlockPos::new(0, 3, 0)));
+        assert!(line.contains(BlockPos::new(8, 5, 0)));
+        assert!(!line.contains(BlockPos::new(0, 0, 0)));
+    }
+
+    #[test]
+    fn only_the_latest_edit_can_be_continued_as_a_line() {
+        use bones_cubed::edit::queue::EditSummary;
+
+        let mut queue = EditQueue::default();
+        let mut edit = || queue.push(RegionModify::single(BlockPos::default(), default()));
+        let (first, second, other) = (edit(), edit(), edit());
+        let applied = |id| EditEvent::Applied(id, EditSummary::default());
+
+        let mut line = LastLine::new(Entity::PLACEHOLDER, BlockPos::new(4, 0, 0), first);
+        let segment = line.segment(BlockPos::new(4, 0, 6), 1);
+        assert!(segment.contains(BlockPos::new(4, 0, 0)));
+        assert!(segment.contains(BlockPos::new(4, 0, 6)));
+        assert_eq!(segment.len(), 7);
+        assert!(line.segment(BlockPos::new(4, 0, 6), 3).len() > 7);
+
+        // A second segment may be queued before the first one applies.
+        line.pending.push(second);
+        assert!(line.follow(&applied(first)));
+        assert!(line.follow(&applied(second)));
+        // Any other edit, or an undo, ends the line.
+        assert!(!line.follow(&applied(other)));
+        assert!(!line.follow(&EditEvent::Undone(other, EditSummary::default())));
+    }
+
+    #[test]
+    fn clicks_are_drags_that_go_nowhere() {
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        assert!(drag.is_click());
+        drag.scroll(1.0, Wheel::BothEnds);
+        assert!(!drag.is_click());
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        drag.set_end(BlockPos::new(2, 1, 1));
+        assert!(!drag.is_click());
+        assert_eq!(drag.line_end(), BlockPos::new(2, 1, 1));
+    }
+
+    #[test]
     fn partial_scrolls_add_up_to_steps() {
         let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
-        assert!(!drag.scroll(0.4));
-        assert!(!drag.scroll(0.4));
-        assert!(drag.scroll(0.4));
+        assert!(!drag.scroll(0.4, Wheel::Height));
+        assert!(!drag.scroll(0.4, Wheel::Height));
+        assert!(drag.scroll(0.4, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
         // 0.2 left over, minus 1.5: one step down, -0.3 left over.
-        assert!(drag.scroll(-1.5));
+        assert!(drag.scroll(-1.5, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::ONE);
-        assert!(drag.scroll(-0.8));
+        assert!(drag.scroll(-0.8, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
         assert_eq!(drag.bounds().min(), BlockPos::new(0, -1, 0));
     }
@@ -793,8 +1052,17 @@ mod tests {
             Tools {
                 tool: Tool::Sphere,
                 mode: ShapeMode::Walls,
+                thickness: 1,
             }
         );
+        // Lines are 1 to 16 blocks thick.
+        assert!(tools.thicken(2));
+        assert_eq!(tools.thickness, 3);
+        assert!(tools.thicken(-5));
+        assert!(!tools.thicken(-1));
+        assert_eq!(tools.thickness, 1);
+        tools.thicken(100);
+        assert_eq!(tools.thickness, MAX_LINE_THICKNESS);
         // Unknown names are ignored.
         tools.apply("tool", &Value::from("hammer"));
         assert_eq!(tools.tool, Tool::Sphere);

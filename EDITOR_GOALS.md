@@ -316,7 +316,9 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       as at least one layer of their footprint is visible.
 - [x] Editor-defined actions built on the library's extension points:
       flood fill (an `Edit` that reads the world as it fills), line (a
-      `Shape`).
+      `Shape`, with a thickness set by `[` and `]` and both ends'
+      height set by the wheel; a click continues the latest
+      line).
 - [ ] Tool-specific gizmos where the defaults are not enough.
 - [x] Place and remove fixed actors.
 - [x] Selection and brush previews: outlines of the target cell, dragged
