@@ -44,7 +44,8 @@ fn pillar(stone: &Handle<Block>, air: Handle<Block>) -> Schematic {
 | ------ | ---- |
 | `new(size, fill)` | A schematic filled with one block. Panics if a dimension is 0 or there are more than `MAX_CELLS` (2²⁴) cells. |
 | `size`, `contains` | The size, and whether a position is inside. |
-| `block`, `set_block` | Read or write a cell's block. `set_block` returns `false` outside the box or when the palette is full (65536 blocks). |
+| `block`, `set_block` | Read or write a cell's block. The setter uses state `0`. |
+| `block_with_state`, `set_block_with_state` | Read or write a block and its state. Both setters return `false` outside the box or when the palette is full (65536 block and state pairs). |
 | `marker`, `set_marker` | Read, set or clear (`None`) a cell's marker. |
 | `cells` | Every cell with its block and marker, in file order. |
 | `palette` | The blocks cells point to. It can hold blocks no cell uses any more. |
@@ -193,7 +194,7 @@ turned to 1 cell wide, is left out.
 `mirrored(axis)` moves the cell at `x` to `size.x - 1 - x` for `Axis::X`,
 and likewise for Y and Z. Constructors move with their footprints.
 
-Blocks themselves are not turned or mirrored: a block has no orientation.
+Each block state moves with its cell and keeps its stored orientation.
 
 ## Files
 
@@ -254,7 +255,7 @@ A file starts with a header that is not compressed:
 | Bytes | Content |
 | ----- | ------- |
 | 8 | Magic bytes `B3SCHEM\0` (`format::MAGIC`). |
-| 2 | Format version, `u16` little-endian. This version writes `1` (`format::FORMAT_VERSION`). |
+| 2 | Format version, `u16` little-endian. This version writes `2` (`format::FORMAT_VERSION`). |
 
 The rest of the file is a zlib stream. Once decompressed, it holds, with
 every number little-endian and every string a `u32` byte length followed by
@@ -264,7 +265,7 @@ UTF-8:
 | ----- | -------- |
 | Size | 3 × `u32`: X, Y, Z. Each at least 1, at most 2²⁴ cells in all. |
 | Packs | `u32` count, then per pack its name and its version as strings. |
-| Palette | `u32` count (1 to 65536), then one block content ID string per entry. |
+| Palette | `u32` count (1 to 65536), then a block content ID string and a `u16` block state per entry. Version 1 has only the content ID and loads with state `0`. |
 | Cells | One palette index per cell, in cell order: `u8` if the palette has 256 entries or fewer, else `u16`. |
 | Markers | One `u8` per cell, in cell order: `0` none, `1` `any`, `2` `any_solid`, `3` `any_non_solid`, `4` `any_non_air`. |
 | Actors | `u32` count, then per actor: anchor (3 × `u32`), size (3 × `u32`), actor content ID string. |

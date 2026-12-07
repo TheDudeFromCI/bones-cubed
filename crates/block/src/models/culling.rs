@@ -1,3 +1,5 @@
+#[cfg(feature = "render")]
+use bevy::math::IVec3;
 use bitflags::bitflags;
 
 use crate::models::BlockModel;
@@ -24,6 +26,30 @@ impl Culling {
     /// Returns a Culling value with all faces set to be culled.
     pub const fn full() -> Self {
         Culling::from_bits_retain(0b01111111)
+    }
+
+    #[cfg(feature = "render")]
+    pub(crate) fn to_local(self, right: IVec3, up: IVec3, front: IVec3) -> Self {
+        let mut local = self & (Self::CENTER | Self::UNKNOWN);
+        for (direction, face) in [
+            (right, Self::POS_X),
+            (-right, Self::NEG_X),
+            (up, Self::POS_Y),
+            (-up, Self::NEG_Y),
+            (front, Self::POS_Z),
+            (-front, Self::NEG_Z),
+        ] {
+            let world_face = match direction {
+                IVec3::X => Self::POS_X,
+                IVec3::NEG_X => Self::NEG_X,
+                IVec3::Y => Self::POS_Y,
+                IVec3::NEG_Y => Self::NEG_Y,
+                IVec3::Z => Self::POS_Z,
+                _ => Self::NEG_Z,
+            };
+            local.set(face, self.contains(world_face));
+        }
+        local
     }
 
     #[inline(always)]
@@ -112,4 +138,20 @@ pub enum OcclusionResult {
     /// The occlusion state of the face is unknown (usually due to BlockModels
     /// still loading) and could not be calculated.
     Unknown,
+}
+
+#[cfg(all(test, feature = "render"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotates_world_culling_into_model_space() {
+        // After a quarter turn about X, the model's top points north
+        // and its south face points up.
+        let world = Culling::POS_Z | Culling::POS_Y | Culling::NEG_X;
+        assert_eq!(
+            world.to_local(IVec3::X, IVec3::Z, IVec3::NEG_Y),
+            Culling::POS_Y | Culling::NEG_Z | Culling::NEG_X
+        );
+    }
 }

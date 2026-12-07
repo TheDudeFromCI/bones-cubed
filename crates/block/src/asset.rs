@@ -9,12 +9,17 @@ use bones_cubed_blockbench::BlockbenchError;
 use bones_cubed_common::ContentIdError;
 #[cfg(not(feature = "render"))]
 use bones_cubed_common::ContentKind;
+#[cfg(feature = "render")]
+use bones_cubed_common::mesh::TerrainMesh;
 use ron::extensions::Extensions;
 
 use crate::filelayout::{BlockFileLayout, BlockModelLayout};
 #[cfg(feature = "render")]
 use crate::models;
 use crate::models::BlockModel;
+#[cfg(feature = "render")]
+use crate::models::culling::Culling;
+use crate::rotation::{BlockRotation, RotationAxis};
 
 /// An asset that defines the properties of a block type.
 #[derive(Debug, Clone, Asset, TypePath)]
@@ -27,6 +32,7 @@ pub struct Block {
     /// culled.
     model: BlockModel,
 
+    rotation: BlockRotation,
     solid: bool,
     properties: HashMap<Box<str>, Box<str>>,
 }
@@ -38,6 +44,7 @@ impl Block {
             name: name.into(),
             solid: !model.is_empty(),
             model,
+            rotation: BlockRotation::default(),
             properties: HashMap::default(),
         }
     }
@@ -50,6 +57,56 @@ impl Block {
     /// Gets the model of this block asset.
     pub fn model(&self) -> &BlockModel {
         &self.model
+    }
+
+    /// Sets the orientations available to instances of this block.
+    pub fn with_rotation(mut self, rotation: BlockRotation) -> Self {
+        self.rotation = rotation;
+        self
+    }
+
+    /// Gets the rotation mode for this block asset.
+    pub fn rotation(&self) -> BlockRotation {
+        self.rotation
+    }
+
+    /// Returns the next orientation state, wrapping back to the default (0).
+    /// Fixed blocks return the input state.
+    pub fn rotate(&self, state: u16) -> u16 {
+        self.rotation.next(state)
+    }
+
+    /// Turns the block 90 degrees around an axis of its chunk, within its
+    /// rotation mode. Axis-aligned blocks keep the axis of their local Y
+    /// direction.
+    pub fn rotate_around(&self, state: u16, axis: RotationAxis) -> u16 {
+        self.rotation.around(state, axis)
+    }
+
+    /// Appends a block instance's mesh at the cell's minimum corner,
+    /// rotating around its center. Culling flags use chunk axes.
+    #[cfg(feature = "render")]
+    pub fn append_mesh(
+        &self,
+        state: u16,
+        mut culling: Culling,
+        origin: Vec3,
+        mesh: &mut TerrainMesh,
+    ) {
+        let mut transform = Transform::from_translation(origin);
+        if state != 0 && self.rotation != BlockRotation::Fixed && !self.model.is_empty() {
+            let [right, up, front] = self.rotation.basis(state);
+            let orientation = Quat::from_mat3(&Mat3::from_cols(
+                right.as_vec3(),
+                up.as_vec3(),
+                front.as_vec3(),
+            ));
+            let center = Vec3::splat(0.5);
+            transform.translation += center - orientation * center;
+            transform.rotation = orientation;
+            culling = culling.to_local(right, up, front);
+        }
+        self.model.append_model(culling, transform, mesh);
     }
 
     /// Returns whether this block is marked solid.
@@ -113,7 +170,7 @@ impl AssetLoader for BlockAssetLoader {
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());
 
-        let mut block = Block::new(layout.name, shape);
+        let mut block = Block::new(layout.name, shape).with_rotation(layout.allow_rotation);
         block.solid = layout.solid.unwrap_or(block.solid);
         block.properties = layout.properties.into_iter().collect();
         Ok(block)

@@ -19,15 +19,15 @@ pub struct ChangeSet {
 #[derive(Debug, Clone)]
 pub(crate) struct ChunkChanges {
     pub pos: ChunkPos,
-    pub palette: Vec<Handle<Block>>,
+    pub palette: Vec<(Handle<Block>, u16)>,
     pub cells: Vec<CellChange>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CellChange {
     pub index: u16,
-    pub before: u16,
-    pub after: u16,
+    pub before: usize,
+    pub after: usize,
 }
 
 /// A fixed actor an edit placed or removed.
@@ -101,17 +101,17 @@ pub(crate) struct Recorder {
 
 #[derive(Default)]
 struct ChunkRecording {
-    palette: Vec<Handle<Block>>,
-    lookup: HashMap<AssetId<Block>, u16>,
+    palette: Vec<(Handle<Block>, u16)>,
+    lookup: HashMap<(AssetId<Block>, u16), usize>,
     /// Cell index to the first block before and the latest block after.
-    cells: HashMap<u16, (u16, u16)>,
+    cells: HashMap<u16, (usize, usize)>,
 }
 
 impl ChunkRecording {
-    fn key(&mut self, block: &Handle<Block>) -> u16 {
-        *self.lookup.entry(block.id()).or_insert_with(|| {
-            self.palette.push(block.clone());
-            (self.palette.len() - 1) as u16
+    fn key(&mut self, (block, state): (&Handle<Block>, u16)) -> usize {
+        *self.lookup.entry((block.id(), state)).or_insert_with(|| {
+            self.palette.push((block.clone(), state));
+            self.palette.len() - 1
         })
     }
 }
@@ -121,8 +121,8 @@ impl Recorder {
         &mut self,
         chunk: ChunkPos,
         local: LocalPos,
-        before: &Handle<Block>,
-        after: &Handle<Block>,
+        before: (&Handle<Block>, u16),
+        after: (&Handle<Block>, u16),
     ) {
         let recording = self.chunks.entry(chunk).or_default();
         let (before, after) = (recording.key(before), recording.key(after));

@@ -6,6 +6,7 @@ pub mod list;
 pub mod models;
 #[cfg(feature = "render")]
 pub mod rendered;
+pub mod rotation;
 
 /// The main plugin for the block module, which registers the necessary assets
 /// and systems for working with blocks.

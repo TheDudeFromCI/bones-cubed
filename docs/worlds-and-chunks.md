@@ -56,7 +56,8 @@ below). `tests/multi_world.rs` covers these cases.
 ## Chunks
 
 `BChunk::new(pos, fill)` creates a chunk filled with one block handle. The
-chunk keeps a count of each block type it contains. It uses this count to wait
+cells also store a `u16` block state, initialized to `0`. The chunk keeps a
+count of each block type it contains. It uses this count to wait
 for every block asset to load before meshing. `unique_block_types()` lists the
 types, and `block_counts()` pairs each type with its number of cells.
 
@@ -134,6 +135,18 @@ Use `BChunkReader::get_block(world, pos)` to borrow the block handle at a
 `BlockPos`. It returns `None` if the chunk is unavailable. Use
 `BChunkReader::chunk(entity)` for local block reads, culling information,
 fixed actor lookups, and checks for dirty, empty or loading chunks.
+
+Use `get_block_with_state` on the chunk, reader, or local writer to read the
+handle and state together. For a live edit, pass the new state to
+`BChunkWriter::set_block_with_state(world, pos, &handle, state)` or the
+local writer's `set_block_with_state`. Changing the state schedules a
+remesh. For a chunk that has yet to spawn, use
+`BChunk::set_block_with_state_unchecked`. The handle-only setters write
+state `0`.
+
+The [block asset](assets.md#block-rotation) sets the rotation mode. Call
+`Block::rotate(state)` on the loaded asset to get its next orientation.
+Run `cargo run --example block_rotation` to see rotated cubes and vases.
 
 ## Preloading blocks: `BlockList`
 
@@ -458,7 +471,8 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a version 1 or 2 world still migrates it to version 3.
+initialize it. Opening a version 1, 2, or 3 world migrates it to version 4,
+with existing blocks starting in state `0`.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose

@@ -75,11 +75,7 @@ fn update_mesh(
     };
 
     let mut terrain = TerrainMesh::new();
-    block.model().append_model(
-        Culling::empty(),
-        Transform::from_xyz(-0.5, -0.5, -0.5),
-        &mut terrain,
-    );
+    block.append_mesh(0, Culling::empty(), Vec3::splat(-0.5), &mut terrain);
 
     if terrain.tri_count() == 0 {
         // No geometry, so remove the mesh if it exists

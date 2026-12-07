@@ -173,7 +173,7 @@ pub(super) fn remesh_chunks(
                         for x in 0 .. 16 {
                             let pos = IVec3::new(x, y, z).into();
 
-                            let block_handle = chunk.get_block(pos);
+                            let (block_handle, state) = chunk.get_block_with_state(pos);
                             let Some(block) = blocks.get(block_handle) else {
                                 warn_once!(
                                     "Block {:?} not found while remeshing chunk {:?}",
@@ -204,9 +204,7 @@ pub(super) fn remesh_chunks(
                             };
 
                             let mesh = meshes.get(tileset);
-                            let transform = Transform::from_translation(pos.as_vec3());
-
-                            model.append_model(culling, transform, mesh);
+                            block.append_mesh(state, culling, pos.as_vec3(), mesh);
                         }
                     }
                 }

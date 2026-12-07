@@ -315,6 +315,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let anchor = BlockPos::new(1, 15, 2);
     let border = LocalPos::new(1, 0, 2);
     let sample = LocalPos::new(15, 2, 7);
+    let other_state = LocalPos::new(14, 2, 7);
 
     let mut app = application(true);
     app.register_actor_state::<Legacy>();
@@ -326,7 +327,8 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let proto = server.load("placement/actors/proto.actor");
     let parent = ecs.spawn(BWorld::default()).id();
     let mut base = BChunk::new(lower, air.clone());
-    base.set_block_unchecked(sample, &dirt);
+    base.set_block_with_state_unchecked(sample, &dirt, 17);
+    base.set_block_with_state_unchecked(other_state, &dirt, 2);
     let lower_chunk = ecs.spawn((ChildOf(parent), base)).id();
     ecs.spawn((ChildOf(parent), BChunk::new(upper, air.clone())));
     let marker = ecs.resource_scope(|ecs, mut types: Mut<FixedActorTypes>| {
@@ -467,6 +469,11 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     assert_eq!(
         base.get_block(sample).path().unwrap().path().to_str(),
         Some("terrain/blocks/dirt.block")
+    );
+    assert_eq!(base.get_block_with_state(sample).1, 17);
+    assert_eq!(
+        base.get_block_with_state(other_state),
+        (base.get_block(sample), 2)
     );
     let fixed = base.get_fixed_actor(anchor.local_pos()).unwrap();
     assert_eq!(
@@ -1583,6 +1590,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
             "DROP TABLE content_manifest;
          DROP TABLE pack_manifest;
          DROP TABLE world_settings;
+         ALTER TABLE chunks DROP COLUMN block_states;
          ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
          UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
          PRAGMA user_version = 1;",
@@ -1601,7 +1609,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 3);
+    assert_eq!(migrated_version, 4);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",

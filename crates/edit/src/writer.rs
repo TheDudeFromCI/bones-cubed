@@ -115,6 +115,18 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         pos: BlockPos,
         choose: impl FnOnce(&Handle<Block>) -> Option<Handle<Block>>,
     ) -> bool {
+        self.modify_with_state(pos, |current, _| {
+            let block = choose(current)?;
+            (block != *current).then_some((block, 0))
+        })
+    }
+
+    /// Like [`Self::modify`], with access to the current and new block states.
+    pub fn modify_with_state(
+        &mut self,
+        pos: BlockPos,
+        choose: impl FnOnce(&Handle<Block>, u16) -> Option<(Handle<Block>, u16)>,
+    ) -> bool {
         if self.limit.is_some_and(|limit| !limit.contains(pos)) {
             self.clipped += 1;
             return false;
@@ -131,16 +143,23 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         if writer.get_fixed_actor(local).is_some() {
             return false;
         }
-        let current = writer.get_block(local).clone();
-        let Some(block) = choose(&current) else {
+        let (current, current_state) = writer.get_block_with_state(local);
+        let current = current.clone();
+        let Some((block, state)) = choose(&current, current_state) else {
             return false;
         };
-        if block == current || self.params.fixed_types.actor(&block).is_some() {
+        if (&block, state) == (&current, current_state)
+            || self.params.fixed_types.actor(&block).is_some()
+        {
             return false;
         }
-        writer.set_block(local, &block);
-        self.recorder
-            .block(pos.chunk_pos(), local, &current, &block);
+        writer.set_block_with_state(local, &block, state);
+        self.recorder.block(
+            pos.chunk_pos(),
+            local,
+            (&current, current_state),
+            (&block, state),
+        );
         self.changed += 1;
         true
     }
@@ -148,6 +167,16 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// Sets a block. See [`Self::modify`].
     pub fn set_block(&mut self, pos: BlockPos, block: &Handle<Block>) -> bool {
         self.modify(pos, |_| Some(block.clone()))
+    }
+
+    /// Sets a block and its state as an undoable edit.
+    pub fn set_block_with_state(
+        &mut self,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        state: u16,
+    ) -> bool {
+        self.modify_with_state(pos, |_, _| Some((block.clone(), state)))
     }
 
     /// Places a registered fixed actor with its anchor (minimum corner) at
@@ -270,8 +299,8 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         for chunk in changes.chunk_changes() {
             for cell in &chunk.cells {
                 let key = if undo { cell.before } else { cell.after };
-                let block = &chunk.palette[usize::from(key)];
-                match self.write_raw(cell_pos(chunk.pos, cell.index), block) {
+                let (block, state) = &chunk.palette[key];
+                match self.write_raw(cell_pos(chunk.pos, cell.index), block, *state) {
                     Write::Changed => self.changed += 1,
                     Write::Unchanged => {}
                     Write::Clipped => self.clipped += 1,
@@ -285,7 +314,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
 
     /// Writes a block without recording it. Cells held by a fixed actor are
     /// left alone.
-    fn write_raw(&mut self, pos: BlockPos, block: &Handle<Block>) -> Write {
+    fn write_raw(&mut self, pos: BlockPos, block: &Handle<Block>, state: u16) -> Write {
         let Some(chunk) = self.world.get_chunk(pos.chunk_pos()) else {
             return Write::Clipped;
         };
@@ -293,10 +322,12 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             return Write::Clipped;
         };
         let local = pos.local_pos();
-        if writer.get_fixed_actor(local).is_some() || writer.get_block(local) == block {
+        if writer.get_fixed_actor(local).is_some()
+            || writer.get_block_with_state(local) == (block, state)
+        {
             return Write::Unchanged;
         }
-        writer.set_block(local, block);
+        writer.set_block_with_state(local, block, state);
         Write::Changed
     }
 

@@ -41,9 +41,19 @@ impl<'w, 's> BChunkReader<'w, 's> {
     ///
     /// Returns `None` if the chunk containing the position is not loaded.
     pub fn get_block(&self, world: &BWorld, pos: BlockPos) -> Option<&Handle<Block>> {
+        self.get_block_with_state(world, pos)
+            .map(|(block, _)| block)
+    }
+
+    /// Gets the block handle and state at a loaded world position.
+    pub fn get_block_with_state(
+        &self,
+        world: &BWorld,
+        pos: BlockPos,
+    ) -> Option<(&Handle<Block>, u16)> {
         let entity = world.get_chunk(pos.chunk_pos())?;
         let chunk = self.chunks.get(entity).ok()?;
-        Some(chunk.get_block(pos.local_pos()))
+        Some(chunk.get_block_with_state(pos.local_pos()))
     }
 
     /// Gets a reader for the specified chunk entity.
@@ -109,6 +119,11 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
     /// Gets the block type at the given position in the chunk.
     pub fn get_block(&self, pos: LocalPos) -> &Handle<Block> {
         self.chunk.get_block(pos)
+    }
+
+    /// Gets the block handle and state at a position in the chunk.
+    pub fn get_block_with_state(&self, pos: LocalPos) -> (&Handle<Block>, u16) {
+        self.chunk.get_block_with_state(pos)
     }
 
     /// Gets the live fixed actor at the given position, if one has spawned.
@@ -178,10 +193,22 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         pos: BlockPos,
         block: &Handle<Block>,
     ) -> Option<()> {
+        self.set_block_with_state(world, pos, block, 0)
+    }
+
+    /// Sets the block handle and state at a loaded world position.
+    /// Updates the chunk mesh when either value changes.
+    pub fn set_block_with_state(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        state: u16,
+    ) -> Option<()> {
         let entity = world.get_chunk(pos.chunk_pos())?;
         self.chunk_mut(entity)
             .ok()?
-            .set_block(pos.local_pos(), block);
+            .set_block_with_state(pos.local_pos(), block, state);
         Some(())
     }
 
@@ -342,6 +369,14 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.chunks.get(self.chunk_entity).unwrap().get_block(pos)
     }
 
+    /// Gets the block handle and state at a position in the chunk.
+    pub fn get_block_with_state(&self, pos: LocalPos) -> (&Handle<Block>, u16) {
+        self.chunks
+            .get(self.chunk_entity)
+            .unwrap()
+            .get_block_with_state(pos)
+    }
+
     /// Gets the live fixed actor at the given position, if one has spawned.
     pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
         self.chunks
@@ -412,21 +447,25 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         }
     }
 
-    /// Sets the block at the given position in the chunk to the given block
-    /// type. Writing the current block type leaves the chunk unchanged.
+    /// Sets the block at the given position with its default state.
+    pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
+        self.set_block_with_state(pos, block, 0);
+    }
+
+    /// Sets the block handle and state at the given position in the chunk.
     ///
     /// Updates culling for the block and its neighbours, including across
     /// chunk borders in the parent world. Marks affected rendered chunks dirty
-    /// when the block type changes.
+    /// when the block handle or state changes.
     ///
     /// If the chunk contains blocks that are still loading, culling information
     /// will be marked as `UNKNOWN`, and calculated during the next chunk
     /// remesh.
-    pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
+    pub fn set_block_with_state(&mut self, pos: LocalPos, block: &Handle<Block>, state: u16) {
         let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
         if !chunk
             .bypass_change_detection()
-            .set_block_unchecked(pos, block)
+            .set_block_with_state_unchecked(pos, block, state)
         {
             return;
         }

@@ -90,15 +90,17 @@ and clipboard read them.
 
 With `render` enabled, a block edit follows this path.
 
-1. `BChunkWriterInner::set_block` stores the new handle and recalculates culling
-   for the block and its six neighbours. It uses the parent `BWorld` to find
-   neighbours across chunk borders and marks affected rendered chunks dirty.
+1. `BChunkWriterInner::set_block_with_state` stores the handle and state and
+   recalculates culling for the block and its six neighbours. It looks up
+   neighbours across chunk borders in the parent `BWorld` and marks affected
+   rendered chunks dirty.
 2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
    then marks the chunk with `NeedsRemesh`.
-3. `remesh_chunks` rebuilds marked chunks in parallel. Each block's model
-   appends geometry to the `TerrainMesh` of its tileset. Each tileset's mesh goes
-   on a `ChunkSubMesh` child entity with `UseTileset`. Sub-meshes for tilesets
-   no longer in the chunk are despawned.
+3. `remesh_chunks` rebuilds marked chunks in parallel. Each block appends
+   geometry at its state's orientation to the `TerrainMesh` of its tileset.
+   Each tileset's mesh goes on a `ChunkSubMesh` child entity with
+   `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
+   geometry in the chunk.
 4. The tileset systems give each sub-mesh its tileset's material.
 5. The material's shader samples the tileset texture array, using the layer
    index stored on each vertex.
@@ -160,12 +162,12 @@ chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 3. The version also appears in `PRAGMA user_version`. Versions 1 and 2 are migrated when they open. |
+| `meta` | Single row with format version 4. The version also appears in `PRAGMA user_version`. Versions 1 through 3 are migrated when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
-| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The data holds little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. |
+| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. |
 | `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, and a JSON object of registered gameplay state. |
 
 The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load

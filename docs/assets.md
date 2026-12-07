@@ -110,6 +110,7 @@ Block(
 | `name` | yes | Display name. |
 | `model` | yes | Model used for rendering and face culling. |
 | `solid` | no | Boolean solidity override. Defaults to `true` for `Cube` and `Custom` and `false` for `Empty`. |
+| `allow_rotation` | no | One of `false`, `axis`, `y`, or `full`. Defaults to `false`. |
 | `properties` | no | Map of custom string keys to string values. Defaults to an empty map. |
 
 Read solidity with `Block::is_solid()` and custom metadata with
@@ -117,6 +118,23 @@ Read solidity with `Block::is_solid()` and custom metadata with
 solid, set `solid: true` at the top level of its definition. Solidity is
 asset metadata for future collision, pathfinding, and grid ray casts.
 Rendering and face culling follow the model.
+
+### Block rotation
+
+Set `allow_rotation` on the block asset to choose how each instance can turn
+around the center of its cell. State `0` uses the model's original orientation.
+
+| Value | Orientations |
+| ----- | ------------ |
+| `false` | The original orientation. `Block::rotate(state)` returns the provided state. |
+| `axis` | Three states. Default, 90° around X, and 90° around Z. |
+| `y` | Four states at 0°, 90°, 180°, and 270° around Y. |
+| `full` | All 24 orientations reachable by quarter turns around X, Y, and Z. |
+
+`Block::rotate(state)` cycles through the asset's orientations.
+`Block::rotate_around(state, axis)` makes a positive quarter turn around a
+specific chunk axis within the asset's rotation mode. See
+[Editing blocks](worlds-and-chunks.md#editing-blocks) to apply the state.
 
 ### Models
 
@@ -145,6 +163,7 @@ Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 ```ron
 Block(
     name: "Glazed Vase",
+    allow_rotation: axis,
     model: Custom(
         model: "<model:terrain:vase>",
         tileset: "<tileset:terrain:overworld/overworld>",
