@@ -101,9 +101,6 @@ With `render` enabled, a block edit follows this path.
   palette per chunk) until they fall out of the history.
 - Undoing a fixed actor removal restores its blocks and `ActorUuid`, not its
   other components such as actor state.
-- Writing over a fixed actor's cell with `set_block` outside the edit crate
-  despawns the actor without `MarkedForDeletion`, so an open `SqliteWorld`
-  treats it as unloaded and keeps its row. `RemoveFixedActor` deletes it.
 - World generators run on the main thread, in `Last`, when
   `SqliteWorld::request_chunk` creates a chunk.
 - In an open SQLite world, despawning a chunk directly discards its unsaved

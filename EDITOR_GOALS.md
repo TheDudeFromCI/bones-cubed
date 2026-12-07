@@ -123,12 +123,11 @@ if new information changes it.
       worlds now get a placeholder 5×2×5 chunk world with one layer of
       `<block:terrain:grass>` (`editor/src/document.rs`), until the new world
       dialog replaces it. Not yet checked in the running editor.
-- [ ] **Writing over a fixed actor's cell unloads it instead of deleting
-      it.** `set_block` on an occupied cell outside the edit crate despawns
-      the actor without `MarkedForDeletion`, so an open `SqliteWorld` keeps
-      its row and it comes back on reload. Edits avoid it: region edits skip
-      occupied cells and `RemoveFixedActor` marks the actor. Decide whether
-      the world crate should mark it, and add a test.
+- [x] **Writing over a fixed actor's cell unloads it instead of deleting
+      it.** Fixed: `sync_fixed_actors` despawns an overwritten actor with
+      `MarkedForDeletion`, and the rest of its footprint becomes air.
+      Region edits still skip occupied cells; `RemoveFixedActor` removes
+      actors as an undoable edit.
 - [ ] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
       not `./packs`. Replace as described under *Editor*.
 

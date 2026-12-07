@@ -185,9 +185,11 @@ contain the supplied air block. `BChunkWriterInner::try_place_block` places a
 footprint within one chunk.
 
 Replacing or removing any occupied cell with either writer's `set_block`
-despawns the actor during sync and restores the other occupied cells, including
-those in other chunks, to the air block used at placement. The same cleanup
-runs when a chunk containing any part of the footprint is discarded.
+deletes the actor: it is despawned during sync with `MarkedForDeletion`, so
+an open `SqliteWorld` deletes its row. The other occupied cells, including
+those in other chunks, are restored to the air block used at placement.
+Discarding a chunk that holds any part of the footprint despawns the actor
+without deleting it (an unload) and clears the footprint the same way.
 `BChunk::get_fixed_actor` and the per-chunk reader and writer methods return
 the same entity from each occupied cell. The actor spawns at the bottom center
 of its footprint as a child of the anchor chunk.
