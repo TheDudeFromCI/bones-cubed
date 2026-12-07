@@ -125,6 +125,10 @@ fn application_with_packs(load_packs: bool, terrain_version: &str, omit_content:
         ImagePlugin::default(),
         #[cfg(feature = "render")]
         MeshPlugin,
+        // Gizmo systems need it. The editor turns the feature on in
+        // workspace builds.
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
         BonesCubedPlugin,
         SqliteWorldPlugin,
     ));

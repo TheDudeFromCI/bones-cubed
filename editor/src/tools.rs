@@ -1,0 +1,571 @@
+//! Editing tools: place, erase, pick and shapes, with undo and redo.
+
+use std::sync::Arc;
+
+use bevy::picking::hover::HoverMap;
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::edit::edit::{Edit, PlaceFixedActor, RegionModify, RemoveFixedActor};
+use bones_cubed::edit::filter::SingleBlock;
+use bones_cubed::edit::gizmos::ShapePreview;
+use bones_cubed::edit::queue::{EditEvent, EditQueue};
+use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
+use bones_cubed::world::builtin::BuiltinContent;
+use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::fixed_actor::FixedActor;
+use bones_cubed::world::picking::{HoveredBlock, PickableChunk, PickableWorld};
+use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::world::BWorld;
+use neko_maid::NekoFocus;
+use neko_maid::prelude::*;
+
+use crate::document::Editor;
+use crate::palette::{Palette, PaletteEntry};
+
+/// The largest shape height the toolbar offers, in blocks.
+pub(crate) const MAX_HEIGHT: u32 = 256;
+
+const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
+const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
+const PICK_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Tool {
+    #[default]
+    Place,
+    Erase,
+    Pick,
+    Cube,
+    Sphere,
+    Cylinder,
+    Cone,
+}
+
+impl Tool {
+    const ALL: [Self; 7] = [
+        Self::Place,
+        Self::Erase,
+        Self::Pick,
+        Self::Cube,
+        Self::Sphere,
+        Self::Cylinder,
+        Self::Cone,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Place => "place",
+            Self::Erase => "erase",
+            Self::Pick => "pick",
+            Self::Cube => "cube",
+            Self::Sphere => "sphere",
+            Self::Cylinder => "cylinder",
+            Self::Cone => "cone",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tool| tool.name() == name)
+    }
+
+    pub fn is_shape(self) -> bool {
+        matches!(
+            self,
+            Self::Cube | Self::Sphere | Self::Cylinder | Self::Cone
+        )
+    }
+}
+
+/// Which blocks of a shape a shape tool fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ShapeMode {
+    #[default]
+    Fill,
+    /// A one block thick surface.
+    Hollow,
+    /// One block thick sides, open at the top and bottom.
+    Walls,
+}
+
+impl ShapeMode {
+    const ALL: [Self; 3] = [Self::Fill, Self::Hollow, Self::Walls];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Hollow => "hollow",
+            Self::Walls => "walls",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+}
+
+/// The chosen tool and its settings.
+#[derive(Resource, Debug, Clone, PartialEq)]
+pub(crate) struct Tools {
+    pub tool: Tool,
+    pub mode: ShapeMode,
+    /// The height of shapes, in blocks, or `0` to match the longer side of
+    /// the dragged area.
+    pub height: u32,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Place,
+            mode: ShapeMode::Fill,
+            height: 0,
+        }
+    }
+}
+
+impl Tools {
+    /// Applies a `{ name, value }` event from the toolbar. Returns whether
+    /// it was one of the tool settings.
+    fn apply(&mut self, name: &str, value: &Value) -> bool {
+        match name {
+            "tool" => {
+                if let Some(tool) = value.as_str().and_then(Tool::parse) {
+                    self.tool = tool;
+                }
+            }
+            "shape-mode" => {
+                if let Some(mode) = value.as_str().and_then(ShapeMode::parse) {
+                    self.mode = mode;
+                }
+            }
+            "shape-height" => {
+                if let Some(height) = value.as_f64() {
+                    self.height = (height.max(0.0).round() as u32).min(MAX_HEIGHT);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn show(&self, tree: &mut NekoUITree) {
+        tree.set_var("tool", self.tool.name());
+        tree.set_var("shape-mode", self.mode.name());
+        tree.set_var("shape-height", self.height);
+    }
+}
+
+/// The box a shape fills when dragged from `anchor` to `end`. It reaches
+/// `height - 1` blocks above the higher of the two. A height of `0` matches
+/// the longer side of the dragged area, so spheres and cones are round.
+pub(crate) fn shape_bounds(anchor: BlockPos, end: BlockPos, height: u32) -> BlockBox {
+    let area = BlockBox::from_corners(anchor, end);
+    let height = match height {
+        0 => area.size().x.max(area.size().z),
+        height => height,
+    };
+    let rise = height as i32 - 1;
+    BlockBox::from_corners(area.min(), BlockPos(*area.max() + IVec3::Y * rise))
+}
+
+/// The shape of a shape tool, or `None` for the other tools.
+pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Option<Box<dyn Shape>> {
+    fn with_mode<S: Shape>(shape: S, mode: ShapeMode) -> Box<dyn Shape> {
+        match mode {
+            ShapeMode::Fill => Box::new(shape),
+            ShapeMode::Hollow => Box::new(Hollow {
+                shape,
+                thickness: 1,
+            }),
+            ShapeMode::Walls => Box::new(Walls {
+                shape,
+                thickness: 1,
+            }),
+        }
+    }
+    let axis = default();
+    Some(match tool {
+        Tool::Cube => with_mode(Cuboid(bounds), mode),
+        Tool::Sphere => with_mode(Sphere(bounds), mode),
+        Tool::Cylinder => with_mode(Cylinder { bounds, axis }, mode),
+        Tool::Cone => with_mode(
+            Cone {
+                bounds,
+                axis,
+                tip_positive: true,
+            },
+            mode,
+        ),
+        Tool::Place | Tool::Erase | Tool::Pick => return None,
+    })
+}
+
+/// The edit that places a palette entry at a cell.
+pub(crate) fn place_edit(entry: &PaletteEntry, pos: BlockPos) -> Box<dyn Edit> {
+    if entry.fixed {
+        Box::new(PlaceFixedActor {
+            anchor: pos,
+            block: entry.block.clone(),
+        })
+    } else {
+        Box::new(RegionModify::single(pos, entry.block.clone()))
+    }
+}
+
+/// The cell a tool acts on: the hovered block when erasing or picking, the
+/// empty cell in front of it otherwise.
+fn target(hovered: HoveredBlock, erase: bool) -> BlockPos {
+    if erase {
+        hovered.pos
+    } else {
+        hovered.pos.shift(hovered.face)
+    }
+}
+
+/// A shape being dragged out.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    anchor: BlockPos,
+    end: BlockPos,
+    erase: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ToolState {
+    drag: Option<Drag>,
+    preview: Option<Entity>,
+}
+
+/// Handles the tool and palette events of the toolbar.
+pub(crate) fn tool_events(
+    mut events: MessageReader<NekoEvent>,
+    mut tools: ResMut<Tools>,
+    mut palette: ResMut<Palette>,
+) {
+    for event in events.read() {
+        let (Some(name), Some(value)) = (event.value.get("name"), event.value.get("value")) else {
+            continue;
+        };
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        if tools.apply(name, value) {
+            continue;
+        }
+        match name {
+            "search" => palette.search = value.as_str().unwrap_or_default().to_owned(),
+            "palette" => {
+                if let Some(index) = value.as_f64() {
+                    palette.select(index as usize);
+                    // Picking a block to place means placing it.
+                    if matches!(tools.tool, Tool::Erase | Tool::Pick) {
+                        tools.tool = Tool::Place;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Writes the tools and palette to the toolbar's variables when they change.
+pub(crate) fn show_tools(
+    tools: Res<Tools>,
+    palette: Res<Palette>,
+    mut toolbar: Single<&mut NekoUITree>,
+) {
+    if tools.is_changed() {
+        tools.show(&mut toolbar);
+    }
+    if palette.is_changed() {
+        palette.show(&mut toolbar);
+    }
+}
+
+/// UI nodes, with their background and parent.
+type UiNodes<'w, 's> =
+    Query<'w, 's, (Option<&'static BackgroundColor>, Option<&'static ChildOf>), With<Node>>;
+
+/// Whether the pointer is over a panel of the UI. The UI's root covers the
+/// window without a background, so only nodes with one, and their contents,
+/// count.
+fn pointer_over_ui(hover_map: Option<&HoverMap>, nodes: &UiNodes) -> bool {
+    let Some(hover_map) = hover_map else {
+        return false;
+    };
+    hover_map
+        .values()
+        .flat_map(|hits| hits.keys())
+        .any(|&entity| {
+            let mut current = Some(entity);
+            while let Some(entity) = current {
+                let Ok((background, parent)) = nodes.get(entity) else {
+                    return false;
+                };
+                if background.is_some_and(|color| !color.0.is_fully_transparent()) {
+                    return true;
+                }
+                current = parent.map(ChildOf::parent);
+            }
+            false
+        })
+}
+
+/// Reads the mouse and keyboard, and queues edits on the open world.
+#[allow(clippy::too_many_arguments, reason = "Bevy system parameters")]
+pub(crate) fn use_tools(
+    mut state: Local<ToolState>,
+    mut commands: Commands,
+    mut editor: ResMut<Editor>,
+    mut tools: ResMut<Tools>,
+    mut palette: ResMut<Palette>,
+    (mouse, keys, focus): (
+        Res<ButtonInput<MouseButton>>,
+        Res<ButtonInput<KeyCode>>,
+        Res<NekoFocus>,
+    ),
+    (hover_map, nodes): (Option<Res<HoverMap>>, UiNodes),
+    mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
+    (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
+    (builtin, blocks): (Res<BuiltinContent>, Res<Assets<Block>>),
+) {
+    let root = editor.idle_world().filter(|_| !editor.is_busy());
+    let Some((root, (world, picking, mut queue))) =
+        root.and_then(|root| Some((root, worlds.get_mut(root).ok()?)))
+    else {
+        state.drag = None;
+        if let Some(preview) = state.preview.take() {
+            commands.entity(preview).despawn();
+        }
+        return;
+    };
+
+    // Report what the edits did.
+    while let Some(event) = queue.poll() {
+        let message = match event {
+            EditEvent::Applied(_, summary) if summary.clipped > 0 => format!(
+                "Skipped {} blocks outside the world or in chunks that could not load",
+                summary.clipped
+            ),
+            EditEvent::Applied(..) => continue,
+            EditEvent::Undone(_, summary) => format!("Undid {} changes", summary.changed),
+            EditEvent::Redone(_, summary) => format!("Redid {} changes", summary.changed),
+            EditEvent::NothingToUndo(_) => "Nothing to undo".into(),
+            EditEvent::NothingToRedo(_) => "Nothing to redo".into(),
+        };
+        editor.status = message;
+    }
+
+    // Keys, unless a text input has them.
+    if focus.entity.is_none() {
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if ctrl && keys.just_pressed(KeyCode::KeyZ) {
+            if shift {
+                queue.redo();
+            } else {
+                queue.undo();
+            }
+        } else if ctrl && keys.just_pressed(KeyCode::KeyY) {
+            queue.redo();
+        }
+        if keys.just_pressed(KeyCode::Escape) {
+            state.drag = None;
+        }
+    }
+
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
+    let hovered = picking.hovered.filter(|_| !over_ui);
+    let air = builtin.air();
+
+    // Shapes are dragged out with the left button.
+    if let Some(drag) = &mut state.drag {
+        if let Some(hovered) = hovered {
+            drag.end = target(hovered, drag.erase);
+        }
+        if !mouse.pressed(MouseButton::Left) {
+            let drag = state.drag.take().unwrap();
+            let bounds = shape_bounds(drag.anchor, drag.end, tools.height);
+            let shape = tool_shape(tools.tool, tools.mode, bounds);
+            match (shape, palette.selected()) {
+                (Some(shape), _) if drag.erase => {
+                    queue.push(RegionModify::new(shape, SingleBlock(air.clone())));
+                }
+                (Some(_), Some(entry)) if entry.fixed => {
+                    editor.status = "Shapes cannot be filled with fixed actors".into();
+                }
+                (Some(shape), Some(entry)) => {
+                    queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone())));
+                }
+                (Some(_), None) => editor.status = "Select a block in the palette first".into(),
+                (None, _) => {}
+            }
+        }
+    } else if let Some(hovered) = hovered
+        && mouse.just_pressed(MouseButton::Left)
+    {
+        let erase = shift || tools.tool == Tool::Erase;
+        match tools.tool {
+            tool if tool.is_shape() => {
+                let pos = target(hovered, erase);
+                state.drag = Some(Drag {
+                    anchor: pos,
+                    end: pos,
+                    erase,
+                });
+            }
+            Tool::Pick => {
+                let picked = block_at(world, &chunks, &fixed_actors, hovered.pos);
+                if let Some(block) = picked {
+                    let name = blocks
+                        .get(&block)
+                        .map_or("This block", |block| block.name());
+                    if palette.select_block(&block).is_some() {
+                        tools.tool = Tool::Place;
+                        editor.status = format!("Picked {name}");
+                    } else {
+                        editor.status = format!("{name} is not in the palette");
+                    }
+                }
+            }
+            _ if erase => {
+                let fixed = world
+                    .get_chunk(hovered.pos.chunk_pos())
+                    .and_then(|chunk| chunks.get(chunk).ok())
+                    .and_then(|chunk| chunk.get_fixed_actor(hovered.pos.local_pos()));
+                if fixed.is_some() {
+                    queue.push(RemoveFixedActor(hovered.pos));
+                } else {
+                    queue.push(RegionModify::single(hovered.pos, air.clone()));
+                }
+            }
+            _ => match palette.selected() {
+                Some(entry) => {
+                    queue.push_boxed(place_edit(entry, target(hovered, false)));
+                }
+                None => editor.status = "Select a block in the palette first".into(),
+            },
+        }
+    }
+
+    // The outline of what a click or drag would change.
+    let preview = match state.drag {
+        Some(drag) => tool_shape(
+            tools.tool,
+            tools.mode,
+            shape_bounds(drag.anchor, drag.end, tools.height),
+        )
+        .map(|shape| (Arc::from(shape), drag.erase)),
+        None => hovered.map(|hovered| {
+            let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick);
+            let pos = target(hovered, erase);
+            let shape: Arc<dyn Shape> = Arc::new(Cuboid(BlockBox::single(pos)));
+            (shape, erase)
+        }),
+    };
+    match preview {
+        Some((shape, erase)) => {
+            let color = match tools.tool {
+                Tool::Pick => PICK_COLOR,
+                _ if erase => ERASE_COLOR,
+                _ => PLACE_COLOR,
+            };
+            let preview = ShapePreview {
+                world: root,
+                shape,
+                color,
+            };
+            match state.preview {
+                Some(entity) => {
+                    commands.entity(entity).insert(preview);
+                }
+                None => state.preview = Some(commands.spawn(preview).id()),
+            }
+        }
+        None => {
+            if let Some(entity) = state.preview.take() {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+}
+
+/// The block at a cell. For a fixed actor, its marker block.
+fn block_at(
+    world: &BWorld,
+    chunks: &Query<&BChunk>,
+    fixed_actors: &Query<(&FixedActor, &ChildOf)>,
+    pos: BlockPos,
+) -> Option<Handle<Block>> {
+    let chunk = chunks.get(world.get_chunk(pos.chunk_pos())?).ok()?;
+    let Some(actor) = chunk.get_fixed_actor(pos.local_pos()) else {
+        return Some(chunk.get_block(pos.local_pos()).clone());
+    };
+    // The anchor cell holds the marker block.
+    let (actor, parent) = fixed_actors.get(actor).ok()?;
+    let anchor_chunk = chunks.get(parent.parent()).ok()?;
+    Some(anchor_chunk.get_block(actor.pos()).clone())
+}
+
+/// Makes every chunk pickable, so the tools can target its blocks.
+pub(crate) fn make_chunks_pickable(add: On<Add<BChunk>>, mut commands: Commands) {
+    commands.entity(add.entity).insert(PickableChunk);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_extend_upwards_by_their_height() {
+        let bounds = shape_bounds(BlockPos::new(4, 2, -1), BlockPos::new(1, 0, 3), 3);
+        assert_eq!(bounds.min(), BlockPos::new(1, 0, -1));
+        assert_eq!(bounds.max(), BlockPos::new(4, 4, 3));
+        // Height 0 matches the longer side.
+        let round = shape_bounds(BlockPos::new(0, 1, 0), BlockPos::new(4, 1, 2), 0);
+        assert_eq!(round.size(), UVec3::new(5, 5, 3));
+        let flat = shape_bounds(BlockPos::new(0, 1, 0), BlockPos::new(4, 1, 2), 1);
+        assert_eq!(flat.size(), UVec3::new(5, 1, 3));
+    }
+
+    #[test]
+    fn shape_tools_build_their_shapes() {
+        let bounds = BlockBox::from_corners(BlockPos::new(0, 0, 0), BlockPos::new(4, 4, 4));
+        let count = |tool, mode| {
+            let shape = tool_shape(tool, mode, bounds).unwrap();
+            assert_eq!(shape.bounds(), bounds);
+            bounds.blocks().filter(|pos| shape.contains(*pos)).count()
+        };
+        assert_eq!(count(Tool::Cube, ShapeMode::Fill), 125);
+        // A 5³ box without its 3³ inside.
+        assert_eq!(count(Tool::Cube, ShapeMode::Hollow), 98);
+        // Without the 3×5×3 column inside.
+        assert_eq!(count(Tool::Cube, ShapeMode::Walls), 80);
+        assert!(count(Tool::Sphere, ShapeMode::Fill) < 125);
+        assert!(count(Tool::Cone, ShapeMode::Fill) < count(Tool::Cylinder, ShapeMode::Fill));
+        for tool in [Tool::Place, Tool::Erase, Tool::Pick] {
+            assert!(tool_shape(tool, ShapeMode::Fill, bounds).is_none());
+        }
+    }
+
+    #[test]
+    fn toolbar_events_change_the_tools() {
+        let mut tools = Tools::default();
+        assert!(tools.apply("tool", &Value::from("sphere")));
+        assert!(tools.apply("shape-mode", &Value::from("walls")));
+        assert!(tools.apply("shape-height", &Value::from(1000.0)));
+        assert!(!tools.apply("search", &Value::from("grass")));
+        assert_eq!(
+            tools,
+            Tools {
+                tool: Tool::Sphere,
+                mode: ShapeMode::Walls,
+                height: MAX_HEIGHT,
+            }
+        );
+        // Unknown names are ignored.
+        tools.apply("tool", &Value::from("hammer"));
+        assert_eq!(tools.tool, Tool::Sphere);
+    }
+}

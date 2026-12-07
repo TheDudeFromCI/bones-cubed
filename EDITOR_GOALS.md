@@ -264,18 +264,19 @@ No input handling and no tools in this crate.
 - [x] Keep loading every chunk on open (current behaviour), switched to the
       chunk index once it exists.
 - [ ] Test and fix the camera once worlds have content.
-- [ ] Tool bar and palette panel (blocks and fixed actors) from
+- [x] Tool bar and palette panel (blocks and fixed actors) from
       `Pack::resolve_placement`, grouped by pack, with search.
-- [ ] Tools, defined in the editor: place, erase, eyedropper, and one tool
+- [x] Tools, defined in the editor: place, erase, eyedropper, and one tool
       per default primitive. Each turns input and drags into one library
       action, for example "fill a cuboid from A to B with this block".
 - [ ] Editor-defined actions built on the library's extension points:
       flood fill, line, clipboard (copy, cut, paste, rotate and mirror
       before pasting).
 - [ ] Tool-specific gizmos where the defaults are not enough.
-- [ ] Place and remove fixed actors.
-- [ ] Selection and brush previews.
-- [ ] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo.
+- [x] Place and remove fixed actors.
+- [~] Selection and brush previews. Done: outlines of the target cell and of
+      dragged shapes. Left: selections, with the clipboard.
+- [x] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo (`Ctrl+Y` also redoes).
 - [x] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [x] Save indicator at the bottom of the window: "Saving" with a spinner
       while anything is unsaved or being written (with auto-save) or while
@@ -283,14 +284,15 @@ No input handling and no tools in this crate.
       `SqliteWorld::is_saving()` and `has_unsaved_changes()`.
 - [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
       world switch with unsaved changes.
-- [~] Command line options: auto-save (enabled by default, with a way to
-      turn it off), undo history size (default 256), packs folder. Done:
-      `--packs`, `--no-auto-save`. Left: `--history` with the edit tools.
+- [x] Command line options: auto-save (enabled by default, with a way to
+      turn it off), undo history size (default 256), packs folder:
+      `--packs`, `--no-auto-save`, `--history`.
 - [ ] Recent worlds list.
 - [ ] Stats panel: chunk count, block counts, content manifest.
 - [x] Use the closing API instead of the drop-then-despawn workaround.
-- [ ] Docs: editor usage in `docs/contributing.md` or its own guide; check
-      the README example list.
+- [~] Docs: editor usage in `docs/contributing.md` or its own guide; check
+      the README example list. Options, dialogs, tools and shortcuts are in
+      `docs/contributing.md`.
 
 ## Tests to add
 

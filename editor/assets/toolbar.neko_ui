@@ -1,6 +1,8 @@
 import "neko://number-spinner";
 import "neko://dropdown";
 import "neko://loading-spinner";
+import "neko://selector";
+import "neko://scroll-pane";
 
 var world-name = "No world open";
 var status = "";
@@ -16,6 +18,20 @@ var new-floor-height = 1;
 var new-floor-block = null;
 var new-lock-chunks = false;
 var floor-blocks = [];
+
+// Whether a world is open and ready for editing.
+var world-open = false;
+
+// The tools, set by the editor.
+var tool = "place";
+var shape-mode = "fill";
+// 0 matches the longer side of the dragged area.
+var shape-height = 0;
+
+// The palette: `[{ name, items: [{ index, label, fixed }] }]`.
+var palette-groups = [];
+var palette-selected = null;
+var palette-label = "Nothing selected";
 
 // Pack names the world being opened does not list.
 var unlisted-packs = "";
@@ -78,6 +94,39 @@ def setting {
   }
 }
 
+style div +palette {
+  position: absolute;
+  top: 160px;
+  right: 12px;
+  bottom: 64px;
+  width: 240px;
+  padding: 10px;
+  flex-direction: column;
+  row-gap: 8px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+style text-input {
+  padding: 6px;
+  border-thickness: 2px;
+  border-radius: 4px;
+  border-color: #3b4a5f;
+  background-color: #0f1720;
+  font-size: 14px;
+  color: #e7edf5;
+  placeholder-color: #6b7a8f;
+}
+style text-input +focused { border-color: #4165ab; }
+style p +group { font-size: 12px; color: #8fa1b8; margin-top: 6px; }
+style button +entry {
+  padding: 5px;
+  padding-left: 8px;
+  border-radius: 4px;
+}
+style button +entry +hover { background-color: #2c394b; }
+style button +entry +selected { background-color: #344f90; }
+style p +fixed { color: #b9c7d8; }
+
 style div +save-indicator {
   position: absolute;
   bottom: 16px;
@@ -130,7 +179,37 @@ layout div {
       }
       with p { text: $world-name; }
     }
-    with p { class hint; text: "Right drag to pan  |  Middle drag to orbit  |  Scroll to zoom"; }
+    with div if $world-open {
+      class row;
+      flex-wrap: wrap;
+      with selector {
+        name: "tool";
+        options: ["place", "erase", "pick", "cube", "sphere", "cylinder", "cone"];
+        labels: {
+          place: "Place", erase: "Erase", pick: "Pick",
+          cube: "Cube", sphere: "Sphere", cylinder: "Cylinder", cone: "Cone"
+        };
+        value: $tool;
+      }
+      with selector if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
+        name: "shape-mode";
+        options: ["fill", "hollow", "walls"];
+        labels: { fill: "Fill", hollow: "Hollow", walls: "Walls" };
+        value: $shape-mode;
+      }
+      with div if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
+        class row;
+        with p { class hint; text: "Height"; }
+        with number-spinner { name: "shape-height"; value: $shape-height; min: 0; max: 256; }
+        with p if $shape-height == 0 { class hint; text: "(auto)"; }
+      }
+    }
+    with p {
+      class hint;
+      text: if $world-open
+        then "Left click to use the tool  |  Shift: erase  |  Ctrl+Z / Ctrl+Shift+Z: undo / redo  |  Right drag to pan  |  Middle drag to orbit"
+        else "Right drag to pan  |  Middle drag to orbit  |  Scroll to zoom";
+    }
     with p { class hint; text: $status; }
   }
 
@@ -218,6 +297,37 @@ layout div {
         class tool;
         on click { emit "cancel"; }
         with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $world-open && $dialog == "" {
+    class palette;
+    with p { font-size: 16px; text: $palette-label; }
+    with text-input {
+      placeholder: "Search blocks...";
+      on changed { emit { name: "search", value: $value }; }
+    }
+    with scroll-pane {
+      id: "palette-scroll";
+      flex-grow: 1;
+      flex-basis: 0px;
+      with div {
+        flex-direction: column;
+        with div for local group of $palette-groups {
+          flex-direction: column;
+          with p { class group; text: $group["name"]; }
+          with button for local item of $group["items"] {
+            class entry;
+            class selected if $item["index"] == $palette-selected;
+            on click { emit { name: "palette", value: $item["index"] }; }
+            with p {
+              class fixed if $item["fixed"];
+              text: $item["label"];
+            }
+          }
+        }
+        with p if len($palette-groups) == 0 { class hint; text: "No blocks match"; }
       }
     }
   }

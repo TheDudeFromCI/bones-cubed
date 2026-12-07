@@ -1,7 +1,9 @@
 mod document;
 mod new_world;
 mod options;
+mod palette;
 mod save_indicator;
+mod tools;
 
 use std::path::Path;
 
@@ -12,6 +14,7 @@ use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
 use bones_cubed::world::pack::Pack;
+use bones_cubed::world::picking::B3Camera;
 use document::{Dialog, Editor, choose_world, update_document};
 use neko_maid::prelude::*;
 use options::Options;
@@ -71,13 +74,20 @@ fn main() {
             PanOrbitCameraPlugin,
         ))
         .init_resource::<save_indicator::SaveIndicator>()
+        .init_resource::<palette::Palette>()
+        .init_resource::<tools::Tools>()
+        .add_observer(tools::make_chunks_pickable)
         .add_systems(Startup, setup)
         .add_systems(
             Update,
             (
                 choose_world,
                 update_document,
+                palette::build_palette,
+                tools::tool_events,
+                tools::use_tools,
                 save_indicator::track_saves,
+                tools::show_tools,
                 update_toolbar,
             )
                 .chain()
@@ -92,6 +102,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
             Camera3d::default(),
             camera_transform(Vec3::ZERO, 24.0),
             orbit_camera(Vec3::ZERO),
+            B3Camera,
         ))
         .id();
     commands.spawn((
@@ -168,6 +179,7 @@ fn orbit_camera(focus: Vec3) -> PanOrbitCamera {
 fn update_toolbar(editor: Res<Editor>, mut toolbar: Single<&mut NekoUITree>) {
     if editor.is_changed() {
         toolbar.set_var("busy", editor.is_busy());
+        toolbar.set_var("world-open", editor.idle_world().is_some());
         toolbar.set_var("world-name", editor.world_name.as_str());
         toolbar.set_var("status", editor.status.as_str());
         toolbar.set_var("dialog", editor.dialog.name());
@@ -190,9 +202,10 @@ mod tests {
 
     use super::*;
 
-    /// The toolbar and both dialogs compile and build.
+    /// The toolbar, its dialogs, tools, palette and save indicator compile and
+    /// build.
     #[test]
-    fn toolbar_ui_loads_with_each_dialog_and_the_save_indicator() {
+    fn toolbar_ui_loads_with_each_panel() {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -259,6 +272,58 @@ mod tests {
             app.update();
             assert_eq!(nodes(&mut app), closed, "{dialog} closes");
         }
+
+        // The tools and the palette, once a world is open.
+        let set = |app: &mut App, vars: Vec<(&str, Value)>| {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            for (name, value) in vars {
+                ui.set_var(name, value);
+            }
+            app.update();
+            app.update();
+            nodes(app)
+        };
+        let item = |index: f64, label: &str, fixed: bool| {
+            Value::dict([
+                ("index", Value::from(index)),
+                ("label", Value::from(label)),
+                ("fixed", Value::from(fixed)),
+            ])
+        };
+        let groups = Value::list([
+            Value::dict([
+                ("name", Value::from("terrain")),
+                (
+                    "items",
+                    Value::list([item(0.0, "Grass", false), item(1.0, "Dirt", false)]),
+                ),
+            ]),
+            Value::dict([
+                ("name", Value::from("placement")),
+                ("items", Value::list([item(2.0, "Door", true)])),
+            ]),
+        ]);
+        let open = set(
+            &mut app,
+            vec![
+                ("world-open", Value::from(true)),
+                ("palette-groups", groups),
+                ("palette-selected", Value::from(1.0)),
+            ],
+        );
+        assert!(open > closed, "the tools and palette show");
+        let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
+        assert!(shape > open, "shape tools show their mode and height");
+        let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
+        assert!(searched < shape, "the palette lists only matches");
+        set(
+            &mut app,
+            vec![
+                ("world-open", Value::from(false)),
+                ("tool", Value::from("place")),
+            ],
+        );
+        assert_eq!(nodes(&mut app), closed);
 
         // The save indicator, with its spinner while saving.
         for state in ["saving", "saved", "failed"] {
