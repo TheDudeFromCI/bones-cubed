@@ -123,6 +123,38 @@ one. Packs that use custom materials
 need their material plugins registered in the editor, just as they do in a
 game.
 
+### Editing schematics
+
+**Open World** also opens `.b3schem` files. A schematic opens as a world the
+size of its box, from the origin, outlined in grey. Edits are clipped to the
+box. Its packs must be loaded with compatible versions.
+
+The **Blocks** and **Markers** buttons switch layers. The blocks layer edits
+the schematic's blocks with the usual tools. The markers layer shows each
+[schematic marker](schematics.md#markers) as a see-through cube, and the
+palette lists the four markers instead of blocks:
+
+| Marker | Color |
+| ------ | ----- |
+| Any | White |
+| Any solid | Orange |
+| Any non-solid | Blue |
+| Any non-air | Magenta |
+
+In the markers layer, clicking a block marks the block's own cell, and
+clicking a marker marks the cell in front of it. Erasing removes a marker.
+Shapes fill a box of cells with a marker.
+
+**Copy**, **Cut** and **Save Schematic...** take the blocks layer only, without
+markers.
+
+**Ctrl+S** writes the blocks and markers back to the file. Every block must
+come from a pack. There is no save indicator, and no warning about unsaved
+changes when another file is opened.
+
+The marker blocks are editor assets, in `editor/assets/markers/`. They are
+not part of any pack and never reach a world file.
+
 ## Running the examples
 
 | Example          | Command                                   | Shows |

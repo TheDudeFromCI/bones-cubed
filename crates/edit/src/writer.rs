@@ -11,6 +11,7 @@ use bones_cubed_world::pos::BlockPos;
 use bones_cubed_world::world::BWorld;
 
 use crate::change::{ActorChange, ChangeSet, FixedActorRecord, Recorder, cell_pos};
+use crate::shape::BlockBox;
 
 /// The parts of the ECS world edits write through.
 #[derive(SystemParam)]
@@ -27,10 +28,12 @@ pub(crate) struct EditParams<'w, 's> {
 /// Writes to chunks that are not loaded are clipped: they are skipped and
 /// counted. By the time an edit runs, its chunks are loaded unless they could
 /// not be loaded or created (see [`EditQueue`](crate::queue::EditQueue)).
+/// Writes outside the queue's limit, if it has one, are clipped too.
 pub struct EditWriter<'a, 'w, 's> {
     world: &'a BWorld,
     params: &'a mut EditParams<'w, 's>,
     air: &'a Handle<Block>,
+    limit: Option<BlockBox>,
     recorder: Recorder,
     clipped: usize,
     changed: usize,
@@ -48,11 +51,13 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         world: &'a BWorld,
         params: &'a mut EditParams<'w, 's>,
         air: &'a Handle<Block>,
+        limit: Option<BlockBox>,
     ) -> Self {
         Self {
             world,
             params,
             air,
+            limit,
             recorder: Recorder::default(),
             clipped: 0,
             changed: 0,
@@ -68,6 +73,12 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// read properties such as [`Block::is_solid`].
     pub fn block_asset(&self, block: &Handle<Block>) -> Option<&Block> {
         self.params.blocks.get(block)
+    }
+
+    /// The box edits may write in, if the queue has a limit. See
+    /// [`EditQueue::set_limit`](crate::queue::EditQueue::set_limit).
+    pub fn limit(&self) -> Option<BlockBox> {
+        self.limit
     }
 
     /// The registered fixed actor types.
@@ -98,12 +109,16 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// The cell is left alone when `choose` returns `None` or the current
     /// block, when a fixed actor occupies it, or when the new block is a fixed
     /// actor's marker (place those with [`Self::place_fixed_actor`]). A cell
-    /// in a chunk that is not loaded is clipped.
+    /// in a chunk that is not loaded, or outside the limit, is clipped.
     pub fn modify(
         &mut self,
         pos: BlockPos,
         choose: impl FnOnce(&Handle<Block>) -> Option<Handle<Block>>,
     ) -> bool {
+        if self.limit.is_some_and(|limit| !limit.contains(pos)) {
+            self.clipped += 1;
+            return false;
+        }
         let Some(chunk) = self.world.get_chunk(pos.chunk_pos()) else {
             self.clipped += 1;
             return false;
@@ -136,8 +151,9 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     }
 
     /// Places a registered fixed actor with its anchor (minimum corner) at
-    /// `anchor`. Every cell of its footprint must be air and loaded. Returns
-    /// the new actor entity, which spawns when commands apply.
+    /// `anchor`. Every cell of its footprint must be air, loaded and inside
+    /// the limit. Returns the new actor entity, which spawns when commands
+    /// apply.
     pub fn place_fixed_actor(&mut self, anchor: BlockPos, block: &Handle<Block>) -> Option<Entity> {
         self.place(anchor, block, ActorUuid::default())
     }
@@ -155,9 +171,13 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             size,
             uuid,
         };
+        let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
         if record
             .chunks()
             .any(|chunk| self.world.get_chunk(chunk).is_none())
+            || self
+                .limit
+                .is_some_and(|limit| !limit.contains(anchor) || !limit.contains(max))
         {
             self.clipped += 1;
             return None;
@@ -200,7 +220,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             uuid,
         };
         let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
-        for cell in crate::shape::BlockBox::from_corners(anchor, max).blocks() {
+        for cell in BlockBox::from_corners(anchor, max).blocks() {
             if let Some(chunk) = self.world.get_chunk(cell.chunk_pos())
                 && let Ok(mut writer) = self.params.chunks.chunk_mut(chunk)
             {
@@ -222,8 +242,9 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// An edit removes a fixed actor before it writes the actor's cells, and
     /// places one after its cells are clear. Both directions keep that order:
     /// first the actors to take away, then the blocks, then the actors to put
-    /// back.
+    /// back. The limit does not apply: history is written back as it was.
     pub(crate) fn replay(&mut self, changes: &ChangeSet, undo: bool) {
+        self.limit = None;
         let mut take = Vec::new();
         let mut put = Vec::new();
         let actors = changes.actor_changes();

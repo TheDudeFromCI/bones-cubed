@@ -13,6 +13,7 @@ use bones_cubed_world::world::BWorld;
 
 use crate::change::ChangeSet;
 use crate::edit::{Edit, EditContext};
+use crate::shape::BlockBox;
 use crate::writer::{EditParams, EditWriter};
 
 /// Undo history keeps this many entries unless set otherwise.
@@ -123,6 +124,7 @@ pub struct EditQueue {
     redo: Vec<ChangeSet>,
     history_limit: usize,
     air: Option<Handle<Block>>,
+    limit: Option<BlockBox>,
     events: VecDeque<EditEvent>,
     next_id: u64,
     /// A chunk source handled this queue this frame.
@@ -138,6 +140,7 @@ impl Default for EditQueue {
             redo: Vec::new(),
             history_limit: DEFAULT_HISTORY_LIMIT,
             air: None,
+            limit: None,
             events: VecDeque::new(),
             next_id: 0,
             sourced: false,
@@ -151,6 +154,25 @@ impl EditQueue {
     pub fn with_air(mut self, air: Handle<Block>) -> Self {
         self.air = Some(air);
         self
+    }
+
+    /// Only lets edits write inside `limit`. See [`Self::set_limit`].
+    pub fn with_limit(mut self, limit: BlockBox) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    /// The box edits may write in, if any.
+    pub fn limit(&self) -> Option<BlockBox> {
+        self.limit
+    }
+
+    /// Sets or clears the box edits may write in. Edits that run after this
+    /// clip block writes outside the box, and refuse fixed actors whose
+    /// footprint is not all inside it. Undo and redo write back history as
+    /// it was, ignoring the limit.
+    pub fn set_limit(&mut self, limit: Option<BlockBox>) {
+        self.limit = limit;
     }
 
     /// Queues an edit. Running it clears the redo history.
@@ -334,7 +356,7 @@ pub(crate) fn apply_edits(
         }
         let Active { id, work, .. } = queue.active.take().unwrap();
         let air = queue.air.as_ref().unwrap_or(builtin.air()).clone();
-        let mut writer = EditWriter::new(world, &mut params, &air);
+        let mut writer = EditWriter::new(world, &mut params, &air, queue.limit);
         match work {
             Ready::Edit(edit) => {
                 edit.apply(&mut writer);

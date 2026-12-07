@@ -1,0 +1,23 @@
+Tileset(
+    name: "Schematic markers",
+    size: 16,
+    alpha_mode: Blend,
+    tiles: [
+        (
+            name: "any",
+            texture: "<texture:markers:any>",
+        ),
+        (
+            name: "any_solid",
+            texture: "<texture:markers:any_solid>",
+        ),
+        (
+            name: "any_non_solid",
+            texture: "<texture:markers:any_non_solid>",
+        ),
+        (
+            name: "any_non_air",
+            texture: "<texture:markers:any_non_air>",
+        ),
+    ],
+)
