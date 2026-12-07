@@ -108,7 +108,10 @@ With `render` enabled, a block edit follows this path.
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
 - Each edit queue runs at most one edit, undo or redo per frame, so commands
-  from fixed actor edits apply before the next one.
+  from fixed actor edits apply before the next one. Chunk edits use the same
+  queue and apply through deferred ECS commands before fixed actors sync.
+  Removing a SQLite chunk records its blocks and actors for undo, including
+  fixed actors with a footprint in the chunk.
 - Undo entries keep every changed cell in memory (6 bytes per cell, plus a
   palette per chunk) until they fall out of the history.
 - Schematics cannot rotate fixed actors. A turned schematic keeps each

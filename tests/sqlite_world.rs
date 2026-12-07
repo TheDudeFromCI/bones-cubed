@@ -828,6 +828,85 @@ fn marked_actors_and_chunks_are_deleted() {
 }
 
 #[test]
+fn undoing_chunk_removal_restores_blocks_and_cross_chunk_actor_state() {
+    use bones_cubed::edit::queue::{EditEvent, EditQueue};
+    use bones_cubed::sqlite::ChunkEdit;
+
+    let (dir, path) = temp_world("undo-chunk");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let world = ecs.spawn((BWorld::default(), EditQueue::default())).id();
+    let lower = ChunkPos::default();
+    let upper = ChunkPos::new(0, 1, 0);
+    let mut chunk = BChunk::new(upper, air.clone());
+    let dirt_pos = LocalPos::new(3, 0, 2);
+    chunk.set_block_unchecked(dirt_pos, &dirt);
+    let upper_entity = ecs.spawn((ChildOf(world), chunk)).id();
+    let lower_entity = ecs
+        .spawn((ChildOf(world), BChunk::new(lower, air.clone())))
+        .id();
+    let bottom = BlockPos::new(1, 15, 2);
+    let door = place_door(&mut app, world, bottom, air.clone());
+    let uuid = *app.world().get::<ActorUuid>(door).unwrap();
+    open(&mut app, &path, world, air.clone());
+    app.world_mut().get_mut::<Health>(door).unwrap().0 = 42;
+    saved(&mut app);
+
+    app.world_mut()
+        .get_mut::<EditQueue>(world)
+        .unwrap()
+        .push_world(ChunkEdit::remove(upper));
+    app.update();
+    assert!(app.world().get_entity(upper_entity).is_err());
+    assert!(app.world().get_entity(door).is_err());
+    assert_eq!(
+        app.world()
+            .get::<BChunk>(lower_entity)
+            .unwrap()
+            .get_block(bottom.local_pos()),
+        &air
+    );
+    spin(&mut app, |ecs| {
+        !ecs.get::<SqliteWorld>(world).unwrap().contains_chunk(upper)
+    });
+
+    // History can restore a previously saved chunk after deletion commits,
+    // even if creation has since been locked.
+    app.world_mut()
+        .get_mut::<SqliteWorld>(world)
+        .unwrap()
+        .set_chunks_locked(true)
+        .unwrap();
+    app.world_mut().get_mut::<EditQueue>(world).unwrap().undo();
+    app.update();
+    let mut queue = app.world_mut().get_mut::<EditQueue>(world).unwrap();
+    assert!(matches!(queue.poll(), Some(EditEvent::Applied(..))));
+    let undo = queue.poll();
+    assert!(
+        matches!(undo, Some(EditEvent::Undone(_, summary)) if summary.changed == 1),
+        "{undo:?}"
+    );
+    let ecs = app.world();
+    let restored = ecs.get::<BWorld>(world).unwrap().get_chunk(upper).unwrap();
+    let chunk = ecs.get::<BChunk>(restored).unwrap();
+    assert_eq!(chunk.get_block(dirt_pos), &dirt);
+    let actor = chunk.get_fixed_actor(LocalPos::new(1, 0, 2)).unwrap();
+    assert_eq!(ecs.get::<ActorUuid>(actor), Some(&uuid));
+    assert_eq!(ecs.get::<Health>(actor).unwrap().0, 42);
+    saved(&mut app);
+    assert!(file_ref(&app).contains_chunk(upper));
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert!(actor_row_exists(&db, uuid));
+
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn writing_over_a_fixed_actor_deletes_it_and_clears_its_footprint() {
     let (dir, path) = temp_world("overwrite-actor");
     let mut app = application(true);

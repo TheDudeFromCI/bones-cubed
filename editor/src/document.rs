@@ -74,6 +74,7 @@ pub(crate) struct Editor {
     pub(crate) floor_blocks: Vec<String>,
     pub(crate) world_name: String,
     pub(crate) status: String,
+    warning: Option<(String, std::time::Duration)>,
     /// The open document is a schematic file, not a world file.
     pub(crate) schematic: Option<SchematicDocument>,
     /// The open document has changes that are not saved.
@@ -109,6 +110,7 @@ impl Editor {
             floor_blocks: Vec::new(),
             world_name: "No world open".into(),
             status: String::new(),
+            warning: None,
             schematic: None,
             modified: false,
             next: None,
@@ -119,6 +121,17 @@ impl Editor {
             open_request: None,
             recent: RecentFiles::default(),
         }
+    }
+
+    pub(crate) fn warn(&mut self, message: impl Into<String>, now: std::time::Duration) {
+        self.warning = Some((message.into(), now + std::time::Duration::from_secs(4)));
+    }
+
+    pub(crate) fn warning(&self, now: std::time::Duration) -> &str {
+        self.warning
+            .as_ref()
+            .filter(|(_, expires)| now < *expires)
+            .map_or("", |(message, _)| message)
     }
 
     pub(crate) fn camera(&self) -> Entity {
@@ -1111,6 +1124,149 @@ mod tests {
         assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), dirt);
         // Filling a block with itself changes nothing.
         assert_eq!(fill(&mut app, BlockPos::new(0, 0, 0), &dirt, None), 0);
+    }
+
+    #[test]
+    fn chunk_tool_previews_and_edits_empty_chunks() {
+        use bevy::light::NotShadowCaster;
+        use bevy::picking::backend::ray::RayId;
+        use bevy::picking::pointer::PointerId;
+        use bones_cubed::edit::edit::RegionModify;
+
+        use crate::chunk_tool::use_chunk_tool;
+        use crate::tools::{Tool, Tools};
+
+        let dir = temp_dir();
+        let mut app = editor();
+        init_tool_input(&mut app);
+        select(
+            &mut app,
+            &dir.join("chunk-tool.sqlite"),
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 0,
+                floor: None,
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        let camera = app.world().resource::<Editor>().camera();
+        let tool = app.world_mut().register_system(use_chunk_tool);
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Chunk;
+        let ray = Ray3d::new(Vec3::new(8.0, 48.0, 8.0), Dir3::NEG_Y);
+        app.world_mut()
+            .resource_mut::<RayMap>()
+            .map
+            .insert(RayId::new(camera, PointerId::Mouse), ray);
+
+        let preview = |app: &mut App| {
+            let ecs = app.world_mut();
+            let mut query = ecs.query_filtered::<
+                (&Transform, &MeshMaterial3d<StandardMaterial>),
+                With<NotShadowCaster>,
+            >();
+            let (transform, material) = query.single(ecs).unwrap();
+            let color = ecs
+                .resource::<Assets<StandardMaterial>>()
+                .get(&material.0)
+                .unwrap()
+                .base_color
+                .to_srgba();
+            (transform.translation, color)
+        };
+        let click = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            app.world_mut().run_system(tool).unwrap();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .reset_all();
+            app.update();
+        };
+        let adjacent = ChunkPos::new(0, 1, 0);
+        let has_adjacent = |ecs: &World| {
+            ecs.get::<BWorld>(root)
+                .unwrap()
+                .get_chunk(adjacent)
+                .is_some()
+        };
+
+        click(&mut app);
+        assert!(!has_adjacent(app.world()));
+        assert_eq!(app.world().get::<EditQueue>(root).unwrap().undo_len(), 0);
+        let (center, color) = preview(&mut app);
+        assert_eq!(center, Vec3::new(8.0, 24.0, 8.0));
+        assert!(color.red > 0.9 && color.green > 0.8 && color.blue < 0.2 && color.alpha < 0.5);
+        assert!(
+            app.world()
+                .resource::<Editor>()
+                .warning(app.world().resource::<Time>().elapsed())
+                .contains("size limits")
+        );
+
+        app.world_mut()
+            .get_mut::<SqliteWorld>(root)
+            .unwrap()
+            .set_bounds(None)
+            .unwrap();
+        click(&mut app);
+        assert!(has_adjacent(app.world()));
+        assert_eq!(
+            preview(&mut app).1,
+            Color::WHITE.with_alpha(0.27).to_srgba()
+        );
+
+        let pos = BlockPos::new(4, 16, 4);
+        let air = block_at(&app, root, pos);
+        let grass = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:grass>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(RegionModify::single(pos, grass.clone()));
+        app.update();
+        assert_eq!(block_at(&app, root, pos), grass);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftRight);
+        click(&mut app);
+        assert!(!has_adjacent(app.world()));
+        let (center, color) = preview(&mut app);
+        assert_eq!(center, Vec3::new(8.0, 24.0, 8.0));
+        assert!(color.red > 0.9 && color.green < 0.2 && color.blue < 0.2 && color.alpha < 0.5);
+
+        let queue = |app: &mut App, undo| {
+            let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+            if undo {
+                queue.undo();
+            } else {
+                queue.redo();
+            }
+            app.update();
+        };
+        queue(&mut app, true);
+        assert_eq!(block_at(&app, root, pos), grass);
+        queue(&mut app, true);
+        assert_eq!(block_at(&app, root, pos), air);
+        queue(&mut app, true);
+        assert!(!has_adjacent(app.world()));
+        queue(&mut app, false);
+        assert_eq!(block_at(&app, root, pos), air);
+        queue(&mut app, false);
+        assert_eq!(block_at(&app, root, pos), grass);
+        queue(&mut app, false);
+        assert!(!has_adjacent(app.world()));
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

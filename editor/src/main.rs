@@ -1,5 +1,6 @@
 mod actions;
 mod block_icons;
+mod chunk_tool;
 mod clipboard;
 mod document;
 mod layer_slice;
@@ -109,7 +110,7 @@ fn main() {
                 palette::build_palette,
                 block_icons::render_icons,
                 tools::tool_events,
-                tools::use_tools,
+                (tools::use_tools, chunk_tool::use_chunk_tool).chain(),
                 clipboard::use_clipboard,
                 save_indicator::track_saves,
                 document::track_modified,
@@ -210,12 +211,19 @@ fn orbit_camera(focus: Vec3) -> PanOrbitCamera {
 
 fn update_toolbar(
     editor: Res<Editor>,
+    time: Res<Time>,
     slice: Res<layer_slice::LayerSlice>,
     mut toolbar: Single<&mut NekoUITree>,
+    mut last_warning: Local<String>,
 ) {
     if slice.is_changed() {
         toolbar.set_var("slice-enabled", slice.enabled);
         toolbar.set_var("slice-height", slice.height.to_string());
+    }
+    let warning = editor.warning(time.elapsed());
+    if warning != *last_warning {
+        toolbar.set_var("warning-toast", warning);
+        warning.clone_into(&mut last_warning);
     }
     if editor.is_changed() {
         toolbar.set_var("busy", editor.is_busy());
@@ -426,6 +434,19 @@ mod tests {
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        let warning = set(
+            &mut app,
+            vec![
+                ("tool", Value::from("chunk")),
+                (
+                    "warning-toast",
+                    Value::from("Chunk is outside the world limits"),
+                ),
+            ],
+        );
+        assert!(warning > open, "the chunk warning toast shows");
+        let cleared = set(&mut app, vec![("warning-toast", Value::from(""))]);
+        assert_eq!(cleared, open, "clearing the warning hides the toast");
         let sliced = set(
             &mut app,
             vec![
