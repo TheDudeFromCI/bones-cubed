@@ -70,6 +70,12 @@ impl Editor {
         }
     }
 
+    /// The open world, unless it is closing or another world is opening.
+    pub(crate) fn idle_world(&self) -> Option<Entity> {
+        self.active_world
+            .filter(|_| self.closing.is_none() && self.pending.is_none())
+    }
+
     /// Whether a world is being chosen, opened or closed. The toolbar's
     /// buttons are disabled meanwhile.
     pub(crate) fn is_busy(&self) -> bool {
@@ -218,7 +224,9 @@ pub(crate) fn choose_world(
 
 async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
     let dialog = AsyncFileDialog::new()
-        .add_filter("Bones³ world", &["sqlite", "sqlite3", "db", "world"])
+        // Zenity 4 rejects filter names with non-ASCII characters, such as
+        // "Bones³", and the dialog then fails without showing.
+        .add_filter("World files", &["sqlite", "sqlite3", "db", "world"])
         .add_filter("All files", &["*"]);
     let file = if create.is_some() {
         dialog

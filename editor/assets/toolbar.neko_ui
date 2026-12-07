@@ -1,5 +1,6 @@
 import "neko://number-spinner";
 import "neko://dropdown";
+import "neko://loading-spinner";
 
 var world-name = "No world open";
 var status = "";
@@ -18,6 +19,11 @@ var floor-blocks = [];
 
 // Pack names the world being opened does not list.
 var unlisted-packs = "";
+
+// The save indicator: "", "saving", "saved" or "failed".
+var save-state = "";
+var save-text = "";
+var save-opacity = 0;
 
 style button +tool {
   padding: 9px;
@@ -72,8 +78,28 @@ def setting {
   }
 }
 
+style div +save-indicator {
+  position: absolute;
+  bottom: 16px;
+  left: 0px;
+  right: 0px;
+  justify-content: center;
+}
+style div +save-pill {
+  align-items: center;
+  column-gap: 8px;
+  padding: 6px;
+  padding-left: 12px;
+  padding-right: 14px;
+  border-radius: 14px;
+  background-color: #17212ee6;
+}
+style p +save-saved { color: #8fd6a4; }
+style p +save-failed { color: #ff9b8f; }
+
 layout div {
   width: 100%;
+  height: 100%;
   flex-direction: column;
 
   // The root covers the window. Only the panels need a background.
@@ -192,6 +218,25 @@ layout div {
         class tool;
         on click { emit "cancel"; }
         with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  // Saving, then saved for a moment before it fades. Errors stay a while.
+  with div if $save-state != "" {
+    class save-indicator;
+    with div {
+      class save-pill;
+      opacity: $save-opacity;
+      with loading-spinner if $save-state == "saving" {
+        size: 14px;
+        thickness: 2px;
+        color: #8fb3e8;
+      }
+      with p {
+        class save-saved if $save-state == "saved";
+        class save-failed if $save-state == "failed";
+        text: $save-text;
       }
     }
   }

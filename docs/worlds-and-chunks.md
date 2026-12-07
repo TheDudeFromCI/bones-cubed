@@ -273,6 +273,12 @@ edits update the saved position and chunk. A chunk or actor carries
 save status unchanged. Taking a save snapshot clears the marker. A failed
 write restores the marker so the next save can retry.
 
+To show save progress, check `SqliteWorld::is_saving()`, which is `true`
+from a save request (including auto-saves and the saves of `unload` and
+`close`) until its result, and `SqliteWorld::has_unsaved_changes()`, which
+is `true` while setting changes or deletions wait for a save. Together with
+any `Unsaved` chunk or actor, they tell whether everything is saved.
+
 Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
 world. Its actors are read by chunk position. A fixed actor's anchor chunk
 reports as loaded once its blocks and free actors are ready. Its footprint

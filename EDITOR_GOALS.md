@@ -130,12 +130,10 @@ if new information changes it.
       actors as an undoable edit.
 - [x] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
       not `./packs`. Fixed: packs load from `--packs` (default `./packs`).
-- [ ] **New World does nothing with Zenity 4 and no desktop portal.** rfd
-      0.18's Zenity fallback for save dialogs exits with "This option is
-      not available" under Zenity 4.0.1 (it passes `--confirm-overwrite`,
-      which Zenity 4 removed). Seen in a headless container; desktops with
-      the XDG portal are not affected. Fix upstream, or replace the save
-      dialog.
+- [x] **File dialogs do nothing with Zenity 4 and no desktop portal.**
+      Zenity 4.0.1 exits with "This option is not available" when a file
+      filter's name has a non-ASCII character, and the editor's was
+      "Bones³ world". Renamed to "World files".
 
 ## Library: missing or to change
 
@@ -278,7 +276,11 @@ No input handling and no tools in this crate.
 - [ ] Place and remove fixed actors.
 - [ ] Selection and brush previews.
 - [ ] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo.
-- [ ] `Ctrl+S` saves (`save_world()` and `save_actors()`).
+- [x] `Ctrl+S` saves (`save_world()` and `save_actors()`).
+- [x] Save indicator at the bottom of the window: "Saving" with a spinner
+      while anything is unsaved or being written (with auto-save) or while
+      a `Ctrl+S` save runs (without), then "Saved", which fades. Uses
+      `SqliteWorld::is_saving()` and `has_unsaved_changes()`.
 - [ ] Modified marker driven by `Unsaved`, and a confirmation on close or
       world switch with unsaved changes.
 - [~] Command line options: auto-save (enabled by default, with a way to

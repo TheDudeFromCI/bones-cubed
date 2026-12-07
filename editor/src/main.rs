@@ -1,6 +1,7 @@
 mod document;
 mod new_world;
 mod options;
+mod save_indicator;
 
 use std::path::Path;
 
@@ -69,10 +70,16 @@ fn main() {
             NekoMaidPlugin,
             PanOrbitCameraPlugin,
         ))
+        .init_resource::<save_indicator::SaveIndicator>()
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (choose_world, update_document, update_toolbar)
+            (
+                choose_world,
+                update_document,
+                save_indicator::track_saves,
+                update_toolbar,
+            )
                 .chain()
                 .after(neko_maid::NekoMaidSystems),
         )
@@ -185,7 +192,7 @@ mod tests {
 
     /// The toolbar and both dialogs compile and build.
     #[test]
-    fn toolbar_ui_loads_with_each_dialog() {
+    fn toolbar_ui_loads_with_each_dialog_and_the_save_indicator() {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -252,5 +259,43 @@ mod tests {
             app.update();
             assert_eq!(nodes(&mut app), closed, "{dialog} closes");
         }
+
+        // The save indicator, with its spinner while saving.
+        for state in ["saving", "saved", "failed"] {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("save-state", state);
+            ui.set_var("save-text", "Saving");
+            ui.set_var("save-opacity", 1.0);
+            app.update();
+            app.update();
+            assert!(
+                nodes(&mut app) > closed,
+                "the indicator shows while {state}"
+            );
+        }
+        let saving_nodes = {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("save-state", "saving");
+            app.update();
+            app.update();
+            nodes(&mut app)
+        };
+        app.world_mut()
+            .get_mut::<NekoUITree>(tree)
+            .unwrap()
+            .set_var("save-state", "saved");
+        app.update();
+        app.update();
+        assert!(
+            nodes(&mut app) < saving_nodes,
+            "the spinner only shows while saving"
+        );
+        app.world_mut()
+            .get_mut::<NekoUITree>(tree)
+            .unwrap()
+            .set_var("save-state", "");
+        app.update();
+        app.update();
+        assert_eq!(nodes(&mut app), closed);
     }
 }

@@ -50,12 +50,17 @@ unused file name. The world's size is saved as `bones3.max-world-size`, the
 floor as a `flat` generator, and every chunk is created and saved right
 away.
 
+**Ctrl+S** saves the open world. An indicator at the bottom of the window
+shows a spinner with "Saving" while changes wait for a save or are being
+written, then "Saved", which fades after a few seconds. With
+`--no-auto-save` it only appears for saves started with **Ctrl+S**. A
+failed save shows its error for a few seconds.
+
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.
 
 On Linux the file chooser uses an XDG desktop portal, or Zenity without
-one. The save dialog fails under Zenity 4, so **Create...** does nothing
-on systems with Zenity 4 and no portal. Packs that use custom materials
+one. Packs that use custom materials
 need their material plugins registered in the editor, just as they do in a
 game.
 
