@@ -310,6 +310,10 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       buttons (and the layer toggle for schematics), a tool rail on the
       left, tooltips with shortcuts, and a status bar with the controls
       for the current tool.
+- [x] Layer Slice hides blocks above the selected Y for inspection. Edits
+      within the slice go to the open document. Tool outlines turn red for
+      edits that reach above the slice. Fixed actors stay visible as long
+      as at least one layer of their footprint is visible.
 - [x] Editor-defined actions built on the library's extension points:
       flood fill (an `Edit` that reads the world as it fills), line (a
       `Shape`).
@@ -401,5 +405,5 @@ Not planned for the Bones³ editor:
 - Editing actor gameplay state (`ActorState`).
 - Chunk streaming and infinite worlds in the editor. Streaming stays on the
   library roadmap.
-- Play-testing, Y-slice / layer view, project management. These belong in
+- Play-testing and project management. These belong in
   Awgen.

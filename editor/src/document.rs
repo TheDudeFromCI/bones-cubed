@@ -607,6 +607,7 @@ mod tests {
 
     use super::*;
     use crate::PACK_SOURCE;
+    use crate::layer_slice::{self, LayerSlice, SliceOf};
 
     /// A headless editor with the repository's `assets` folder as its packs.
     fn editor() -> App {
@@ -629,6 +630,7 @@ mod tests {
         .init_asset::<StandardMaterial>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
+        .init_resource::<LayerSlice>()
         .add_message::<PointerHits>()
         .add_observer(crate::tools::make_chunks_pickable)
         .add_systems(Update, update_document);
@@ -723,6 +725,53 @@ mod tests {
         ));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    fn slice_editor() -> App {
+        use bones_cubed::world::WorldSystemSets;
+
+        let mut app = editor();
+        app.add_message::<NekoEvent>().add_systems(
+            Update,
+            (
+                layer_slice::controls.after(update_document),
+                layer_slice::sync
+                    .after(WorldSystemSets::SyncFixedActors)
+                    .before(WorldSystemSets::FindDirtyChunks),
+                layer_slice::forward_hover.after(WorldSystemSets::UpdateHover),
+            )
+                .chain(),
+        );
+        app
+    }
+
+    fn emit_toolbar(app: &mut App, value: Value) {
+        app.world_mut().write_message(NekoEvent {
+            tree: Entity::PLACEHOLDER,
+            element: None,
+            value,
+        });
+    }
+
+    fn slice_height(app: &mut App, height: i32) {
+        emit_toolbar(
+            app,
+            Value::dict([
+                ("name", Value::from("slice-height")),
+                ("value", Value::from(height.to_string())),
+            ]),
+        );
+        app.update();
+    }
+
+    fn init_tool_input(app: &mut App) {
+        app.init_resource::<crate::palette::Palette>()
+            .init_resource::<crate::tools::Tools>()
+            .init_resource::<crate::clipboard::Clipboard>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::mouse::MouseWheel>();
     }
 
     #[test]
@@ -869,6 +918,448 @@ mod tests {
     }
 
     #[test]
+    fn layer_slice_rebuilds_only_cut_chunks_and_routes_edits_to_the_document() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::world::builtin::BuiltinContent;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+        use bones_cubed::world::remesh::RenderedChunk;
+
+        let dir = temp_dir();
+        let mut app = slice_editor();
+        select(
+            &mut app,
+            &dir.join("slice.sqlite"),
+            Some(NewWorld {
+                size: UVec3::new(1, 3, 1),
+                floor_height: 48,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        let overlay = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<Entity, With<SliceOf>>()
+                .single(app.world())
+                .unwrap()
+        };
+        let chunk = |app: &App, world, y| {
+            app.world()
+                .get::<BWorld>(world)
+                .unwrap()
+                .get_chunk(ChunkPos::new(0, y, 0))
+        };
+        let faces = |app: &App, chunk| {
+            let world = app.world();
+            let meshes = world.resource::<Assets<Mesh>>();
+            world
+                .get::<RenderedChunk>(chunk)
+                .unwrap()
+                .get_child_sub_meshes()
+                .values()
+                .map(|&mesh| {
+                    let mesh = world.get::<Mesh3d>(mesh).unwrap();
+                    meshes.get(&mesh.0).unwrap().indices().unwrap().len() / 6
+                })
+                .sum::<usize>()
+        };
+
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        slice_height(&mut app, 18);
+        let preview = overlay(&mut app);
+        let copy = chunk(&app, preview, 1).unwrap();
+        let pos = BlockPos::new(0, 18, 0);
+        let hidden_pos = BlockPos::new(0, 19, 0);
+        let air = app.world().resource::<BuiltinContent>().air().clone();
+        let grass = block_at(&app, root, pos);
+        assert_ne!(grass, air);
+        assert_eq!(block_at(&app, preview, pos), grass);
+        assert_eq!(block_at(&app, preview, hidden_pos), air);
+        assert_eq!(block_at(&app, root, hidden_pos), grass);
+        assert!(chunk(&app, preview, 0).is_none());
+        assert!(chunk(&app, preview, 2).is_none());
+        assert_eq!(faces(&app, copy), 16 * 16 + 4 * 16 * 3);
+        for y in [1, 2] {
+            assert_eq!(
+                app.world().get::<Visibility>(chunk(&app, root, y).unwrap()),
+                Some(&Visibility::Hidden)
+            );
+        }
+        app.update();
+        assert_eq!(chunk(&app, preview, 1), Some(copy));
+
+        // A hit in the preview addresses the same cell in the document's queue.
+        let hit = HoveredBlock {
+            pos,
+            face: BlockFace::Top,
+        };
+        app.world_mut()
+            .get_mut::<PickableWorld>(preview)
+            .unwrap()
+            .hovered = Some(hit);
+        app.world_mut()
+            .run_system_once(layer_slice::forward_hover)
+            .unwrap();
+        let target = app
+            .world()
+            .get::<PickableWorld>(root)
+            .unwrap()
+            .hovered
+            .unwrap();
+        assert_eq!(target, hit);
+        assert!(app.world().get::<EditQueue>(preview).is_none());
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        queue.push(RegionModify::single(target.pos, air.clone()));
+        app.update();
+        assert_eq!(block_at(&app, root, pos), air);
+        assert_eq!(block_at(&app, preview, pos), air);
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        app.update();
+        assert_eq!(block_at(&app, preview, pos), grass);
+
+        slice_height(&mut app, 15);
+        let empty = overlay(&mut app);
+        assert!(app.world().get::<Children>(empty).is_none());
+        let lower = chunk(&app, root, 0).unwrap();
+        assert_eq!(faces(&app, lower), 6 * 16 * 16);
+
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        app.update();
+        assert!(app.world().get_entity(empty).is_err());
+        assert_eq!(faces(&app, lower), 5 * 16 * 16);
+        assert_eq!(block_at(&app, root, hidden_pos), grass);
+        for y in [0, 1, 2] {
+            assert_eq!(
+                app.world().get::<Visibility>(chunk(&app, root, y).unwrap()),
+                Some(&Visibility::Inherited)
+            );
+        }
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layer_slice_lets_the_place_tool_reach_inside_an_enclosed_cube() {
+        use bevy::camera::visibility::{NoCpuCulling, VisibilityPlugin};
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::picking::backend::ray::RayId;
+        use bevy::picking::pointer::PointerId;
+        use bevy::transform::TransformPlugin;
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::edit::filter::SingleBlock;
+        use bones_cubed::edit::shape::{BlockBox, Cuboid, Hollow};
+        use bones_cubed::world::builtin::BuiltinContent;
+        use bones_cubed::world::picking::B3Camera;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::use_tools;
+
+        let dir = temp_dir();
+        let mut app = slice_editor();
+        init_tool_input(&mut app);
+        app.add_plugins((TransformPlugin, VisibilityPlugin))
+            .add_observer(|mesh: On<Add<Mesh3d>>, mut commands: Commands| {
+                // Let inherited visibility determine which meshes the headless
+                // ray can see.
+                commands.entity(mesh.entity).insert(NoCpuCulling);
+            });
+        select(
+            &mut app,
+            &dir.join("hollow.sqlite"),
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                ..default()
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let selected = app
+            .world()
+            .resource::<Palette>()
+            .selected()
+            .unwrap()
+            .block
+            .clone();
+        let grass = block_at(&app, root, BlockPos::default());
+        let cube = BlockBox::from_corners(BlockPos::new(1, 1, 1), BlockPos::new(5, 5, 5));
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(RegionModify::new(
+                Hollow {
+                    shape: Cuboid(cube),
+                    thickness: 1,
+                },
+                SingleBlock(grass.clone()),
+            ));
+        app.update();
+        let inside = BlockPos::new(3, 2, 3);
+        let air = app.world().resource::<BuiltinContent>().air().clone();
+        assert_eq!(block_at(&app, root, inside), air);
+
+        let camera = app.world_mut().spawn((Camera::default(), B3Camera)).id();
+        app.world_mut().resource_mut::<RayMap>().map.insert(
+            RayId::new(camera, PointerId::Mouse),
+            Ray3d::new(Vec3::new(3.5, 10.0, 3.5), Dir3::NEG_Y),
+        );
+        app.update();
+        let hit = |app: &App| {
+            app.world()
+                .get::<PickableWorld>(root)
+                .unwrap()
+                .hovered
+                .unwrap()
+        };
+        assert_eq!(
+            hit(&app).pos,
+            BlockPos::new(3, 5, 3),
+            "the roof initially blocks the ray"
+        );
+
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        slice_height(&mut app, 2);
+        app.update();
+        assert_eq!(hit(&app).pos, BlockPos::new(3, 1, 3));
+        assert_eq!(hit(&app).face, BlockFace::Top);
+
+        let tools = app.world_mut().register_system(use_tools);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.world_mut().run_system(tools).unwrap();
+        app.update();
+        assert_eq!(block_at(&app, root, inside), selected);
+        assert_eq!(block_at(&app, root, BlockPos::new(3, 5, 3)), grass);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layer_slice_hides_a_fixed_door_only_when_its_entire_footprint_is_above_it() {
+        use bevy::camera::visibility::VisibilityPlugin;
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::transform::TransformPlugin;
+        use bones_cubed::edit::edit::PlaceFixedActor;
+        use bones_cubed::world::fixed_actor::FixedActor;
+
+        use crate::palette::{Palette, build_palette};
+
+        let dir = temp_dir();
+        let mut app = slice_editor();
+        app.add_plugins((TransformPlugin, VisibilityPlugin))
+            .init_resource::<Palette>();
+        let pack: Handle<Pack> = app
+            .world()
+            .resource::<AssetServer>()
+            .load("packs://placement/placement.pack");
+        app.world_mut()
+            .resource_mut::<EditorAssets>()
+            .packs
+            .push(pack);
+        wait(&mut app, "placement pack", |world| {
+            world
+                .resource::<ContentRegistry>()
+                .contains_pack("placement")
+        });
+        select(
+            &mut app,
+            &dir.join("door.sqlite"),
+            Some(NewWorld {
+                size: UVec3::ONE,
+                ..default()
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let block = app
+            .world()
+            .resource::<Palette>()
+            .entries
+            .iter()
+            .find(|entry| entry.pack == "placement" && entry.label == "Door" && entry.fixed)
+            .unwrap()
+            .block
+            .clone();
+
+        let anchor = BlockPos::new(1, 1, 1);
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(PlaceFixedActor { anchor, block });
+        app.update();
+        let chunk = app
+            .world()
+            .get::<BWorld>(root)
+            .unwrap()
+            .get_chunk(anchor.chunk_pos())
+            .unwrap();
+        let actor = app
+            .world()
+            .get::<BChunk>(chunk)
+            .unwrap()
+            .get_fixed_actor(anchor.local_pos())
+            .unwrap();
+        assert_eq!(app.world().get::<FixedActor>(actor).unwrap().size().y, 2);
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        for (height, visible) in [(2, true), (1, true), (0, false)] {
+            slice_height(&mut app, height);
+            assert_eq!(
+                app.world().get::<InheritedVisibility>(actor).unwrap().get(),
+                visible,
+                "door at slice Y={height}"
+            );
+        }
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn layer_slice_marks_block_and_fill_edits_above_max_y_invalid() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::edit::gizmos::ShapePreview;
+        use bones_cubed::edit::shape::BlockBox;
+        use bones_cubed::world::builtin::BuiltinContent;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{INVALID_COLOR, Tool, Tools, use_tools};
+
+        let dir = temp_dir();
+        let mut app = slice_editor();
+        init_tool_input(&mut app);
+        select(
+            &mut app,
+            &dir.join("invalid.sqlite"),
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 2,
+                floor: Some("<block:terrain:grass>".into()),
+                ..default()
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let placed = app
+            .world()
+            .resource::<Palette>()
+            .selected()
+            .unwrap()
+            .block
+            .clone();
+        let air = app.world().resource::<BuiltinContent>().air().clone();
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        slice_height(&mut app, 2);
+
+        let tools = app.world_mut().register_system(use_tools);
+        let aim = |app: &mut App, pos, face| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock { pos, face });
+            app.world_mut().run_system(tools).unwrap();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear_just_pressed(MouseButton::Left);
+        };
+        let outline = |app: &mut App| {
+            let outline = app
+                .world_mut()
+                .query::<&ShapePreview>()
+                .single(app.world())
+                .unwrap();
+            (outline.shape.bounds(), outline.color)
+        };
+        let press = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left)
+        };
+        let release = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left)
+        };
+
+        press(&mut app);
+        aim(&mut app, BlockPos::new(1, 1, 1), BlockFace::Top);
+        assert_ne!(outline(&mut app).1, INVALID_COLOR);
+        release(&mut app);
+        app.update();
+        assert_eq!(block_at(&app, root, BlockPos::new(1, 2, 1)), placed);
+
+        press(&mut app);
+        aim(&mut app, BlockPos::new(1, 2, 1), BlockFace::Top);
+        assert_eq!(
+            outline(&mut app),
+            (BlockBox::single(BlockPos::new(1, 3, 1)), INVALID_COLOR)
+        );
+        assert!(
+            app.world()
+                .resource::<Editor>()
+                .status
+                .contains("above Layer Slice")
+        );
+        release(&mut app);
+        app.update();
+        assert_eq!(block_at(&app, root, BlockPos::new(1, 3, 1)), air);
+
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Cube;
+        press(&mut app);
+        aim(&mut app, BlockPos::new(1, 0, 0), BlockFace::West);
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: 3.0,
+            window: Entity::PLACEHOLDER,
+            phase: bevy::input::touch::TouchPhase::Moved,
+        });
+        aim(&mut app, BlockPos::new(5, 1, 5), BlockFace::Top);
+        let fill = BlockBox::from_corners(BlockPos::default(), BlockPos::new(5, 5, 5));
+        assert_eq!(outline(&mut app), (fill, INVALID_COLOR));
+        release(&mut app);
+        aim(&mut app, BlockPos::new(5, 1, 5), BlockFace::Top);
+        assert_eq!(outline(&mut app), (fill, INVALID_COLOR));
+        app.update();
+        assert_eq!(block_at(&app, root, BlockPos::new(5, 2, 5)), air);
+        assert_eq!(block_at(&app, root, BlockPos::new(5, 5, 5)), air);
+        assert_eq!(app.world().get::<EditQueue>(root).unwrap().undo_len(), 1);
+
+        // A flood fill follows connected blocks only as far as the slice.
+        let lower = BlockPos::new(6, 2, 6);
+        let upper = BlockPos::new(6, 3, 6);
+        let grass = block_at(&app, root, BlockPos::default());
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        queue.push(RegionModify::single(lower, grass.clone()));
+        queue.push(RegionModify::single(upper, grass.clone()));
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Flood;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        press(&mut app);
+        aim(&mut app, lower, BlockFace::Top);
+        release(&mut app);
+        app.update();
+        assert_eq!(block_at(&app, root, lower), air);
+        assert_eq!(block_at(&app, root, upper), grass);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn clicks_place_blocks_from_the_palette_and_undo_removes_them() {
         use bevy::ecs::system::RunSystemOnce;
         use bones_cubed::world::picking::HoveredBlock;
@@ -880,14 +1371,8 @@ mod tests {
         let dir = temp_dir();
         let path = dir.join("tools.sqlite");
         let mut app = editor();
-        app.init_resource::<Palette>()
-            .init_resource::<Tools>()
-            .init_resource::<crate::clipboard::Clipboard>()
-            .add_message::<NekoEvent>()
-            .init_resource::<neko_maid::NekoFocus>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .add_message::<bevy::input::mouse::MouseWheel>();
+        app.add_message::<NekoEvent>();
+        init_tool_input(&mut app);
         select(
             &mut app,
             &path,

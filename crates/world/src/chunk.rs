@@ -35,6 +35,10 @@ pub struct BChunk {
     pub(crate) removed_fixed_actors: HashSet<Entity>,
 }
 
+/// Marks a visual copy of a chunk whose blocks should not spawn fixed actors.
+#[derive(Component)]
+pub struct RenderOnlyChunk;
+
 impl BChunk {
     /// Creates a new chunk filled with the given block type.
     pub fn new(pos: ChunkPos, fill: Handle<Block>) -> Self {
@@ -219,7 +223,8 @@ impl BChunkCulling {
         self.set_culling_unchecked(pos, cull_value)
     }
 
-    pub(crate) fn invalidate_edge(&mut self, face: BlockFace) {
+    /// Marks a boundary for recalculation during the next remesh.
+    pub fn invalidate_edge(&mut self, face: BlockFace) {
         for v in 0 .. 16 {
             for u in 0 .. 16 {
                 let pos = match face {

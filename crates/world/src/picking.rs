@@ -67,6 +67,7 @@ pub(super) fn update_hover(
     worlds: Query<&GlobalTransform, With<PickableWorld>>,
     mut hover: Query<(&mut PickableWorld, &mut HoveredFixedActor)>,
     chunks: Query<(&ChildOf, &BChunk)>,
+    chunk_visibility: Query<&Visibility, With<BChunk>>,
     pickable_chunks: Query<(), With<PickableChunk>>,
     fixed_actors: Query<(Entity, &ChildOf, &FixedActor, &InheritedVisibility)>,
     actor_models: Query<
@@ -91,6 +92,9 @@ pub(super) fn update_hover(
 
     let world_of_submesh = |entity| {
         let chunk = subchunks.get(entity).ok()?.parent();
+        if chunk_visibility.get(chunk) == Ok(&Visibility::Hidden) {
+            return None;
+        }
         let (world, _) = chunks.get(chunk).ok()?;
         Some(world.parent())
     };
