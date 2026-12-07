@@ -366,6 +366,7 @@ pub(crate) fn use_tools(
     ),
     (hover_map, nodes): (Option<Res<HoverMap>>, UiNodes),
     (mut wheel, mut cameras): (MessageReader<MouseWheel>, Query<&mut PanOrbitCamera>),
+    mut buttons: MessageReader<NekoEvent>,
     mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
     (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
     (builtin, blocks): (Res<BuiltinContent>, Res<Assets<Block>>),
@@ -381,6 +382,7 @@ pub(crate) fn use_tools(
     else {
         state.drag = None;
         wheel.clear();
+        buttons.clear();
         if let Some(preview) = state.preview.take() {
             commands.entity(preview).despawn();
         }
@@ -401,6 +403,19 @@ pub(crate) fn use_tools(
             EditEvent::NothingToRedo(_) => "Nothing to redo".into(),
         };
         editor.status = message;
+    }
+
+    // The undo and redo buttons.
+    for event in buttons.read() {
+        match event.value.as_str() {
+            Some("undo") => {
+                queue.undo();
+            }
+            Some("redo") => {
+                queue.redo();
+            }
+            _ => {}
+        }
     }
 
     // Keys, unless a text input has them.

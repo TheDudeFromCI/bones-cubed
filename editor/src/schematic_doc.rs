@@ -249,11 +249,21 @@ pub(crate) fn update_schematic(
     registry: Res<ContentRegistry>,
 ) {
     let root = editor.active_world;
-    let layers: Vec<Layer> = events
-        .read()
-        .filter(|event| event.value.get("name").and_then(Value::as_str) == Some("layer"))
-        .filter_map(|event| event.value.get("value")?.as_str().and_then(Layer::parse))
-        .collect();
+    let mut layers = Vec::new();
+    let mut save_button = false;
+    for event in events.read() {
+        if event.value.as_str() == Some("save") {
+            save_button = true;
+        } else if event.value.get("name").and_then(Value::as_str) == Some("layer")
+            && let Some(layer) = event
+                .value
+                .get("value")
+                .and_then(Value::as_str)
+                .and_then(Layer::parse)
+        {
+            layers.push(layer);
+        }
+    }
 
     let Some(doc) = &mut editor.bypass_change_detection().schematic else {
         return;
@@ -293,7 +303,7 @@ pub(crate) fn update_schematic(
     }
 
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    if focus.entity.is_none() && ctrl && keys.just_pressed(KeyCode::KeyS) {
+    if save_button || (focus.entity.is_none() && ctrl && keys.just_pressed(KeyCode::KeyS)) {
         let doc = editor.schematic.as_ref().unwrap();
         let result =
             save(doc, root, &capture, &worlds, &chunks, &marker_blocks).and_then(|schematic| {

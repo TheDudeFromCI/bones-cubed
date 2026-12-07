@@ -226,7 +226,15 @@ mod tests {
     #[test]
     fn toolbar_ui_loads_with_each_panel() {
         let mut app = App::new();
-        app.add_plugins((
+        // The icons load from `editor://`.
+        app.register_asset_source(
+            "editor",
+            AssetSourceBuilder::platform_default(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/assets"),
+                None,
+            ),
+        )
+        .add_plugins((
             MinimalPlugins,
             AssetPlugin {
                 file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),

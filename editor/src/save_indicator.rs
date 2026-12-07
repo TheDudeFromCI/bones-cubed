@@ -82,6 +82,7 @@ pub(crate) fn track_saves(
     editor: Res<Editor>,
     options: Res<Options>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut buttons: MessageReader<NekoEvent>,
     time: Res<Time>,
     mut files: Query<&mut SqliteWorld>,
     unsaved: Query<(), With<Unsaved>>,
@@ -100,7 +101,10 @@ pub(crate) fn track_saves(
     };
 
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    if ctrl && keys.just_pressed(KeyCode::KeyS) {
+    let button = buttons
+        .read()
+        .any(|event| event.value.as_str() == Some("save"));
+    if button || (ctrl && keys.just_pressed(KeyCode::KeyS)) {
         let world = file.save_world();
         let actors = file.save_actors();
         indicator.requests.extend([world, actors]);
