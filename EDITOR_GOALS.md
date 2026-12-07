@@ -92,6 +92,10 @@ if new information changes it.
   limit only stops new chunks being created.
 - Edits are clipped to the chunks that exist or can be created. Cells in
   locked or out-of-bounds chunks are skipped, not an error.
+- Hollow and walls are shape modifiers (`Hollow<S>`, `Walls<S>`) that apply
+  to any shape, not primitives of their own.
+- Each edit queue runs one edit, undo or redo per frame, so the commands of
+  fixed actor edits apply before the next one.
 - Asset packs move to their own generic library, which Bones³ depends on.
   It owns `.pack` files, versions, dependencies, content IDs and the content
   registry, with content kinds registered by each app. Bones³ registers its
@@ -119,6 +123,12 @@ if new information changes it.
       worlds now get a placeholder 5×2×5 chunk world with one layer of
       `<block:terrain:grass>` (`editor/src/document.rs`), until the new world
       dialog replaces it. Not yet checked in the running editor.
+- [ ] **Writing over a fixed actor's cell unloads it instead of deleting
+      it.** `set_block` on an occupied cell outside the edit crate despawns
+      the actor without `MarkedForDeletion`, so an open `SqliteWorld` keeps
+      its row and it comes back on reload. Edits avoid it: region edits skip
+      occupied cells and `RemoveFixedActor` marks the actor. Decide whether
+      the world crate should mark it, and add a test.
 - [ ] **Pack discovery reads `assets/`**, from `BEVY_ASSET_ROOT` or the repo,
       not `./packs`. Replace as described under *Editor*.
 
@@ -169,7 +179,7 @@ if new information changes it.
 - [x] `bones3.max-world-size`: parse the radius, half-extent and two-corner
       forms and `null` into one bounds type. Chunk creation fails outside
       it. Chunks already in the file outside it still load.
-- [ ] `EditQueue` clips edits to chunks that exist or can be created, and
+- [x] `EditQueue` clips edits to chunks that exist or can be created, and
       the history records only the cells that changed.
 - [x] Invalid setting values (not a boolean, not a number or `null`) are an
       error when the world opens, not a silent default.
@@ -191,43 +201,44 @@ if new information changes it.
 
 No input handling and no tools in this crate.
 
-- [ ] New crate in `crates/edit`, added to the workspace and re-exported from
+- [x] New crate in `crates/edit`, added to the workspace and re-exported from
       `src/lib.rs`. No feature gate.
-- [ ] `Edit` trait: `region()` returns every block the edit may touch;
-      `apply()` runs only once every chunk in the region is loaded.
-- [ ] `EditWriter`: wraps `BChunkWriter` and records replaced blocks. Large
+- [x] `Edit` trait: `chunks()` returns every chunk the edit may change;
+      `apply()` runs once each of them is loaded or known to be
+      unavailable.
+- [x] `EditWriter`: wraps `BChunkWriter` and records replaced blocks. Large
       edits store a palette and cells per chunk, like the SQLite encoding.
-- [ ] `EditQueue`: requests the chunks in an edit's region, applies edits in
+- [x] `EditQueue`: requests the chunks in an edit's region, applies edits in
       the order they were queued, and never lets a later edit run before an
       earlier one that is still waiting.
-- [ ] History: undo and redo as edits. Undoing a change in an unloaded chunk
+- [x] History: undo and redo as edits. Undoing a change in an unloaded chunk
       reloads it first. History limit in entries, 256 by default.
-- [ ] Region modify action: a region primitive and a filter. One action is
+- [x] Region modify action: a region primitive and a filter. One action is
       one undo entry.
-- [ ] Default primitives: cube, sphere, hollow, walls, cylinder, cone.
-      Decide whether hollow and walls are primitives of their own or
-      modifiers that apply to any primitive.
-- [ ] Filter trait for choosing each cell's block. Filters can read the
+- [x] Default primitives: cube, sphere, hollow, walls, cylinder, cone.
+      Hollow and walls are modifiers that apply to any shape.
+- [x] Filter trait for choosing each cell's block. Filters can read the
       cell's current block, so "replace A with B" is a filter. Default
       filters: a single block, and a weighted random mix of blocks (seeded,
       so redo gives the same result).
-- [ ] Public extension points so apps can add their own primitives,
+- [x] Public extension points so apps can add their own primitives,
       filters and actions.
-- [ ] Fixed actor edits: place and remove a fixed actor as an undoable edit.
+- [x] Fixed actor edits: place and remove a fixed actor as an undoable edit.
       Check that removing one fully restores its footprint cells.
-- [ ] Batch large edits by chunk so each chunk is marked dirty once. Measure
-      a 64³ fill.
-- [ ] Default gizmos (draw only, behind the `gizmos` feature): an outline
+- [x] Batch large edits by chunk so each chunk is marked dirty once. Measure
+      a 64³ fill: about 60 ms in a release build, 33 ms to undo
+      (`tests/edits.rs`).
+- [x] Default gizmos (draw only, behind the `gizmos` feature): an outline
       for each default primitive, for selections and brush previews.
 
 ### Docs to update with the library work
 
-- [ ] `docs/architecture.md`: new crate in the crate graph and tables, new
+- [x] `docs/architecture.md`: new crate in the crate graph and tables, new
       plugins and system sets, removed limitation.
 - [x] `docs/worlds-and-chunks.md`: chunk index, `request_chunk`, generators,
       `close()`, explicit actor deletion, world settings.
-- [ ] `docs/getting-started.md`: new Cargo features.
-- [ ] A guide for the edit crate, linked from the README docs table, if it
+- [x] `docs/getting-started.md`: new Cargo features.
+- [x] A guide for the edit crate, linked from the README docs table, if it
       does not fit an existing guide.
 
 ## Editor: missing or to change
@@ -303,13 +314,13 @@ No input handling and no tools in this crate.
 - [x] Creation is allowed on the boundary chunks and refused one chunk past
       them, for each form. `null` removes the limit.
 - [x] Chunks in the file outside the bounds still load.
-- [ ] An edit crossing a locked or out-of-bounds chunk is clipped: cells
+- [x] An edit crossing a locked or out-of-bounds chunk is clipped: cells
       inside change, cells outside are untouched, and undo restores only the
       changed cells.
-- [ ] Edits wait for their chunks, then apply in queue order.
-- [ ] Undo and redo restore exact blocks for single, cuboid and
+- [x] Edits wait for their chunks, then apply in queue order.
+- [x] Undo and redo restore exact blocks for single, cuboid and
       multi-chunk edits, including across an unload and reload.
-- [ ] Undo and redo of fixed actor placement and removal.
+- [x] Undo and redo of fixed actor placement and removal.
 
 ## Needs discussion
 

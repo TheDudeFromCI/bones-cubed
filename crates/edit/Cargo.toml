@@ -1,0 +1,20 @@
+[package]
+name = "bones-cubed-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_asset", "bevy_log"] }
+bones-cubed-actor.workspace = true
+bones-cubed-block.workspace = true
+bones-cubed-world.workspace = true
+
+[features]
+default = ["render"]
+render = [
+    "bones-cubed-actor/render",
+    "bones-cubed-block/render",
+    "bones-cubed-world/render",
+]
+gizmos = ["render", "bevy/bevy_gizmos_render", "bones-cubed-world/gizmos"]

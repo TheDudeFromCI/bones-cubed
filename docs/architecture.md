@@ -13,7 +13,10 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 │                ├─ actor
 │                ├─ tileset
 │                └─ common
-└── (gizmos: part of world, behind the `gizmos` feature)
+├── edit        ─┬─ world
+│                ├─ block
+│                └─ actor
+└── (gizmos: part of world and edit, behind the `gizmos` feature)
 ```
 
 | Crate                    | Re-exported as          | Responsibility |
@@ -24,6 +27,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | `bones-cubed-world`      | `bones_cubed::world`    | `.pack` loader, `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, fixed actors, gizmos. |
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
 | `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
+| `bones-cubed-edit`       | `bones_cubed::edit`     | Queued, undoable edits: shapes, filters, fixed actor edits, chunk sources, shape outline gizmos. |
 
 The default `render` feature enables Bevy's default features at the
 top level and forwards rendering to the sub-crates. A headless build uses
@@ -45,13 +49,15 @@ the registry, block and actor data, and world core APIs.
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
 | `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
+| `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
 ## System sets
 
-All run in `Update` unless noted otherwise. `CheckBlockListLoading` and
-`SyncFixedActors` also run in headless builds. The other sets below require
-`render`. The content registry refreshes in `PreUpdate` after Bevy's
+All run in `Update` unless noted otherwise. `CheckBlockListLoading`,
+`EditSystems` and `SyncFixedActors` also run in headless builds. The other
+sets below require `render`. The content registry refreshes in `PreUpdate`
+after Bevy's
 `AssetTrackingSystems`. Registration waits for Bevy asset dependencies and
 validates version requirements across the loaded packs. A pack waits for
 loading pack dependencies before it registers. Actor varieties are applied
@@ -62,6 +68,7 @@ spawned during `Update`.
 | --- | ----- |
 | `BlockSystemSet::{CheckBlockListLoading, UpdateRenderedBlocks}` | No ordering between them. |
 | `WorldSystemSets::FindDirtyChunks` → `RemeshChunks` → `UpdateHover` | Chained. `RemeshChunks` runs before `TilesetSystemSet::UpdateMaterialReference`. |
+| `EditSystems::Start` → `RequestChunks` → `Apply` | Chained, before `WorldSystemSets::SyncFixedActors`. |
 | `WorldSystemSets::SyncFixedActors` | Applies fixed actor removals and spawns one-cell markers before `FindDirtyChunks`, `UpdateHover`, and `ActorSystemSets::BuildActorModel`. |
 | `TilesetSystemSet::UpdateMaterialReference` | Attaches, swaps or removes `MeshMaterial3d<M>` according to `UseTileset`. |
 | `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
@@ -88,6 +95,15 @@ With `render` enabled, a block edit follows this path.
 
 - Custom block geometry is static and skips per-face culling.
 - There is no greedy meshing. Each visible cube face contributes one quad.
+- Each edit queue runs at most one edit, undo or redo per frame, so commands
+  from fixed actor edits apply before the next one.
+- Undo entries keep every changed cell in memory (6 bytes per cell, plus a
+  palette per chunk) until they fall out of the history.
+- Undoing a fixed actor removal restores its blocks and `ActorUuid`, not its
+  other components such as actor state.
+- Writing over a fixed actor's cell with `set_block` outside the edit crate
+  despawns the actor without `MarkedForDeletion`, so an open `SqliteWorld`
+  treats it as unloaded and keeps its row. `RemoveFixedActor` deletes it.
 - World generators run on the main thread, in `Last`, when
   `SqliteWorld::request_chunk` creates a chunk.
 - In an open SQLite world, despawning a chunk directly discards its unsaved

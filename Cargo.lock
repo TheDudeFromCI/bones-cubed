@@ -2100,6 +2100,7 @@ dependencies = [
  "bones-cubed-actor",
  "bones-cubed-block",
  "bones-cubed-common",
+ "bones-cubed-edit",
  "bones-cubed-tileset",
  "bones-cubed-world",
  "crossbeam-channel",
@@ -2172,6 +2173,16 @@ dependencies = [
  "ron",
  "serde",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "bones-cubed-edit"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bones-cubed-actor",
+ "bones-cubed-block",
+ "bones-cubed-world",
 ]
 
 [[package]]

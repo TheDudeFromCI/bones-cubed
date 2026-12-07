@@ -17,6 +17,7 @@ use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Settings, Storage}
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
+use crate::edit::queue::{ChunkSource, EditAppExt};
 use crate::world::bounds::WorldBounds;
 use crate::world::generator::{GeneratorError, WorldGenerator};
 use crate::world::pack::Pack;
@@ -108,7 +109,8 @@ pub struct SqliteWorldPlugin;
 impl Plugin for SqliteWorldPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Last, runtime::update)
-            .add_observer(runtime::record_deletion);
+            .add_observer(runtime::record_deletion)
+            .add_chunk_source::<SqliteWorld>();
     }
 }
 
@@ -237,6 +239,8 @@ pub struct SqliteWorld {
     generator: Option<Arc<dyn WorldGenerator>>,
     /// Names of the packs in the world file's manifest.
     manifest_packs: BTreeSet<String>,
+    /// Chunk requests made for edit queues, whose results are not reported.
+    silent: HashSet<RequestId>,
     /// The worker threads have stopped and closed their connections.
     worker_stopped: bool,
     saves: HashMap<RequestId, runtime::InFlightSave>,
@@ -427,6 +431,7 @@ impl SqliteWorld {
             bounds: None,
             generator: None,
             manifest_packs: BTreeSet::new(),
+            silent: HashSet::new(),
             worker_stopped: false,
             saves: HashMap::new(),
             auto_save: None,
@@ -647,7 +652,27 @@ impl SqliteWorld {
 
     /// Returns the next completed operation, if any.
     pub fn poll(&mut self) -> Option<WorldFileEvent> {
-        self.events.pop_front()
+        while let Some(event) = self.events.pop_front() {
+            if let WorldFileEvent::Loaded(id, _) = &event
+                && self.silent.remove(id)
+            {
+                continue;
+            }
+            return Some(event);
+        }
+        None
+    }
+
+    /// Whether a load or [`Self::request_chunk`] for this chunk is queued or
+    /// in flight.
+    pub fn is_chunk_pending(&self, pos: ChunkPos) -> bool {
+        self.requests.iter().any(
+            |(_, request)| matches!(request, Request::Load(p) | Request::Chunk(p) if *p == pos),
+        ) || self.loading.values().any(|p| *p == pos)
+            || self
+                .awaiting_assets
+                .iter()
+                .any(|(_, batch)| batch.chunk.pos == pos)
     }
 
     /// The air block, set on the first update when the options named none.
@@ -670,6 +695,27 @@ impl SqliteWorld {
             .checked_add(1)
             .expect("too many SQLite world requests");
         id
+    }
+}
+
+/// Edit queues on a world with a file load the chunks their edits need, and
+/// create missing ones within `bones3.lock-chunks` and
+/// `bones3.max-world-size`. Their results are not reported by
+/// [`SqliteWorld::poll`].
+impl ChunkSource for SqliteWorld {
+    fn can_provide(&self, pos: ChunkPos) -> bool {
+        self.is_open()
+            && (self.contains_chunk(pos)
+                || (!self.lock_chunks && self.bounds.is_none_or(|bounds| bounds.contains(pos))))
+    }
+
+    fn request(&mut self, pos: ChunkPos) {
+        let id = self.request_chunk(pos);
+        self.silent.insert(id);
+    }
+
+    fn is_pending(&self, pos: ChunkPos) -> bool {
+        self.is_chunk_pending(pos)
     }
 }
 
