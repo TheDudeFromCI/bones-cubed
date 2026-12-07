@@ -1,5 +1,6 @@
 //! Pasting a schematic into a world as one undoable edit.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::prelude::*;
@@ -40,6 +41,43 @@ impl PasteSchematic {
         let max = *self.origin + self.schematic.size().as_ivec3() - IVec3::ONE;
         BlockBox::from_corners(self.origin, BlockPos(max))
     }
+
+    /// The cells whose marker keeps the world's cell, from the schematic's
+    /// minimum corner. The paste leaves these alone.
+    ///
+    /// `world` is called for each marked cell, and describes the world's
+    /// cell at that world position:
+    /// `Some(CellState { solid, air })`, or `None` if its chunk is not loaded,
+    /// which is never kept. Use [`CellState::FIXED_ACTOR`] for a cell held by
+    /// a fixed actor.
+    pub fn kept_cells(&self, mut world: impl FnMut(BlockPos) -> Option<CellState>) -> Vec<UVec3> {
+        self.schematic
+            .cells()
+            .filter_map(|(pos, _, marker)| {
+                let marker = marker?;
+                let state = world(BlockPos(*self.origin + pos.as_ivec3()))?;
+                marker.keeps(state.solid, state.air).then_some(pos)
+            })
+            .collect()
+    }
+}
+
+/// What a marker sees of a world's cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellState {
+    /// The block is solid (`Block::is_solid`). A block that is not loaded
+    /// counts as not solid.
+    pub solid: bool,
+    /// The block is the paste queue's air block.
+    pub air: bool,
+}
+
+impl CellState {
+    /// A cell held by a fixed actor: neither solid nor air.
+    pub const FIXED_ACTOR: Self = Self {
+        solid: false,
+        air: false,
+    };
 }
 
 impl Edit for PasteSchematic {
@@ -62,15 +100,15 @@ impl Edit for PasteSchematic {
 
     fn apply(&self, writer: &mut EditWriter) {
         let schematic = &self.schematic;
+        let kept: HashSet<UVec3> = self
+            .kept_cells(|pos| cell_state(writer, pos))
+            .into_iter()
+            .collect();
         let mut writes = Vec::new();
-        for (pos, block, marker) in schematic.cells() {
-            let world_pos = BlockPos(*self.origin + pos.as_ivec3());
-            if let Some(marker) = marker
-                && keeps(writer, world_pos, |solid, air| marker.keeps(solid, air))
-            {
-                continue;
+        for (pos, block, _) in schematic.cells() {
+            if !kept.contains(&pos) {
+                writes.push((BlockPos(*self.origin + pos.as_ivec3()), block));
             }
-            writes.push((world_pos, block));
         }
         for &(pos, _) in &writes {
             writer.remove_fixed_actor(pos);
@@ -93,18 +131,50 @@ impl Edit for PasteSchematic {
     }
 }
 
-/// Whether a marker keeps the world's cell. A cell in a chunk that is not
-/// loaded is not kept; writing to it is clipped.
-fn keeps(writer: &mut EditWriter, pos: BlockPos, rule: impl Fn(bool, bool) -> bool) -> bool {
+/// What a marker sees of a world's cell, or `None` if its chunk is not
+/// loaded. Writing to such a cell is clipped.
+fn cell_state(writer: &mut EditWriter, pos: BlockPos) -> Option<CellState> {
     if writer.fixed_actor_at(pos).is_some() {
-        return rule(false, false);
+        return Some(CellState::FIXED_ACTOR);
     }
-    let Some(block) = writer.get_block(pos) else {
-        return false;
-    };
-    let air = &block == writer.air();
-    let solid = writer
-        .block_asset(&block)
-        .is_some_and(|block| block.is_solid());
-    rule(solid, air)
+    let block = writer.get_block(pos)?;
+    Some(CellState {
+        air: &block == writer.air(),
+        solid: writer
+            .block_asset(&block)
+            .is_some_and(|block| block.is_solid()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::marker::SchematicMarker;
+
+    #[test]
+    fn kept_cells_follow_markers_and_skip_unloaded_cells() {
+        let mut schematic = Schematic::new(UVec3::new(4, 1, 1), Handle::default());
+        schematic.set_marker(UVec3::new(0, 0, 0), Some(SchematicMarker::AnySolid));
+        schematic.set_marker(UVec3::new(1, 0, 0), Some(SchematicMarker::AnySolid));
+        schematic.set_marker(UVec3::new(2, 0, 0), Some(SchematicMarker::Any));
+        let paste = PasteSchematic {
+            schematic: Arc::new(schematic),
+            origin: BlockPos::new(10, 0, 0),
+        };
+        let mut asked = Vec::new();
+        let kept = paste.kept_cells(|pos| {
+            asked.push(pos.x);
+            match pos.x {
+                10 => Some(CellState {
+                    solid: true,
+                    air: false,
+                }),
+                11 => Some(CellState::FIXED_ACTOR),
+                _ => None,
+            }
+        });
+        // Cell 3 has no marker, so the world is not asked about it.
+        assert_eq!(asked, [10, 11, 12]);
+        assert_eq!(kept, [UVec3::new(0, 0, 0)]);
+    }
 }

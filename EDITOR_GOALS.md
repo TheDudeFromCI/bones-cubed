@@ -294,11 +294,12 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       mirrored with the paste panel's buttons or a click, and applied as
       one `PasteSchematic` edit.
 - [x] Save the selection to a `.b3schem` file; load one to paste.
-- [ ] Paste preview follows markers: whenever the paste moves, turns or
-      mirrors, read the open world under it, work out which cells its
-      markers keep, and edit the temporary world to match (kept cells show
-      the world's block, the rest the schematic's). Today the preview shows
-      every cell's own block.
+- [x] Paste preview follows markers: whenever the paste moves, turns or
+      mirrors (or the world is undone under it), read the open world under
+      it, work out which cells its markers keep
+      (`PasteSchematic::kept_cells`), and edit the temporary world to match.
+      Kept cells are left empty so the world shows through, instead of a
+      second copy of the world's block.
 - [x] Open a `.b3schem` file like a world, with a fixed size, to edit it.
       Marker blocks with see-through textures (editor assets, not a pack)
       on a second world, with a Blocks/Markers layer toggle. Edits are

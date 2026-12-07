@@ -120,6 +120,14 @@ three steps:
 Writes to chunks that are not loaded and cannot be loaded are clipped, like
 any edit's.
 
+To show what a paste would do before it runs, `PasteSchematic::kept_cells`
+lists the cells whose marker keeps the world's cell, from the schematic's
+minimum corner. It takes a closure that describes the world's cell at a world
+position as a `CellState { solid, air }`, or `None` for a chunk that is not
+loaded, which is never kept. `CellState::FIXED_ACTOR` describes a cell held
+by a fixed actor. The closure is only called for marked cells. The paste
+uses the same rules.
+
 ## Fixed actors
 
 An `ActorConstructor` has an `anchor` (the minimum corner of the footprint,

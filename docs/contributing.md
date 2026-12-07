@@ -111,8 +111,10 @@ the tools are off meanwhile. **Paste Here** or **Enter** removes the
 temporary world and pastes at that spot as one undoable edit. **Cancel** or
 **Escape** removes it without pasting.
 
-The preview shows every cell's block, even where a schematic marker would
-keep the world's block. Fixed actors do not rotate: a turned actor keeps its
+Where a [schematic marker](schematics.md#markers) keeps the world's block,
+the preview cell is empty, so the world shows through. Every other cell
+shows the block the paste writes. The preview is worked out again each
+time the paste moves, turns or mirrors, and after an undo or redo. Fixed actors do not rotate: a turned actor keeps its
 size (see [Schematics](schematics.md#rotating-and-mirroring)).
 
 Drag with the right mouse button to pan, drag with the middle button to
