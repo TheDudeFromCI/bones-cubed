@@ -803,9 +803,11 @@ fn marked_actors_and_chunks_are_deleted() {
     assert!(app.world().get_entity(kept).is_ok());
 
     delete(&mut app, upper_chunk);
-    wait_for(&mut app, "chunk row deleted", || {
-        count_rows(&db, "SELECT count(*) FROM chunks") == 2
+    // Wait for the app to apply the worker's reply to its chunk index.
+    spin(&mut app, |ecs| {
+        !ecs.get::<SqliteWorld>(world).unwrap().contains_chunk(upper)
     });
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM chunks"), 2);
     assert!(!actor_row_exists(&db, child_uuid));
     assert!(
         !actor_row_exists(&db, door_uuid),
@@ -815,20 +817,7 @@ fn marked_actors_and_chunks_are_deleted() {
     assert!(app.world().get_entity(free).is_ok());
     assert!(app.world().get_entity(door).is_err());
     assert!(app.world().get_entity(lower_chunk).is_ok());
-    // The index updates when the app reads the deletion's result, which can
-    // be a frame after the row is gone.
-    let start = Instant::now();
-    while file_ref(&app).contains_chunk(upper) {
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "timed out: chunk index updated"
-        );
-        thread::sleep(Duration::from_millis(2));
-        app.update();
-    }
-    let file = file_ref(&app);
-    assert!(!file.contains_chunk(upper));
-    assert!(file.contains_chunk(lower));
+    assert!(file_ref(&app).contains_chunk(lower));
     assert!(
         matches!(load(&mut app, upper), Err(WorldFileError::MissingChunk(pos)) if pos == upper)
     );
