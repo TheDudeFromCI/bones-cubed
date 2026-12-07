@@ -2,6 +2,7 @@ mod actions;
 mod block_icons;
 mod clipboard;
 mod document;
+mod layer_slice;
 mod new_world;
 mod options;
 mod palette;
@@ -17,6 +18,7 @@ use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
+use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::picking::B3Camera;
 use document::{Dialog, Editor, choose_world, update_document};
@@ -81,6 +83,7 @@ fn main() {
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
         .init_resource::<clipboard::Clipboard>()
+        .init_resource::<layer_slice::LayerSlice>()
         .add_observer(tools::make_chunks_pickable)
         .add_systems(Startup, setup)
         .add_systems(
@@ -89,6 +92,11 @@ fn main() {
                 choose_world,
                 update_document,
                 schematic_doc::update_schematic,
+                layer_slice::controls,
+                layer_slice::sync
+                    .after(WorldSystemSets::SyncFixedActors)
+                    .before(WorldSystemSets::FindDirtyChunks),
+                layer_slice::forward_hover.after(WorldSystemSets::UpdateHover),
                 schematic_doc::show_layer_palette,
                 palette::build_palette,
                 block_icons::render_icons,
@@ -188,7 +196,15 @@ fn orbit_camera(focus: Vec3) -> PanOrbitCamera {
     }
 }
 
-fn update_toolbar(editor: Res<Editor>, mut toolbar: Single<&mut NekoUITree>) {
+fn update_toolbar(
+    editor: Res<Editor>,
+    slice: Res<layer_slice::LayerSlice>,
+    mut toolbar: Single<&mut NekoUITree>,
+) {
+    if slice.is_changed() {
+        toolbar.set_var("slice-enabled", slice.enabled);
+        toolbar.set_var("slice-height", slice.height.to_string());
+    }
     if editor.is_changed() {
         toolbar.set_var("busy", editor.is_busy());
         toolbar.set_var("world-open", editor.idle_world().is_some());
@@ -366,6 +382,15 @@ mod tests {
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        let sliced = set(
+            &mut app,
+            vec![
+                ("slice-enabled", Value::from(true)),
+                ("slice-height", Value::from("-3")),
+            ],
+        );
+        assert!(sliced > open, "Layer Slice shows its height field");
+        set(&mut app, vec![("slice-enabled", Value::from(false))]);
         for icon in [&icon, &actor_icon] {
             assert!(
                 app.world_mut()

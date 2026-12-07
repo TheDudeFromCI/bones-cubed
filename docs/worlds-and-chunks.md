@@ -89,6 +89,13 @@ Spawning or despawning a chunk invalidates culling along the shared borders
 and marks its rendered neighbours for remeshing. Border culling also refreshes
 when a neighbouring block asset needed for culling finishes loading.
 
+`ChunkRenderNeighbour` overrides one neighbour for meshing. The override
+can name a chunk in another world or treat the edge as air. Mark the
+`RenderedChunk` dirty when changing an override or its neighbour. When
+removing the override, also call `BChunkCulling::invalidate_edge` on the
+affected face. `RenderOnlyChunk` skips fixed actor synchronization for a
+visual copy of block data.
+
 ## Editing blocks
 
 | API | When to use |
