@@ -83,7 +83,7 @@ not listed.
 | **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
 | **Flood fill** | Replaces the clicked block, and every block like it joined to it by a face, with the selected block. Inside the selection, the fill stays in it. Otherwise it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and does not create chunks. |
 | **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
-| **Line** | Drag from one block to another to draw a one block thick line between them with the selected block. Scroll while dragging to raise or lower its far end. |
+| **Line** | Drag from one block to another to draw a line between them with the selected block. While dragging, scroll to raise or lower its far end, hold **Ctrl** and scroll to raise or lower both ends, or hold **Alt** and scroll to make it thicker or thinner, from 1 to 16 blocks. Thick lines are round across and at their ends. |
 | **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
 
 Shape tools have three modes, shown under the shapes in the rail while one

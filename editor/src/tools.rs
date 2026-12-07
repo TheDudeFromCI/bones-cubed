@@ -22,7 +22,7 @@ use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
-use crate::actions::{FloodFill, Line, flood_bounds};
+use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
 use crate::palette::{Palette, PaletteEntry};
@@ -248,8 +248,19 @@ fn target(hovered: Hover, erase: bool) -> BlockPos {
     }
 }
 
+/// What the mouse wheel changes while dragging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wheel {
+    /// The height of a shape, or of a line's far end.
+    Height,
+    /// The height of both ends of a line.
+    BothEnds,
+    /// The thickness of a line.
+    Thickness,
+}
+
 /// A shape being dragged out.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 struct Drag {
     anchor: BlockPos,
     end: BlockPos,
@@ -257,8 +268,15 @@ struct Drag {
     /// Blocks added above (positive) or below (negative) the dragged area
     /// with the mouse wheel.
     extra: i32,
+    /// Blocks both ends of a line are raised (positive) or lowered
+    /// (negative) by.
+    lift: i32,
+    /// How many blocks thick a line is.
+    thickness: u32,
     /// Scrolled lines not yet turned into a step.
     scroll: f32,
+    /// The line for the drag as it is, kept while it does not change.
+    line: Option<Line>,
 }
 
 impl Drag {
@@ -268,44 +286,82 @@ impl Drag {
             end: pos,
             erase,
             extra: 0,
+            lift: 0,
+            thickness: 1,
             scroll: 0.0,
+            line: None,
         }
     }
 
-    /// Adds scrolled lines. Each whole line raises the top by one block, or,
-    /// scrolling down, lowers it back to the dragged area and then lowers
-    /// the bottom. Returns whether the shape changed.
-    fn scroll(&mut self, lines: f32) -> bool {
+    /// Moves the end of the drag.
+    fn set_end(&mut self, end: BlockPos) {
+        if end != self.end {
+            self.end = end;
+            self.line = None;
+        }
+    }
+
+    /// Adds scrolled lines. For [`Wheel::Height`], each whole line raises
+    /// the top by one block, or, scrolling down, lowers it back to the
+    /// dragged area and then lowers the bottom. Returns whether the shape
+    /// changed.
+    fn scroll(&mut self, lines: f32, wheel: Wheel) -> bool {
         self.scroll += lines;
         let steps = self.scroll.trunc();
         self.scroll -= steps;
-        self.extra += steps as i32;
-        steps != 0.0
+        let steps = steps as i32;
+        if steps == 0 {
+            return false;
+        }
+        match wheel {
+            Wheel::Height => self.extra += steps,
+            Wheel::BothEnds => self.lift += steps,
+            Wheel::Thickness => {
+                let thickness =
+                    (self.thickness as i32 + steps).clamp(1, MAX_LINE_THICKNESS as i32) as u32;
+                if thickness == self.thickness {
+                    return false;
+                }
+                self.thickness = thickness;
+            }
+        }
+        self.line = None;
+        true
     }
 
     fn bounds(&self) -> BlockBox {
         shape_bounds(self.anchor, self.end, self.extra)
     }
 
-    /// The far end of a line: where the drag ends, raised or lowered by
-    /// the wheel.
-    fn line_end(&self) -> BlockPos {
-        BlockPos(*self.end + IVec3::Y * self.extra)
+    /// The line for this drag: from where it started to where it ends,
+    /// with both ends lifted, the far end raised or lowered, and the
+    /// thickness set with the wheel.
+    fn line(&mut self) -> Line {
+        self.line
+            .get_or_insert_with(|| {
+                let lift = IVec3::Y * self.lift;
+                Line::new(
+                    BlockPos(*self.anchor + lift),
+                    BlockPos(*self.end + lift + IVec3::Y * self.extra),
+                    self.thickness,
+                )
+            })
+            .clone()
     }
 
     /// What a drawing tool fills for this drag.
-    fn shape(&self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
+    fn shape(&mut self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
         match tool {
-            Tool::Line => Some(Box::new(Line::new(self.anchor, self.line_end()))),
+            Tool::Line => Some(Box::new(self.line())),
             tool => tool_shape(tool, mode, self.bounds()),
         }
     }
 
     /// The size of the drag, for the status bar.
-    fn describe(&self, tool: Tool) -> String {
+    fn describe(&mut self, tool: Tool) -> String {
         if tool == Tool::Line {
-            let length = Line::new(self.anchor, self.line_end()).len();
-            format!("Line of {length} blocks")
+            let blocks = self.line().len();
+            format!("Line of {blocks} blocks, {} thick", self.thickness)
         } else {
             let size = self.bounds().size();
             format!("{} x {} x {} blocks", size.x, size.y, size.z)
@@ -509,13 +565,21 @@ pub(crate) fn use_tools(
     // Shapes are dragged out with the left button.
     if let Some(drag) = &mut state.drag {
         if let Some(hovered) = hovered {
-            drag.end = target(hovered, drag.erase);
+            drag.set_end(target(hovered, drag.erase));
         }
-        if drag.scroll(lines) {
+        // A line's wheel also sets its thickness, or lifts both its ends.
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let wheel = match tools.tool {
+            Tool::Line if alt => Wheel::Thickness,
+            Tool::Line if ctrl => Wheel::BothEnds,
+            _ => Wheel::Height,
+        };
+        if drag.scroll(lines, wheel) {
             editor.status = drag.describe(tools.tool);
         }
         if !mouse.pressed(MouseButton::Left) {
-            let drag = state.drag.take().unwrap();
+            let mut drag = state.drag.take().unwrap();
             let bounds = drag.bounds();
             if tools.tool == Tool::Select {
                 clipboard.selection = Some(bounds);
@@ -620,7 +684,7 @@ pub(crate) fn use_tools(
     }
 
     // The outline of what a click or drag would change.
-    let preview = match state.drag {
+    let preview = match &mut state.drag {
         Some(drag) if tools.tool == Tool::Select => {
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
             Some((shape, false))
@@ -709,22 +773,44 @@ mod tests {
             (4.0, IVec3::new(1, 2, 3), IVec3::new(10, 4, 10)),
         ];
         for (lines, min, max) in steps {
-            assert!(drag.scroll(lines));
+            assert!(drag.scroll(lines, Wheel::Height));
             assert_eq!(corners(&drag), (min, max), "after {lines}");
         }
     }
 
     #[test]
+    fn the_wheel_thickens_lines_and_lifts_both_ends() {
+        let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
+        drag.set_end(BlockPos::new(8, 0, 0));
+        assert_eq!(drag.line().len(), 9);
+        assert!(drag.scroll(2.0, Wheel::Thickness));
+        assert_eq!(drag.thickness, 3);
+        assert!(drag.line().contains(BlockPos::new(4, 1, 1)));
+        // It is never thinner than one block.
+        assert!(drag.scroll(-5.0, Wheel::Thickness));
+        assert!(!drag.scroll(-1.0, Wheel::Thickness));
+        assert_eq!(drag.thickness, 1);
+
+        // Both ends rise together; the far end rises on its own.
+        assert!(drag.scroll(3.0, Wheel::BothEnds));
+        assert!(drag.scroll(2.0, Wheel::Height));
+        let line = drag.line();
+        assert!(line.contains(BlockPos::new(0, 3, 0)));
+        assert!(line.contains(BlockPos::new(8, 5, 0)));
+        assert!(!line.contains(BlockPos::new(0, 0, 0)));
+    }
+
+    #[test]
     fn partial_scrolls_add_up_to_steps() {
         let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
-        assert!(!drag.scroll(0.4));
-        assert!(!drag.scroll(0.4));
-        assert!(drag.scroll(0.4));
+        assert!(!drag.scroll(0.4, Wheel::Height));
+        assert!(!drag.scroll(0.4, Wheel::Height));
+        assert!(drag.scroll(0.4, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
         // 0.2 left over, minus 1.5: one step down, -0.3 left over.
-        assert!(drag.scroll(-1.5));
+        assert!(drag.scroll(-1.5, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::ONE);
-        assert!(drag.scroll(-0.8));
+        assert!(drag.scroll(-0.8, Wheel::Height));
         assert_eq!(drag.bounds().size(), UVec3::new(1, 2, 1));
         assert_eq!(drag.bounds().min(), BlockPos::new(0, -1, 0));
     }
