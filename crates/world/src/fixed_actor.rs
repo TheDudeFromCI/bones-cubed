@@ -120,6 +120,11 @@ impl FixedActorTypes {
         self.actors.get(&block.id()).map(|(actor, _)| actor)
     }
 
+    /// Gets the backing block of a registered actor definition.
+    pub fn marker(&self, actor: &Handle<Actor>) -> Option<&Handle<Block>> {
+        self.markers.get(&actor.id())
+    }
+
     /// Gets the footprint of a fixed actor's backing block.
     pub fn size(&self, block: &Handle<Block>) -> Option<UVec3> {
         self.actors.get(&block.id()).map(|(_, size)| *size)

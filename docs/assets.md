@@ -8,6 +8,7 @@ Bones³ provides these asset loaders for Bevy's `AssetServer`.
 | `.block`   | `Block`           | RON                        | `bones-cubed-block`     |
 | `.pack`    | `Pack`            | RON                        | `bones-cubed-world`     |
 | `.actor`   | `Actor`           | RON                        | `bones-cubed-actor`     |
+| `.b3schem` | `Schematic`       | Binary                     | `bones-cubed-schematic` |
 | `.bbmodel` | `BlockbenchModel` | Blockbench project JSON    | `bones-cubed-blockbench`|
 
 ## Pack layout and content IDs
@@ -227,6 +228,15 @@ startup from `embedded://bones3/bones3.pack`. It provides
 `bones_cubed::world::builtin::BuiltinContent` resource, available from the
 first update: `pack()` and `air()`. SQLite worlds use this air block by
 default. Do not name another pack `bones3`.
+
+---
+
+## Schematics (`.b3schem`)
+
+Schematics are binary, not RON: a header with magic bytes and a format
+version, then a zlib-compressed body of block content IDs, cells, markers and
+actor constructors. See [Schematics](schematics.md#format) for the layout.
+They are not listed in packs; load them by path.
 
 ---
 

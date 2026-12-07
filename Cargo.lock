@@ -2101,6 +2101,7 @@ dependencies = [
  "bones-cubed-block",
  "bones-cubed-common",
  "bones-cubed-edit",
+ "bones-cubed-schematic",
  "bones-cubed-tileset",
  "bones-cubed-world",
  "crossbeam-channel",
@@ -2194,6 +2195,21 @@ dependencies = [
  "bones-cubed",
  "neko-maid",
  "rfd",
+]
+
+[[package]]
+name = "bones-cubed-schematic"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "bones-cubed-actor",
+ "bones-cubed-block",
+ "bones-cubed-common",
+ "bones-cubed-edit",
+ "bones-cubed-world",
+ "flate2",
+ "semver",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

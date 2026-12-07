@@ -18,10 +18,11 @@ use bevy::prelude::*;
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::ActorUuid;
 use bones_cubed::block::asset::Block;
-use bones_cubed::edit::edit::{PlaceFixedActor, RegionModify, RemoveFixedActor};
+use bones_cubed::edit::edit::{Edit, EditContext, PlaceFixedActor, RegionModify, RemoveFixedActor};
 use bones_cubed::edit::filter::{Replace, SingleBlock, WeightedMix};
 use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue, EditSummary};
 use bones_cubed::edit::shape::{BlockBox, Cuboid, Sphere};
+use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
 use bones_cubed::world::pack::Pack;
@@ -455,6 +456,65 @@ fn fixed_actors_are_placed_removed_and_restored_across_chunks() {
     // Marker blocks are not written by region edits.
     let id = queue(&mut app, world).push(RegionModify::single(BlockPos::new(1, 1, 1), door));
     assert_eq!(applied(&mut app, world, id).changed, 0);
+}
+
+/// Removes the fixed actor at a cell, then writes a block where it stood.
+struct ReplaceActor {
+    pos: BlockPos,
+    block: Handle<Block>,
+}
+
+impl Edit for ReplaceActor {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.remove_fixed_actor(self.pos);
+        writer.set_block(self.pos, &self.block);
+    }
+}
+
+#[test]
+fn undo_restores_an_actor_whose_cells_the_edit_wrote() {
+    let mut app = application();
+    let world = world_with_chunks(&mut app, &[ChunkPos::new(0, 0, 0)]);
+    let (door, dirt, air) = (door(&mut app), block(&app, "dirt"), air(&app));
+    let (bottom, top) = (BlockPos::new(2, 2, 2), BlockPos::new(2, 3, 2));
+    let id = queue(&mut app, world).push(PlaceFixedActor {
+        anchor: bottom,
+        block: door.clone(),
+    });
+    applied(&mut app, world, id);
+    app.update();
+
+    let id = queue(&mut app, world).push(ReplaceActor {
+        pos: bottom,
+        block: dirt.clone(),
+    });
+    assert_eq!(applied(&mut app, world, id).changed, 2);
+    app.update();
+    assert_eq!(get(&app, world, bottom), Some(dirt.clone()));
+    assert_eq!(get(&app, world, top), Some(air.clone()));
+    assert_eq!(actor_at(&app, world, top), None);
+
+    // The dirt goes first, so the door fits again.
+    queue(&mut app, world).undo();
+    assert!(matches!(
+        event(&mut app, world),
+        EditEvent::Undone(_, EditSummary { changed: 2, .. })
+    ));
+    app.update();
+    let door_actor = actor_at(&app, world, bottom).expect("the door is back");
+    assert_eq!(actor_at(&app, world, top), Some(door_actor));
+
+    // Redo removes the door before writing the dirt.
+    queue(&mut app, world).redo();
+    event(&mut app, world);
+    app.update();
+    assert_eq!(get(&app, world, bottom), Some(dirt));
+    assert_eq!(actor_at(&app, world, bottom), None);
+    assert_eq!(actor_at(&app, world, top), None);
 }
 
 #[test]
