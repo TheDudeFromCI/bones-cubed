@@ -46,8 +46,9 @@ needs but the editor lacks are an error.
 
 **New World** opens a dialog for a finite world: its size in chunks
 (centered on the origin along X and Z, from `y = 0` up), a floor block and
-floor height, and whether chunks are locked. **Create...** then asks for an
-unused file name. The world's size is saved as `bones3.max-world-size`, the
+floor height, and whether chunks are locked. **Create...** then asks for a
+file name. Choosing an existing file, and confirming, replaces it and its
+SQLite journal files. The world's size is saved as `bones3.max-world-size`, the
 floor as a `flat` generator, and every chunk is created and saved right
 away.
 

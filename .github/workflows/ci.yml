@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  format:
+    name: Formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install nightly rustfmt
+        run: rustup toolchain install nightly --profile minimal --component rustfmt
+
+      - name: Check formatting
+        run: cargo +nightly fmt --all -- --check
+
+  test:
+    name: ${{ matrix.configuration }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - configuration: All features
+            cargo-features: --all-features
+            render: true
+          # The editor is a desktop app: it always needs windowing and
+          # rendering, so only the all-features job builds it.
+          - configuration: Headless with SQLite
+            cargo-features: --no-default-features --features sqlite --exclude bones-cubed-editor
+            render: false
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        run: rustup update stable --no-self-update
+
+      - name: Install Bevy system dependencies
+        if: matrix.render
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libffi-dev
+
+      - name: Run workspace tests
+        run: cargo +stable test --locked --workspace ${{ matrix.cargo-features }}
