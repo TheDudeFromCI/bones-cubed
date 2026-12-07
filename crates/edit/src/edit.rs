@@ -1,0 +1,119 @@
+//! Edits: one change to a world, applied once its chunks are ready.
+
+use bevy::prelude::*;
+use bones_cubed_block::asset::Block;
+use bones_cubed_world::fixed_actor::FixedActorTypes;
+use bones_cubed_world::pos::{BlockPos, ChunkPos};
+
+use crate::filter::{Filter, SingleBlock};
+use crate::shape::{BlockBox, Cuboid, Shape};
+use crate::writer::EditWriter;
+
+/// What an edit can read while it works out its chunks.
+pub struct EditContext<'a> {
+    pub fixed_types: &'a FixedActorTypes,
+}
+
+/// One change to a world. One edit is one undo entry, whatever its size.
+///
+/// Queue edits with [`EditQueue::push`](crate::queue::EditQueue::push).
+/// Implement this trait to add an action.
+pub trait Edit: Send + Sync + 'static {
+    /// Every chunk the edit may change. The queue loads or creates them
+    /// before [`Self::apply`] runs. Chunks that cannot be loaded or created
+    /// are clipped: writes to them are skipped.
+    fn chunks(&self, context: &EditContext) -> Vec<ChunkPos>;
+
+    /// Makes the change. Every write goes through the writer, which records
+    /// it for undo.
+    fn apply(&self, writer: &mut EditWriter);
+}
+
+/// Fills a region: for each block of the shape, the filter picks the new
+/// block. This is the core edit; tools are built from shapes and filters.
+pub struct RegionModify {
+    shape: Box<dyn Shape>,
+    filter: Box<dyn Filter>,
+}
+
+impl RegionModify {
+    pub fn new(shape: impl Shape, filter: impl Filter) -> Self {
+        Self {
+            shape: Box::new(shape),
+            filter: Box::new(filter),
+        }
+    }
+
+    /// Sets one block.
+    pub fn single(pos: BlockPos, block: Handle<Block>) -> Self {
+        Self::new(Cuboid(BlockBox::single(pos)), SingleBlock(block))
+    }
+
+    /// The shape this edit fills.
+    pub fn shape(&self) -> &dyn Shape {
+        &*self.shape
+    }
+}
+
+impl Edit for RegionModify {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        let bounds = self.shape.bounds();
+        bounds
+            .chunks()
+            .filter(|chunk| {
+                bounds
+                    .intersect_chunk(*chunk)
+                    .is_some_and(|part| part.blocks().any(|pos| self.shape.contains(pos)))
+            })
+            .collect()
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        let bounds = self.shape.bounds();
+        // Chunk by chunk, so each chunk's writes happen together.
+        for chunk in bounds.chunks() {
+            let Some(part) = bounds.intersect_chunk(chunk) else {
+                continue;
+            };
+            for pos in part.blocks() {
+                if self.shape.contains(pos) {
+                    writer.modify(pos, |current| self.filter.block(pos, current));
+                }
+            }
+        }
+    }
+}
+
+/// Places a registered fixed actor with its anchor (minimum corner) at
+/// `anchor`. Nothing happens if a cell of its footprint is not air.
+pub struct PlaceFixedActor {
+    pub anchor: BlockPos,
+    /// The actor's marker block from [`FixedActorTypes`].
+    pub block: Handle<Block>,
+}
+
+impl Edit for PlaceFixedActor {
+    fn chunks(&self, context: &EditContext) -> Vec<ChunkPos> {
+        let size = context.fixed_types.size(&self.block).unwrap_or(UVec3::ONE);
+        let max = BlockPos(*self.anchor + size.as_ivec3() - IVec3::ONE);
+        BlockBox::from_corners(self.anchor, max).chunks().collect()
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.place_fixed_actor(self.anchor, &self.block);
+    }
+}
+
+/// Removes the fixed actor occupying a cell, and deletes it from the world
+/// file. Its footprint becomes the blocks it replaced.
+pub struct RemoveFixedActor(pub BlockPos);
+
+impl Edit for RemoveFixedActor {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.0.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.remove_fixed_actor(self.0);
+    }
+}

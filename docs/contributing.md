@@ -3,11 +3,125 @@
 ## Building
 
 ```sh
-cargo build                     # whole workspace
+cargo build --workspace         # whole workspace
 cargo build --features gizmos   # include the debug gizmos
 ```
 
 Bones³ uses Rust **edition 2024** and **Bevy 0.20**.
+
+The dev profile in `Cargo.toml` keeps line tables for the workspace crates
+(file and line numbers in panics and backtraces) and drops debug info for
+dependencies. This keeps `target/` small, since every test and example links
+all of Bevy. To inspect variables in a debugger, turn full debug info back on
+for one build:
+
+```sh
+cargo build --config 'profile.dev.debug=true'
+```
+
+## Running the world editor
+
+```sh
+cargo run -p bones-cubed-editor -- --packs assets
+```
+
+The editor loads packs from a folder with one subfolder per pack, such as
+`terrain/terrain.pack`, registered as the `packs://` asset source. It
+defaults to `./packs` in the current working directory; `--packs assets`
+uses this repository's sample packs. Its own UI assets are in
+`editor/assets/`.
+
+| Option | Effect |
+| ------ | ------ |
+| `--packs <dir>` | Folder to load packs from. Default `./packs`. |
+| `--no-auto-save` | Turns auto-save off. By default, changes are saved 2 seconds after the latest one, and at least every 30 seconds. |
+| `--history <n>` | Edits kept for undo. Default 256. |
+| `-h`, `--help` | Prints the options. |
+
+Use **Open World** to load a SQLite world and every chunk it has. Opening
+another file closes the current world first. If the editor has packs the
+world's manifest does not list, it asks before opening, because saving
+content from them adds them to the manifest. Packs or content the world
+needs but the editor lacks are an error.
+
+**New World** opens a dialog for a finite world: its size in chunks
+(centered on the origin along X and Z, from `y = 0` up), a floor block and
+floor height, and whether chunks are locked. **Create...** then asks for a
+file name. Choosing an existing file, and confirming, replaces it and its
+SQLite journal files. The world's size is saved as `bones3.max-world-size`, the
+floor as a `flat` generator, and every chunk is created and saved right
+away.
+
+**Ctrl+S** saves the open world. An indicator at the bottom of the window
+shows a spinner with "Saving" while changes wait for a save or are being
+written, then "Saved", which fades after a few seconds. With
+`--no-auto-save` it only appears for saves started with **Ctrl+S**. A
+failed save shows its error for a few seconds.
+
+### Editing
+
+Once a world is open, the toolbar shows the tools and a palette panel
+appears on the right. The palette lists the blocks and fixed actors of the
+loaded packs, grouped by pack. Its search box filters by name or pack. Empty
+blocks, such as air, and dynamic actors are not listed.
+
+| Tool | Left click or drag |
+| ---- | ------------------ |
+| **Place** | Places the selected block or fixed actor against the face under the pointer. |
+| **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
+| **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
+| **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
+| **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
+
+Shape tools have three modes: **Fill**, **Hollow** (a one block thick
+surface) and **Walls** (one block thick sides, open at the top and bottom).
+While dragging, scroll up to raise the shape's top by one block per step.
+Scrolling down lowers the top back to the dragged area, then lowers the
+bottom, and scrolling up again raises the bottom first. The camera does not
+zoom during a drag, and the status line shows the shape's size. Shapes
+cannot be filled with fixed actors.
+
+Hold **Shift** to erase with **Place** or a shape tool. An outline shows
+what a click or drag changes: white to place, red to erase, yellow to pick.
+**Escape** cancels a drag.
+
+**Ctrl+Z** undoes the latest edit, and **Ctrl+Shift+Z** or **Ctrl+Y** redoes
+it. The toolbar reports undo and redo, and the blocks an edit skipped
+because they were outside the world or in chunks that could not load. Keyboard shortcuts are ignored while the search
+box has focus.
+
+### Copying and pasting
+
+The selection is outlined in blue. **Escape** clears it.
+
+| Action | Key | Does |
+| ------ | --- | ---- |
+| **Copy** | **Ctrl+C** | Copies the selection, with the fixed actors whose whole footprint is inside it. |
+| **Cut** | **Ctrl+X** | Copies the selection, then clears it to air, fixed actors included, as one undoable edit. |
+| **Paste** | **Ctrl+V** | Starts lining up the copied blocks. |
+| **Save Schematic...** | | Saves the selection as a `.b3schem` file. |
+| **Load Schematic...** | | Opens a `.b3schem` file, makes it the copied blocks, and starts lining it up. Its packs must be loaded with compatible versions. |
+
+A paste first shows as a temporary second world, outlined in green, in front
+of the block under the pointer (or at the selection, or where the blocks
+were copied from). The paste panel moves it one block at a time along X, Y
+and Z, rotates it a quarter turn left or right around its center, and
+mirrors it along X, Y or Z. Clicking a block moves the paste in front of it;
+the tools are off meanwhile. **Paste Here** or **Enter** removes the
+temporary world and pastes at that spot as one undoable edit. **Cancel** or
+**Escape** removes it without pasting.
+
+The preview shows every cell's block, even where a schematic marker would
+keep the world's block. Fixed actors do not rotate: a turned actor keeps its
+size (see [Schematics](schematics.md#rotating-and-mirroring)).
+
+Drag with the right mouse button to pan, drag with the middle button to
+orbit, and scroll to zoom.
+
+On Linux the file chooser uses an XDG desktop portal, or Zenity without
+one. Packs that use custom materials
+need their material plugins registered in the editor, just as they do in a
+game.
 
 ## Running the examples
 
@@ -53,6 +167,7 @@ cargo +nightly fmt --all
 assets/        Example assets: blocks, tilesets, actors, shaders
 crates/        Workspace sub-crates (see architecture.md)
 docs/          This documentation
+editor/        Desktop world editor and its UI assets
 examples/      Runnable examples
 src/           Top-level `bones-cubed` crate (plugin + re-exports)
 tests/         Integration tests

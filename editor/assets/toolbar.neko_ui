@@ -1,0 +1,451 @@
+import "neko://number-spinner";
+import "neko://dropdown";
+import "neko://loading-spinner";
+import "neko://selector";
+import "neko://scroll-pane";
+
+var world-name = "No world open";
+var status = "";
+var busy = false;
+// The panel under the toolbar: "", "new-world" or "unlisted-packs".
+var dialog = "";
+
+// New world settings, set by the editor when the dialog opens.
+var new-width = 5;
+var new-height = 2;
+var new-depth = 5;
+var new-floor-height = 1;
+var new-floor-block = null;
+var new-lock-chunks = false;
+var floor-blocks = [];
+
+// Whether a world is open and ready for editing.
+var world-open = false;
+
+// The tools, set by the editor.
+var tool = "place";
+var shape-mode = "fill";
+
+// The palette: `[{ name, items: [{ index, label, fixed }] }]`.
+var palette-groups = [];
+var palette-selected = null;
+var palette-label = "Nothing selected";
+
+// The clipboard, set by the editor.
+var has-selection = false;
+var has-clipboard = false;
+var pasting = false;
+var paste-info = "";
+
+// Pack names the world being opened does not list.
+var unlisted-packs = "";
+
+// The save indicator: "", "saving", "saved" or "failed".
+var save-state = "";
+var save-text = "";
+var save-opacity = 0;
+
+style button +tool {
+  padding: 9px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 5px;
+  background-color: #344358;
+}
+style button +tool +hover { background-color: #485e78; }
+style button +tool +down { background-color: #2c394b; }
+style button +tool +primary { background-color: #344f90; }
+style button +tool +primary +hover { background-color: #4165ab; }
+style button +tool +disabled { background-color: #303946; }
+style p { font-size: 14px; color: #e7edf5; }
+style p +hint { color: #b9c7d8; }
+style p +label { width: 190px; }
+
+style div +panel {
+  padding: 12px;
+  padding-left: 16px;
+  padding-right: 16px;
+  flex-direction: column;
+  row-gap: 10px;
+  align-self: flex-start;
+  margin: 12px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+style div +row {
+  align-items: center;
+  column-gap: 10px;
+}
+
+style checkbox {
+  width: 22px;
+  height: 22px;
+  border-thickness: 2px;
+  border-radius: 4px;
+  border-color: #6b7a8f;
+  justify-content: center;
+  align-items: center;
+}
+style checkbox +checked { background-color: #4165ab; border-color: #4165ab; }
+style checkbox +hover { border-color: #e7edf5; }
+
+def setting {
+  input label = "";
+  layout div {
+    class row;
+    with p { class label; text: $label; }
+    output;
+  }
+}
+
+style div +palette {
+  position: absolute;
+  top: 160px;
+  right: 12px;
+  bottom: 64px;
+  width: 240px;
+  padding: 10px;
+  flex-direction: column;
+  row-gap: 8px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+style text-input {
+  padding: 6px;
+  border-thickness: 2px;
+  border-radius: 4px;
+  border-color: #3b4a5f;
+  background-color: #0f1720;
+  font-size: 14px;
+  color: #e7edf5;
+  placeholder-color: #6b7a8f;
+}
+style text-input +focused { border-color: #4165ab; }
+style p +group { font-size: 12px; color: #8fa1b8; margin-top: 6px; }
+style button +entry {
+  padding: 5px;
+  padding-left: 8px;
+  border-radius: 4px;
+}
+style button +entry +hover { background-color: #2c394b; }
+style button +entry +selected { background-color: #344f90; }
+style p +fixed { color: #b9c7d8; }
+
+style div +paste-panel {
+  position: absolute;
+  left: 12px;
+  bottom: 64px;
+  padding: 12px;
+  padding-left: 16px;
+  padding-right: 16px;
+  flex-direction: column;
+  row-gap: 8px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+style p +short-label { width: 60px; }
+
+style div +save-indicator {
+  position: absolute;
+  bottom: 16px;
+  left: 0px;
+  right: 0px;
+  justify-content: center;
+}
+style div +save-pill {
+  align-items: center;
+  column-gap: 8px;
+  padding: 6px;
+  padding-left: 12px;
+  padding-right: 14px;
+  border-radius: 14px;
+  background-color: #17212ee6;
+}
+style p +save-saved { color: #8fd6a4; }
+style p +save-failed { color: #ff9b8f; }
+
+layout div {
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+
+  // The root covers the window. Only the panels need a background.
+  with div {
+    padding: 12px;
+    padding-left: 16px;
+    padding-right: 16px;
+    flex-direction: column;
+    row-gap: 8px;
+    background-color: #17212e;
+
+    with div {
+      class row;
+      flex-wrap: wrap;
+
+      with button {
+        class tool;
+        class primary;
+        disabled: $busy;
+        on click { emit "open"; }
+        with p { text: "Open World"; }
+      }
+      with button {
+        class tool;
+        disabled: $busy;
+        on click { emit "new"; }
+        with p { text: "New World"; }
+      }
+      with p { text: $world-name; }
+    }
+    with div if $world-open {
+      class row;
+      flex-wrap: wrap;
+      with selector {
+        name: "tool";
+        options: ["place", "erase", "pick", "select", "cube", "sphere", "cylinder", "cone"];
+        labels: {
+          place: "Place", erase: "Erase", pick: "Pick", select: "Select",
+          cube: "Cube", sphere: "Sphere", cylinder: "Cylinder", cone: "Cone"
+        };
+        value: $tool;
+      }
+      with selector if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
+        name: "shape-mode";
+        options: ["fill", "hollow", "walls"];
+        labels: { fill: "Fill", hollow: "Hollow", walls: "Walls" };
+        value: $shape-mode;
+      }
+      with p if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
+        class hint;
+        text: "Scroll while dragging to raise or lower the shape";
+      }
+      with p if $tool == "select" {
+        class hint;
+        text: "Drag to select a box, scroll to raise or lower it";
+      }
+    }
+    with div if $world-open {
+      class row;
+      flex-wrap: wrap;
+      with button {
+        class tool;
+        disabled: !$has-selection || $pasting;
+        on click { emit "copy"; }
+        with p { text: "Copy"; }
+      }
+      with button {
+        class tool;
+        disabled: !$has-selection || $pasting;
+        on click { emit "cut"; }
+        with p { text: "Cut"; }
+      }
+      with button {
+        class tool;
+        disabled: !$has-clipboard;
+        on click { emit "paste"; }
+        with p { text: "Paste"; }
+      }
+      with button {
+        class tool;
+        disabled: !$has-selection || $pasting;
+        on click { emit "save-schematic"; }
+        with p { text: "Save Schematic..."; }
+      }
+      with button {
+        class tool;
+        on click { emit "load-schematic"; }
+        with p { text: "Load Schematic..."; }
+      }
+    }
+    with p {
+      class hint;
+      text: if $world-open
+        then "Left click to use the tool  |  Shift: erase  |  Ctrl+Z / Ctrl+Shift+Z: undo / redo  |  Ctrl+C / X / V: copy, cut, paste  |  Right drag to pan  |  Middle drag to orbit"
+        else "Right drag to pan  |  Middle drag to orbit  |  Scroll to zoom";
+    }
+    with p { class hint; text: $status; }
+  }
+
+  with div if $dialog == "new-world" {
+    class panel;
+    with p { font-size: 16px; text: "New World"; }
+
+    // Sizes are in chunks of 16 blocks. The editor allows up to 64.
+    with setting {
+      label: "Width (X, chunks)";
+      with number-spinner { name: "width"; value: $new-width; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Height (Y, chunks)";
+      with number-spinner { name: "height"; value: $new-height; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Depth (Z, chunks)";
+      with number-spinner { name: "depth"; value: $new-depth; min: 1; max: 64; }
+    }
+    with setting {
+      label: "Floor block";
+      with dropdown if len($floor-blocks) > 0 {
+        name: "floor-block";
+        options: $floor-blocks;
+        value: $new-floor-block;
+      }
+      with p if len($floor-blocks) == 0 { class hint; text: "No blocks loaded"; }
+    }
+    with setting {
+      label: "Floor height (blocks)";
+      with number-spinner {
+        name: "floor-height";
+        value: $new-floor-height;
+        min: 0;
+        max: $new-height * 16;
+      }
+    }
+    with setting {
+      label: "Lock chunks";
+      with checkbox {
+        value: $new-lock-chunks;
+        class checked if $value;
+        on changed { emit { name: "lock-chunks", value: $value }; }
+        with p if $value { text: "x"; }
+      }
+    }
+    with p {
+      class hint;
+      width: 420px;
+      text: "The world is centered on the origin and cannot grow past this size. Locked chunks also stop new chunks being created inside it.";
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "create"; }
+        with p { text: "Create..."; }
+      }
+      with button {
+        class tool;
+        on click { emit "cancel"; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $dialog == "unlisted-packs" {
+    class panel;
+    with p { font-size: 16px; text: "Open this world?"; }
+    with p {
+      width: 420px;
+      text: "This world does not list these loaded packs: " + $unlisted-packs + ". Saving blocks or actors from them adds them to the world's manifest, and the world then needs them to open.";
+    }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit "continue"; }
+        with p { text: "Open"; }
+      }
+      with button {
+        class tool;
+        on click { emit "cancel"; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  with div if $world-open && $dialog == "" {
+    class palette;
+    with p { font-size: 16px; text: $palette-label; }
+    with text-input {
+      placeholder: "Search blocks...";
+      on changed { emit { name: "search", value: $value }; }
+    }
+    with scroll-pane {
+      id: "palette-scroll";
+      flex-grow: 1;
+      flex-basis: 0px;
+      with div {
+        flex-direction: column;
+        with div for local group of $palette-groups {
+          flex-direction: column;
+          with p { class group; text: $group["name"]; }
+          with button for local item of $group["items"] {
+            class entry;
+            class selected if $item["index"] == $palette-selected;
+            on click { emit { name: "palette", value: $item["index"] }; }
+            with p {
+              class fixed if $item["fixed"];
+              text: $item["label"];
+            }
+          }
+        }
+        with p if len($palette-groups) == 0 { class hint; text: "No blocks match"; }
+      }
+    }
+  }
+
+  // Lining up a paste: the schematic shows as a second world.
+  with div if $pasting && $dialog == "" {
+    class paste-panel;
+    with p { font-size: 16px; text: "Paste"; }
+    with p { class hint; text: $paste-info; }
+    with div {
+      class row;
+      with p { class short-label; text: "Move"; }
+      with button { class tool; on click { emit { name: "paste-action", value: "x-" }; } with p { text: "X-"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "x+" }; } with p { text: "X+"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "y-" }; } with p { text: "Y-"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "y+" }; } with p { text: "Y+"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "z-" }; } with p { text: "Z-"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "z+" }; } with p { text: "Z+"; } }
+    }
+    with div {
+      class row;
+      with p { class short-label; text: "Turn"; }
+      with button { class tool; on click { emit { name: "paste-action", value: "rotate-left" }; } with p { text: "Rotate Left"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "rotate-right" }; } with p { text: "Rotate Right"; } }
+    }
+    with div {
+      class row;
+      with p { class short-label; text: "Mirror"; }
+      with button { class tool; on click { emit { name: "paste-action", value: "mirror-x" }; } with p { text: "X"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "mirror-y" }; } with p { text: "Y"; } }
+      with button { class tool; on click { emit { name: "paste-action", value: "mirror-z" }; } with p { text: "Z"; } }
+    }
+    with p { class hint; text: "Click a block to move the paste in front of it"; }
+    with div {
+      class row;
+      with button {
+        class tool;
+        class primary;
+        on click { emit { name: "paste-action", value: "apply" }; }
+        with p { text: "Paste Here"; }
+      }
+      with button {
+        class tool;
+        on click { emit { name: "paste-action", value: "cancel" }; }
+        with p { text: "Cancel"; }
+      }
+    }
+  }
+
+  // Saving, then saved for a moment before it fades. Errors stay a while.
+  with div if $save-state != "" {
+    class save-indicator;
+    with div {
+      class save-pill;
+      opacity: $save-opacity;
+      with loading-spinner if $save-state == "saving" {
+        size: 14px;
+        thickness: 2px;
+        color: #8fb3e8;
+      }
+      with p {
+        class save-saved if $save-state == "saved";
+        class save-failed if $save-state == "failed";
+        text: $save-text;
+      }
+    }
+  }
+}

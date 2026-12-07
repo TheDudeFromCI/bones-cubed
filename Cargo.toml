@@ -5,8 +5,11 @@ members = [
     "crates/block",
     "crates/blockbench",
     "crates/common",
+    "crates/edit",
+    "crates/schematic",
     "crates/tileset",
     "crates/world",
+    "editor",
 ]
 resolver = "3"
 
@@ -22,6 +25,8 @@ bones-cubed-actor = { path = "crates/actor", version = "0.1.0", default-features
 bones-cubed-block = { path = "crates/block", version = "0.1.0", default-features = false }
 bones-cubed-blockbench = { path = "crates/blockbench", version = "0.1.0", default-features = false }
 bones-cubed-common = { path = "crates/common", version = "0.1.0", default-features = false }
+bones-cubed-edit = { path = "crates/edit", version = "0.1.0", default-features = false }
+bones-cubed-schematic = { path = "crates/schematic", version = "0.1.0", default-features = false }
 bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0", default-features = false }
 bones-cubed-world = { path = "crates/world", version = "0.1.0", default-features = false }
 ron = "0.12"
@@ -42,6 +47,8 @@ bevy_panorbit_camera = { version = "0.36", optional = true }
 bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
+bones-cubed-edit.workspace = true
+bones-cubed-schematic.workspace = true
 bones-cubed-tileset.workspace = true
 bones-cubed-world.workspace = true
 semver = { version = "1", optional = true }
@@ -65,6 +72,8 @@ render = [
     "bones-cubed-actor/render",
     "bones-cubed-block/render",
     "bones-cubed-common/render",
+    "bones-cubed-edit/render",
+    "bones-cubed-schematic/render",
     "bones-cubed-tileset/render",
     "bones-cubed-world/render",
 ]
@@ -72,11 +81,20 @@ sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-chan
 
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.
-gizmos = ["render", "bones-cubed-world/gizmos"]
+gizmos = ["render", "bones-cubed-edit/gizmos", "bones-cubed-world/gizmos"]
 
 # Enable the gizmos plugin with all tools enabled by default.
 # Individual tool settings can still be overridden by setting the appropriate fields in the `B3GizmosSettings` resource.
 gizmos-all = ["gizmos", "bones-cubed-world/gizmos-all"]
+
+# Keep dev builds small: every test and example links all of Bevy, and full
+# debug info makes each binary over 1 GB. Only applies when building this
+# workspace, not to projects that depend on it.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [[example]]
 name = "save_load"

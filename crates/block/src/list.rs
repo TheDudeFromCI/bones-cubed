@@ -109,14 +109,13 @@ impl BlockList {
     /// Panics if the generation ID overflows, which would require 2^32 clears,
     /// so this should never happen in practice.
     pub fn clear(&mut self) {
-        if self.generation >= u32::MAX {
-            panic!("BlockList generation ID overflow");
-        }
-
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .expect("BlockList generation ID overflow");
         self.blocks.clear();
         self.folders.clear();
         self.loaded = true;
-        self.generation += 1;
     }
 
     /// Gets the generation ID of this block list.

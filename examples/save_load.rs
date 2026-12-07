@@ -47,7 +47,7 @@ fn finish_setup(
         .id();
     let air = assets.load("terrain/blocks/air.block");
     let grass = assets.load("terrain/blocks/grass.block");
-    let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
+    let mut chunk = BChunk::new(ChunkPos::default(), air);
     for z in 0 .. 16 {
         for x in 0 .. 16 {
             chunk.set_block_unchecked(LocalPos::new(x, 0, z), &grass);
@@ -66,7 +66,7 @@ fn finish_setup(
         path.display()
     );
     let new_file = !path.exists();
-    let mut file = SqliteWorld::open(path, world, air).expect("start SQLite worker");
+    let mut file = SqliteWorld::open(path).expect("start SQLite worker");
     if new_file {
         file.set_auto_save(Some(bones_cubed::sqlite::AutoSave {
             delay: std::time::Duration::from_secs(2),
@@ -74,13 +74,13 @@ fn finish_setup(
             max_batch_size: std::num::NonZeroUsize::new(32).unwrap(),
         }));
     }
-    commands.insert_resource(file);
+    commands.entity(world).insert(file);
 }
 
 fn control_world(
     keys: Res<ButtonInput<KeyCode>>,
     demo: Option<Res<DemoWorld>>,
-    file: Option<ResMut<SqliteWorld>>,
+    file: Option<Single<&mut SqliteWorld>>,
     worlds: Query<&BWorld>,
 ) {
     let (Some(demo), Some(mut file)) = (demo, file) else {
@@ -98,7 +98,7 @@ fn control_world(
     }
 }
 
-fn report_events(file: Option<ResMut<SqliteWorld>>) {
+fn report_events(file: Option<Single<&mut SqliteWorld>>) {
     let Some(mut file) = file else {
         return;
     };
@@ -107,6 +107,7 @@ fn report_events(file: Option<ResMut<SqliteWorld>>) {
             WorldFileEvent::Opened(result) => info!("Open result: {result:?}"),
             WorldFileEvent::Saved(_, result) => info!("Save result: {result:?}"),
             WorldFileEvent::Unloaded(_, result) => info!("Unload result: {result:?}"),
+            WorldFileEvent::Closed(_, result) => info!("Close result: {result:?}"),
             WorldFileEvent::Loaded(_, result) => info!("Load result: {result:?}"),
             WorldFileEvent::FixedActorFailed(_, error) => error!("{error}"),
         }

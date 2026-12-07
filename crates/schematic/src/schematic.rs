@@ -1,0 +1,569 @@
+//! The [`Schematic`] asset: a box of blocks with markers and fixed actor
+//! constructors.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bevy::asset::{UntypedAssetId, VisitAssetDependencies};
+use bevy::prelude::*;
+use bones_cubed_actor::asset::Actor;
+use bones_cubed_block::asset::Block;
+use bones_cubed_common::ContentId;
+use bones_cubed_edit::shape::Axis;
+use bones_cubed_world::fixed_actor::FixedActorTypes;
+use bones_cubed_world::pack::{ContentRegistry, version_is_compatible};
+
+use crate::format::{ActorConstructorData, MAX_PALETTE, SchematicError, SchematicFile, cell_count};
+use crate::marker::SchematicMarker;
+
+/// A fixed actor to create when a schematic is pasted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActorConstructor {
+    /// The minimum corner of its footprint, from the schematic's minimum
+    /// corner.
+    pub anchor: UVec3,
+    /// Its footprint when the schematic was made. Pasting uses the size the
+    /// actor is registered with in
+    /// [`FixedActorTypes`].
+    pub size: UVec3,
+    pub actor: Handle<Actor>,
+}
+
+/// A box of blocks that acts like one large chunk, with an optional
+/// [`SchematicMarker`] per cell and the fixed actors to create.
+///
+/// Positions are from the minimum corner, `0 ..size` on each axis. Load one
+/// from a `.b3schem` file with the asset server, or convert a
+/// [`SchematicFile`] with [`Self::from_file`].
+#[derive(Debug, Clone, TypePath)]
+#[type_path = "bones_cubed::schematic"]
+pub struct Schematic {
+    size: UVec3,
+    palette: Vec<Handle<Block>>,
+    lookup: HashMap<AssetId<Block>, u16>,
+    cells: Vec<u16>,
+    markers: Vec<Option<SchematicMarker>>,
+    actors: Vec<ActorConstructor>,
+}
+
+impl Asset for Schematic {}
+
+impl VisitAssetDependencies for Schematic {
+    fn visit_dependencies(&self, visit: &mut impl FnMut(UntypedAssetId)) {
+        for block in &self.palette {
+            visit(block.id().untyped());
+        }
+        for actor in &self.actors {
+            visit(actor.actor.id().untyped());
+        }
+    }
+}
+
+impl Schematic {
+    /// A schematic filled with one block, with no markers or actors.
+    ///
+    /// Panics if a dimension is zero or the size has more than
+    /// [`MAX_CELLS`](crate::format::MAX_CELLS) cells.
+    pub fn new(size: UVec3, fill: Handle<Block>) -> Self {
+        let cells = cell_count(size).unwrap_or_else(|error| panic!("{error}"));
+        Self {
+            size,
+            lookup: HashMap::from([(fill.id(), 0)]),
+            palette: vec![fill],
+            cells: vec![0; cells],
+            markers: vec![None; cells],
+            actors: Vec::new(),
+        }
+    }
+
+    /// The number of cells along each axis.
+    pub fn size(&self) -> UVec3 {
+        self.size
+    }
+
+    /// The blocks the cells point to. It may hold blocks no cell uses any
+    /// more; [`Self::to_file`] leaves those out.
+    pub fn palette(&self) -> &[Handle<Block>] {
+        &self.palette
+    }
+
+    fn index(&self, pos: UVec3) -> Option<usize> {
+        pos.cmplt(self.size).all().then(|| {
+            pos.x as usize
+                + self.size.x as usize * (pos.z as usize + self.size.z as usize * pos.y as usize)
+        })
+    }
+
+    /// Whether the position is inside the schematic.
+    pub fn contains(&self, pos: UVec3) -> bool {
+        pos.cmplt(self.size).all()
+    }
+
+    /// The block of a cell, or `None` outside the schematic.
+    pub fn block(&self, pos: UVec3) -> Option<&Handle<Block>> {
+        let index = self.index(pos)?;
+        Some(&self.palette[usize::from(self.cells[index])])
+    }
+
+    /// Sets the block of a cell. Returns `false` outside the schematic, or if
+    /// the palette is full (65536 blocks).
+    pub fn set_block(&mut self, pos: UVec3, block: &Handle<Block>) -> bool {
+        let Some(index) = self.index(pos) else {
+            return false;
+        };
+        let Some(entry) = self.palette_entry(block) else {
+            return false;
+        };
+        self.cells[index] = entry;
+        true
+    }
+
+    fn palette_entry(&mut self, block: &Handle<Block>) -> Option<u16> {
+        if let Some(&entry) = self.lookup.get(&block.id()) {
+            return Some(entry);
+        }
+        if self.palette.len() >= MAX_PALETTE {
+            return None;
+        }
+        let entry = self.palette.len() as u16;
+        self.palette.push(block.clone());
+        self.lookup.insert(block.id(), entry);
+        Some(entry)
+    }
+
+    /// The marker of a cell. `None` outside the schematic or without one.
+    pub fn marker(&self, pos: UVec3) -> Option<SchematicMarker> {
+        self.markers[self.index(pos)?]
+    }
+
+    /// Sets or clears the marker of a cell. Returns `false` outside the
+    /// schematic.
+    pub fn set_marker(&mut self, pos: UVec3, marker: Option<SchematicMarker>) -> bool {
+        let Some(index) = self.index(pos) else {
+            return false;
+        };
+        self.markers[index] = marker;
+        true
+    }
+
+    /// Every cell with its block and marker, in file order.
+    pub fn cells(&self) -> impl Iterator<Item = (UVec3, &Handle<Block>, Option<SchematicMarker>)> {
+        let size = self.size;
+        self.cells
+            .iter()
+            .zip(&self.markers)
+            .enumerate()
+            .map(move |(index, (&cell, &marker))| {
+                let index = index as u32;
+                let pos = UVec3::new(
+                    index % size.x,
+                    index / (size.x * size.z),
+                    index / size.x % size.z,
+                );
+                (pos, &self.palette[usize::from(cell)], marker)
+            })
+    }
+
+    /// The fixed actors to create.
+    pub fn actors(&self) -> &[ActorConstructor] {
+        &self.actors
+    }
+
+    /// Adds a fixed actor. Returns `false`, and adds nothing, if its
+    /// footprint is empty or not inside the schematic.
+    pub fn push_actor(&mut self, actor: ActorConstructor) -> bool {
+        let fits = actor.size.min_element() > 0
+            && (actor.anchor.as_u64vec3() + actor.size.as_u64vec3())
+                .cmple(self.size.as_u64vec3())
+                .all();
+        if fits {
+            self.actors.push(actor);
+        }
+        fits
+    }
+
+    /// Removes and returns the actor at an index of [`Self::actors`].
+    ///
+    /// Panics if the index is out of bounds.
+    pub fn remove_actor(&mut self, index: usize) -> ActorConstructor {
+        self.actors.remove(index)
+    }
+
+    /// Registers every fixed actor of the schematic in [`FixedActorTypes`],
+    /// with the size and name from its definition, so
+    /// [`PasteSchematic`](crate::paste::PasteSchematic) can place it. Actors
+    /// whose definitions are not fixed are skipped. Returns `false` if a
+    /// definition is not loaded yet; call it again once it is.
+    pub fn register_fixed_actors(
+        &self,
+        actors: &Assets<Actor>,
+        blocks: &mut Assets<Block>,
+        fixed_types: &mut FixedActorTypes,
+    ) -> bool {
+        let mut ready = true;
+        for constructor in &self.actors {
+            match actors.get(&constructor.actor) {
+                Some(definition) if definition.is_fixed() => {
+                    fixed_types.register_sized(
+                        blocks,
+                        constructor.actor.clone(),
+                        definition.name(),
+                        definition.size(),
+                    );
+                }
+                Some(_) => {}
+                None => ready = false,
+            }
+        }
+        ready
+    }
+
+    /// Builds a schematic of another size, moving each cell with `map`.
+    fn remap(
+        &self,
+        size: UVec3,
+        map: impl Fn(UVec3) -> UVec3,
+        actor_anchor: impl Fn(&ActorConstructor) -> Option<UVec3>,
+    ) -> Self {
+        let mut out = Self {
+            size,
+            palette: self.palette.clone(),
+            lookup: self.lookup.clone(),
+            cells: self.cells.clone(),
+            markers: self.markers.clone(),
+            actors: Vec::new(),
+        };
+        for (pos, _, marker) in self.cells() {
+            let from = self.index(pos).unwrap();
+            let to = out.index(map(pos)).unwrap();
+            out.cells[to] = self.cells[from];
+            out.markers[to] = marker;
+        }
+        out.actors = self
+            .actors
+            .iter()
+            .filter_map(|actor| {
+                Some(ActorConstructor {
+                    anchor: actor_anchor(actor)?,
+                    ..actor.clone()
+                })
+            })
+            .collect();
+        out
+    }
+
+    /// The schematic turned by quarter turns around +Y. A positive turn is
+    /// counterclockwise seen from above: east (+X) turns to north (+Z).
+    ///
+    /// Fixed actors do not rotate, so each keeps its size and is moved to
+    /// the center of its turned footprint. An actor that no longer fits is
+    /// left out.
+    #[must_use]
+    pub fn rotated(&self, quarter_turns: i32) -> Self {
+        let old = self.size;
+        let turns = quarter_turns.rem_euclid(4);
+        let size = if turns % 2 == 0 {
+            old
+        } else {
+            UVec3::new(old.z, old.y, old.x)
+        };
+        let turn = move |pos: UVec3| match turns {
+            1 => UVec3::new(old.z - 1 - pos.z, pos.y, pos.x),
+            2 => UVec3::new(old.x - 1 - pos.x, pos.y, old.z - 1 - pos.z),
+            3 => UVec3::new(pos.z, pos.y, old.x - 1 - pos.x),
+            _ => pos,
+        };
+        self.remap(size, turn, |actor| {
+            let a = turn(actor.anchor);
+            let b = turn(actor.anchor + actor.size - UVec3::ONE);
+            let doubled_center = a.min(b).as_ivec3() + a.max(b).as_ivec3();
+            let anchor =
+                (doubled_center - (actor.size.as_ivec3() - IVec3::ONE)).div_euclid(IVec3::splat(2));
+            let room = size.as_ivec3() - actor.size.as_ivec3();
+            room.cmpge(IVec3::ZERO)
+                .all()
+                .then(|| anchor.clamp(IVec3::ZERO, room).as_uvec3())
+        })
+    }
+
+    /// The schematic mirrored along an axis: the cell at `x` moves to
+    /// `size.x - 1 - x` for [`Axis::X`].
+    #[must_use]
+    pub fn mirrored(&self, axis: Axis) -> Self {
+        let size = self.size;
+        let mask = match axis {
+            Axis::X => UVec3::X,
+            Axis::Y => UVec3::Y,
+            Axis::Z => UVec3::Z,
+        };
+        let flip = move |pos: UVec3, width: UVec3| {
+            let flipped = size - pos - width;
+            pos * (UVec3::ONE - mask) + flipped * mask
+        };
+        self.remap(
+            size,
+            |pos| flip(pos, UVec3::ONE),
+            |actor| Some(flip(actor.anchor, actor.size)),
+        )
+    }
+
+    /// Converts to file data, with the content ID of every block and actor
+    /// and the version of every pack they come from. Unused palette entries
+    /// are left out.
+    pub fn to_file(&self, registry: &ContentRegistry) -> Result<SchematicFile, SchematicError> {
+        let mut used = vec![None; self.palette.len()];
+        let mut palette = Vec::new();
+        let mut cells = Vec::with_capacity(self.cells.len());
+        for &cell in &self.cells {
+            let entry = &mut used[usize::from(cell)];
+            let index = match *entry {
+                Some(index) => index,
+                None => {
+                    let block = &self.palette[usize::from(cell)];
+                    let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
+                    palette.push(id.clone());
+                    let index = (palette.len() - 1) as u16;
+                    *entry = Some(index);
+                    index
+                }
+            };
+            cells.push(index);
+        }
+        let actors = self
+            .actors
+            .iter()
+            .map(|actor| {
+                Ok(ActorConstructorData {
+                    anchor: actor.anchor,
+                    size: actor.size,
+                    actor: registry
+                        .id(&actor.actor)
+                        .ok_or(SchematicError::Unregistered)?
+                        .clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, SchematicError>>()?;
+        let mut packs = BTreeMap::new();
+        let ids = palette
+            .iter()
+            .chain(actors.iter().map(|actor| &actor.actor));
+        for id in ids {
+            if !packs.contains_key(id.pack()) {
+                let version = registry
+                    .pack_version(id.pack())
+                    .ok_or_else(|| SchematicError::MissingPack(id.pack().to_owned()))?;
+                packs.insert(id.pack().to_owned(), version.clone());
+            }
+        }
+        Ok(SchematicFile {
+            size: self.size,
+            packs,
+            palette,
+            cells,
+            markers: self.markers.clone(),
+            actors,
+        })
+    }
+
+    /// Converts file data, finding each block and actor in the registry.
+    /// Every pack in the file's manifest must be loaded with a compatible
+    /// version.
+    pub fn from_file(
+        file: &SchematicFile,
+        registry: &ContentRegistry,
+    ) -> Result<Self, SchematicError> {
+        file.validate()?;
+        for (pack, required) in &file.packs {
+            let available = registry
+                .pack_version(pack)
+                .ok_or_else(|| SchematicError::MissingPack(pack.clone()))?;
+            if !version_is_compatible(available, required) {
+                return Err(SchematicError::IncompatiblePack {
+                    pack: pack.clone(),
+                    required: required.clone(),
+                    available: available.clone(),
+                });
+            }
+        }
+        let find = |id: &ContentId| {
+            registry
+                .handle(id)
+                .ok_or_else(|| SchematicError::MissingContent(id.clone()))
+        };
+        let palette = file
+            .palette
+            .iter()
+            .map(|id| {
+                find(id)?
+                    .clone()
+                    .try_typed::<Block>()
+                    .map_err(|_| SchematicError::MissingContent(id.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let actors = file
+            .actors
+            .iter()
+            .map(|actor| {
+                Ok(ActorConstructor {
+                    anchor: actor.anchor,
+                    size: actor.size,
+                    actor: find(&actor.actor)?
+                        .clone()
+                        .try_typed::<Actor>()
+                        .map_err(|_| SchematicError::MissingContent(actor.actor.clone()))?,
+                })
+            })
+            .collect::<Result<Vec<_>, SchematicError>>()?;
+        Ok(Self::from_parts(file, palette, actors))
+    }
+
+    /// Builds a schematic from validated file data and resolved handles.
+    pub(crate) fn from_parts(
+        file: &SchematicFile,
+        palette: Vec<Handle<Block>>,
+        actors: Vec<ActorConstructor>,
+    ) -> Self {
+        // Two IDs can resolve to one block; their cells then share an entry.
+        let mut lookup = HashMap::new();
+        let remap: Vec<u16> = palette
+            .iter()
+            .enumerate()
+            .map(|(index, block)| *lookup.entry(block.id()).or_insert(index as u16))
+            .collect();
+        Self {
+            size: file.size,
+            palette,
+            lookup,
+            cells: file
+                .cells
+                .iter()
+                .map(|&cell| remap[usize::from(cell)])
+                .collect(),
+            markers: file.markers.clone(),
+            actors,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::asset::uuid::Uuid;
+
+    use super::*;
+
+    fn block(n: u128) -> Handle<Block> {
+        Handle::Uuid(Uuid::from_u128(n), default())
+    }
+
+    fn actor(n: u128) -> Handle<Actor> {
+        Handle::Uuid(Uuid::from_u128(n), default())
+    }
+
+    /// A 3×2×2 schematic whose block at (x, y, z) is block `1 + x + 3z + 6y`.
+    fn numbered() -> Schematic {
+        let mut schematic = Schematic::new(UVec3::new(3, 2, 2), block(0));
+        for (pos, ..) in schematic.clone().cells() {
+            let n = 1 + pos.x + 3 * pos.z + 6 * pos.y;
+            assert!(schematic.set_block(pos, &block(u128::from(n))));
+        }
+        schematic
+    }
+
+    fn number(schematic: &Schematic, pos: UVec3) -> u128 {
+        let Handle::Uuid(uuid, _) = schematic.block(pos).unwrap() else {
+            unreachable!()
+        };
+        uuid.as_u128()
+    }
+
+    #[test]
+    fn cells_are_in_file_order() {
+        let schematic = numbered();
+        let order: Vec<_> = schematic
+            .cells()
+            .map(|(pos, ..)| number(&schematic, pos))
+            .collect();
+        assert_eq!(order, (1 ..= 12).collect::<Vec<_>>());
+        assert!(schematic.block(UVec3::new(3, 0, 0)).is_none());
+        assert!(!schematic.clone().set_block(UVec3::new(0, 2, 0), &block(1)));
+    }
+
+    #[test]
+    fn rotating_turns_east_to_north() {
+        let mut schematic = numbered();
+        schematic.set_marker(UVec3::new(2, 0, 0), Some(SchematicMarker::Any));
+        let turned = schematic.rotated(1);
+        assert_eq!(turned.size(), UVec3::new(2, 2, 3));
+        // The east end of the south row is now the north end of the east row.
+        assert_eq!(number(&turned, UVec3::new(1, 0, 2)), 3);
+        assert_eq!(
+            turned.marker(UVec3::new(1, 0, 2)),
+            Some(SchematicMarker::Any)
+        );
+        assert_eq!(number(&turned, UVec3::new(1, 0, 0)), 1);
+        assert_eq!(number(&turned, UVec3::new(0, 1, 0)), 10);
+        for turns in [4, -4, 8] {
+            assert_eq!(schematic.rotated(turns).cells, schematic.cells);
+        }
+        assert_eq!(schematic.rotated(-1).cells, schematic.rotated(3).cells);
+    }
+
+    #[test]
+    fn rotated_actors_keep_their_size_near_their_old_footprint() {
+        let mut schematic = Schematic::new(UVec3::new(4, 1, 2), block(0));
+        assert!(schematic.push_actor(ActorConstructor {
+            anchor: UVec3::new(2, 0, 1),
+            size: UVec3::new(2, 1, 1),
+            actor: actor(1),
+        }));
+        let turned = schematic.rotated(1);
+        assert_eq!(turned.size(), UVec3::new(2, 1, 4));
+        // Footprint x 2..=3, z 1 turns to x 0, z 2..=3; the 2×1 actor sits on
+        // its center, clamped inside.
+        assert_eq!(turned.actors()[0].anchor, UVec3::new(0, 0, 2));
+        assert_eq!(turned.actors()[0].size, UVec3::new(2, 1, 1));
+
+        let mut wide = Schematic::new(UVec3::new(4, 1, 1), block(0));
+        wide.push_actor(ActorConstructor {
+            anchor: UVec3::ZERO,
+            size: UVec3::new(4, 1, 1),
+            actor: actor(1),
+        });
+        assert!(wide.rotated(1).actors().is_empty(), "it no longer fits");
+        assert_eq!(wide.rotated(2).actors().len(), 1);
+    }
+
+    #[test]
+    fn mirroring_flips_cells_and_actor_footprints() {
+        let mut schematic = numbered();
+        schematic.push_actor(ActorConstructor {
+            anchor: UVec3::new(0, 0, 0),
+            size: UVec3::new(2, 2, 1),
+            actor: actor(1),
+        });
+        let mirrored = schematic.mirrored(Axis::X);
+        assert_eq!(number(&mirrored, UVec3::new(0, 0, 0)), 3);
+        assert_eq!(number(&mirrored, UVec3::new(2, 1, 1)), 10);
+        assert_eq!(mirrored.actors()[0].anchor, UVec3::new(1, 0, 0));
+        let mirrored = schematic.mirrored(Axis::Y);
+        assert_eq!(number(&mirrored, UVec3::ZERO), 7);
+        assert_eq!(mirrored.actors()[0].anchor, UVec3::ZERO);
+        assert_eq!(
+            schematic.mirrored(Axis::Z).mirrored(Axis::Z).cells,
+            schematic.cells
+        );
+    }
+
+    #[test]
+    fn actors_must_fit() {
+        let mut schematic = numbered();
+        let mut constructor = ActorConstructor {
+            anchor: UVec3::new(2, 0, 0),
+            size: UVec3::new(2, 1, 1),
+            actor: actor(1),
+        };
+        assert!(!schematic.push_actor(constructor.clone()));
+        constructor.size = UVec3::new(1, 0, 1);
+        assert!(!schematic.push_actor(constructor));
+        assert!(schematic.actors().is_empty());
+    }
+}

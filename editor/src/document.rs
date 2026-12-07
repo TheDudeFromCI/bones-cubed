@@ -1,0 +1,1044 @@
+use std::collections::BTreeSet;
+use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{IoTaskPool, Task};
+use bones_cubed::edit::queue::EditQueue;
+use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
+use bones_cubed::world::generator::WorldGenerator;
+use bones_cubed::world::pack::{ContentRegistry, Pack};
+use bones_cubed::world::picking::PickableWorld;
+use bones_cubed::world::pos::ChunkPos;
+use bones_cubed::world::world::BWorld;
+use neko_maid::prelude::*;
+use rfd::AsyncFileDialog;
+
+use crate::new_world::{NewWorld, pack_blocks};
+use crate::options::Options;
+use crate::{EditorAssets, camera_transform, orbit_camera};
+
+const MAX_IN_FLIGHT: usize = 32;
+
+/// The panel shown under the toolbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    None,
+    NewWorld,
+    /// The open world's manifest lacks these loaded packs.
+    UnlistedPacks(Vec<String>),
+}
+
+impl Dialog {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Dialog::None => "",
+            Dialog::NewWorld => "new-world",
+            Dialog::UnlistedPacks(_) => "unlisted-packs",
+        }
+    }
+}
+
+#[derive(Resource)]
+pub(crate) struct Editor {
+    camera: Entity,
+    active_world: Option<Entity>,
+    file_dialog: Option<Task<Option<Selection>>>,
+    closing: Option<ClosingWorld>,
+    pending: Option<PendingWorld>,
+    pub(crate) dialog: Dialog,
+    pub(crate) new_world: NewWorld,
+    /// The floor blocks the new world dialog offers.
+    pub(crate) floor_blocks: Vec<String>,
+    pub(crate) world_name: String,
+    pub(crate) status: String,
+}
+
+impl Editor {
+    pub(crate) fn new(camera: Entity) -> Self {
+        Self {
+            camera,
+            active_world: None,
+            file_dialog: None,
+            closing: None,
+            pending: None,
+            dialog: Dialog::None,
+            new_world: NewWorld::default(),
+            floor_blocks: Vec::new(),
+            world_name: "No world open".into(),
+            status: String::new(),
+        }
+    }
+
+    pub(crate) fn camera(&self) -> Entity {
+        self.camera
+    }
+
+    /// The open world, unless it is closing or another world is opening.
+    pub(crate) fn idle_world(&self) -> Option<Entity> {
+        self.active_world
+            .filter(|_| self.closing.is_none() && self.pending.is_none())
+    }
+
+    /// Whether a world is being chosen, opened or closed. The toolbar's
+    /// buttons are disabled meanwhile.
+    pub(crate) fn is_busy(&self) -> bool {
+        self.file_dialog.is_some()
+            || self.closing.is_some()
+            || self.pending.is_some()
+            || self.dialog != Dialog::None
+    }
+}
+
+struct Selection {
+    path: PathBuf,
+    /// Settings of a world to create, or `None` to open an existing one.
+    create: Option<NewWorld>,
+}
+
+/// The open world is closing before the selected one opens.
+struct ClosingWorld {
+    request: RequestId,
+    next: Selection,
+}
+
+struct PendingWorld {
+    root: Entity,
+    path: PathBuf,
+    chunks: Vec<ChunkPos>,
+    in_flight: usize,
+    framing: (Vec3, f32),
+    create: Option<NewWorld>,
+    /// The world opened, and waits for the user to accept that its manifest
+    /// lacks some loaded packs.
+    confirming: bool,
+    /// The answer to the unlisted packs dialog.
+    confirmed: Option<bool>,
+    /// Set `bones3.lock-chunks` once the new world's chunks exist.
+    lock_after_creation: bool,
+}
+
+impl PendingWorld {
+    fn load_more(&mut self, file: &mut SqliteWorld) {
+        while self.in_flight < MAX_IN_FLIGHT {
+            let Some(pos) = self.chunks.pop() else { break };
+            // A new world creates its chunks; an existing one loads them.
+            if self.create.is_some() {
+                file.request_chunk(pos);
+            } else {
+                file.load(pos);
+            }
+            self.in_flight += 1;
+        }
+    }
+
+    /// Sets the size, generator and chunk lock of a new world, and lists
+    /// its chunks to create.
+    fn set_up_new_world(
+        &mut self,
+        file: &mut SqliteWorld,
+        generator: Option<Arc<dyn WorldGenerator>>,
+    ) -> Result<(), String> {
+        let settings = self.create.as_ref().unwrap();
+        let bounds = settings.bounds();
+        file.set_bounds(Some(bounds))
+            .map_err(|error| error.to_string())?;
+        file.set_generator(generator)
+            .map_err(|error| error.to_string())?;
+        self.chunks = bounds.chunks().collect();
+        // Lock last: the world's own chunks are created first.
+        if settings.lock_chunks {
+            self.lock_after_creation = true;
+        }
+        Ok(())
+    }
+}
+
+/// Loaded packs that the world's manifest does not list. Saving their
+/// content adds them to it.
+fn unlisted_packs(world: &World, file: &SqliteWorld) -> Vec<String> {
+    let listed: BTreeSet<&str> = file.manifest_packs().collect();
+    let assets = world.resource::<Assets<Pack>>();
+    let mut unlisted: Vec<String> = world
+        .resource::<EditorAssets>()
+        .packs
+        .iter()
+        .filter_map(|pack| assets.get(pack))
+        .map(|pack| pack.name().to_owned())
+        .filter(|name| !listed.contains(name.as_str()))
+        .collect();
+    unlisted.sort();
+    unlisted.dedup();
+    unlisted
+}
+
+/// Handles the toolbar's and dialogs' events.
+pub(crate) fn choose_world(
+    mut events: MessageReader<NekoEvent>,
+    mut editor: ResMut<Editor>,
+    mut trees: Query<&mut NekoUITree>,
+    packs: Res<Assets<Pack>>,
+    registry: Res<ContentRegistry>,
+    assets: Res<EditorAssets>,
+) {
+    for event in events.read() {
+        if let (Some(name), Some(value)) = (event.value.get("name"), event.value.get("value")) {
+            if editor.dialog == Dialog::NewWorld
+                && let Some(name) = name.as_str()
+            {
+                editor.new_world.apply(name, value);
+            }
+            continue;
+        }
+        let Value::String(action) = &event.value else {
+            continue;
+        };
+        match (action.as_ref(), &editor.dialog) {
+            ("open", Dialog::None) if !editor.is_busy() => {
+                editor.status.clear();
+                editor.file_dialog = Some(IoTaskPool::get().spawn(select_file(None)));
+            }
+            ("new", Dialog::None) if !editor.is_busy() => {
+                editor.status.clear();
+                editor.floor_blocks = pack_blocks(&assets.packs, &packs, &registry);
+                let blocks = editor.floor_blocks.clone();
+                editor.new_world.choose_floor(&blocks);
+                if let Ok(mut tree) = trees.get_mut(event.tree) {
+                    editor.new_world.show(&mut tree);
+                }
+                editor.dialog = Dialog::NewWorld;
+            }
+            ("create", Dialog::NewWorld) => {
+                editor.dialog = Dialog::None;
+                let settings = editor.new_world.clone();
+                editor.file_dialog = Some(IoTaskPool::get().spawn(select_file(Some(settings))));
+            }
+            ("continue", Dialog::UnlistedPacks(_)) | ("cancel", Dialog::UnlistedPacks(_)) => {
+                let accepted = action.as_ref() == "continue";
+                editor.dialog = Dialog::None;
+                if let Some(pending) = &mut editor.pending {
+                    pending.confirmed = Some(accepted);
+                }
+            }
+            ("cancel", Dialog::NewWorld) => editor.dialog = Dialog::None,
+            _ => {}
+        }
+    }
+}
+
+async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
+    let dialog = AsyncFileDialog::new()
+        // Zenity 4 rejects filter names with non-ASCII characters, such as
+        // "Bones³", and the dialog then fails without showing.
+        .add_filter("World files", &["sqlite", "sqlite3", "db", "world"])
+        .add_filter("All files", &["*"]);
+    let file = if create.is_some() {
+        dialog
+            .set_title("Create World")
+            .set_file_name("untitled.sqlite")
+            .save_file()
+            .await
+    } else {
+        dialog.set_title("Open World").pick_file().await
+    };
+    let mut path = file?.path().to_path_buf();
+    if create.is_some() && path.extension().is_none() {
+        path.set_extension("sqlite");
+    }
+    Some(Selection { path, create })
+}
+
+pub(crate) fn update_document(world: &mut World) {
+    if !world.resource::<Editor>().is_busy() {
+        return;
+    }
+    world.resource_scope(|world, mut editor: Mut<Editor>| {
+        if let Some(selection) = editor.file_dialog.as_mut().and_then(check_ready) {
+            editor.file_dialog = None;
+            if let Some(selection) = selection {
+                start_switch(world, &mut editor, selection);
+            }
+        }
+        if editor.closing.is_some() {
+            poll_close(world, &mut editor);
+        }
+        if editor.pending.is_some() {
+            poll_world(world, &mut editor);
+        }
+    });
+}
+
+/// Closes the open world, if any, before opening the selected one.
+fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
+    let file = editor
+        .active_world
+        .and_then(|root| world.get_mut::<SqliteWorld>(root));
+    match file {
+        Some(mut file) => {
+            editor.status = "Closing world...".into();
+            editor.closing = Some(ClosingWorld {
+                request: file.close(),
+                next: selection,
+            });
+        }
+        None => {
+            if let Err(error) = open_selection(world, editor, selection) {
+                report_error(editor, error);
+            }
+        }
+    }
+}
+
+fn poll_close(world: &mut World, editor: &mut Editor) {
+    let request = editor.closing.as_ref().unwrap().request;
+    let root = editor.active_world.unwrap();
+    let mut file = world.get_mut::<SqliteWorld>(root).unwrap();
+    let mut result = None;
+    while let Some(event) = file.poll() {
+        if let WorldFileEvent::Closed(id, closed) = event
+            && id == request
+        {
+            result = Some(closed);
+            break;
+        }
+    }
+    let Some(result) = result else {
+        return;
+    };
+    let closing = editor.closing.take().unwrap();
+    if let Err(error) = result {
+        report_error(editor, format!("Could not close the open world: {error}"));
+        return;
+    }
+    if let Some(old) = editor.active_world.take() {
+        despawn_world(world, old);
+    }
+    editor.world_name = "No world open".into();
+    if let Err(error) = open_selection(world, editor, closing.next) {
+        report_error(editor, error);
+    }
+}
+
+fn open_selection(
+    world: &mut World,
+    editor: &mut Editor,
+    selection: Selection,
+) -> Result<(), String> {
+    let Selection { path, create } = selection;
+    if create.is_some() {
+        // The save dialog already asked before overwriting a file.
+        replace_file(&path)
+            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+    }
+    let root = world.spawn((BWorld::default(), Visibility::Hidden)).id();
+    let pack_options = world.resource::<EditorAssets>().pack_options();
+    let file = if create.is_some() {
+        SqliteWorld::open_with_options(&path, pack_options)
+    } else {
+        SqliteWorld::open_existing(&path, pack_options)
+    };
+    let mut file = match file {
+        Ok(file) => file,
+        Err(error) => {
+            world.despawn(root);
+            return Err(format!("Could not open {}: {error}", path.display()));
+        }
+    };
+
+    file.set_auto_save(world.resource::<Options>().auto_save());
+    world.entity_mut(root).insert(file);
+    editor.status = if create.is_some() {
+        "Creating world..."
+    } else {
+        "Opening world..."
+    }
+    .into();
+    editor.pending = Some(PendingWorld {
+        root,
+        path,
+        chunks: Vec::new(),
+        in_flight: 0,
+        framing: frame_chunks(&[]),
+        create,
+        confirming: false,
+        confirmed: None,
+        lock_after_creation: false,
+    });
+    Ok(())
+}
+
+/// Empties the file at `path`, or creates it, for a new world. SQLite's
+/// journal files of an old world there are deleted, so they are not applied
+/// to the new one.
+fn replace_file(path: &Path) -> std::io::Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        match std::fs::remove_file(&sidecar) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    Ok(())
+}
+
+fn poll_world(world: &mut World, editor: &mut Editor) {
+    let pending = editor.pending.as_mut().unwrap();
+    if pending.confirming {
+        match pending.confirmed.take() {
+            None => return,
+            Some(true) => {
+                pending.confirming = false;
+                let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
+                pending.load_more(&mut file);
+            }
+            Some(false) => {
+                let pending = editor.pending.take().unwrap();
+                // Nothing was loaded or written yet.
+                despawn_world(world, pending.root);
+                editor.status = format!("Did not open {}", pending.path.display());
+                return;
+            }
+        }
+    }
+    let generator = match &pending.create {
+        Some(settings) => settings.generator(world.resource::<ContentRegistry>()),
+        None => Ok(None),
+    };
+    let unlisted = match &pending.create {
+        None => world
+            .get::<SqliteWorld>(pending.root)
+            .map(|file| unlisted_packs(world, file))
+            .unwrap_or_default(),
+        Some(_) => Vec::new(),
+    };
+    let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
+    let mut ready = false;
+    let mut failure = None;
+    while let Some(event) = file.poll() {
+        match event {
+            WorldFileEvent::Opened(Ok(())) => {
+                if pending.create.is_some() {
+                    let set_up = generator
+                        .clone()
+                        .and_then(|generator| pending.set_up_new_world(&mut file, generator));
+                    if let Err(error) = set_up {
+                        failure = Some(error);
+                        break;
+                    }
+                } else {
+                    // The world file's chunk index is read when it opens.
+                    pending.chunks = file.chunk_positions().collect();
+                }
+                pending.framing = frame_chunks(&pending.chunks);
+                if unlisted.is_empty() {
+                    pending.load_more(&mut file);
+                } else {
+                    pending.confirming = true;
+                    editor.dialog = Dialog::UnlistedPacks(unlisted.clone());
+                    editor.status = "Waiting for confirmation...".into();
+                    return;
+                }
+            }
+            WorldFileEvent::Loaded(_, Ok(_)) => {
+                pending.in_flight -= 1;
+                pending.load_more(&mut file);
+            }
+            WorldFileEvent::Opened(Err(error))
+            | WorldFileEvent::Loaded(_, Err(error))
+            | WorldFileEvent::FixedActorFailed(_, error) => {
+                failure = Some(error.to_string());
+                break;
+            }
+            _ => continue,
+        }
+        ready = pending.in_flight == 0 && pending.chunks.is_empty();
+    }
+
+    if let Some(error) = failure {
+        let pending = editor.pending.take().unwrap();
+        despawn_world(world, pending.root);
+        report_error(
+            editor,
+            format!("Could not open {}: {error}", pending.path.display()),
+        );
+    } else if ready {
+        let pending = editor.pending.take().unwrap();
+        if pending.create.is_some() {
+            let mut file = world.get_mut::<SqliteWorld>(pending.root).unwrap();
+            if pending.lock_after_creation
+                && let Err(error) = file.set_chunks_locked(true)
+            {
+                warn!("Could not lock the new world's chunks: {error}");
+            }
+            // Write the new world's settings and chunks right away.
+            file.save_world();
+        }
+        editor.active_world = Some(pending.root);
+        let mut queue = EditQueue::default();
+        queue.set_history_limit(world.resource::<Options>().history);
+        world.entity_mut(pending.root).insert((
+            Visibility::Visible,
+            queue,
+            PickableWorld::default(),
+        ));
+        let (focus, distance) = pending.framing;
+        world.entity_mut(editor.camera).insert((
+            camera_transform(focus, distance),
+            orbit_camera(focus),
+            Projection::Perspective(PerspectiveProjection {
+                far: (distance * 4.0).max(1000.0),
+                ..default()
+            }),
+        ));
+        editor.world_name = pending
+            .path
+            .file_name()
+            .unwrap_or(pending.path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let action = if pending.create.is_some() {
+            "Created"
+        } else {
+            "Opened"
+        };
+        editor.status = format!("{action} {}", pending.path.display());
+    }
+}
+
+fn despawn_world(world: &mut World, root: Entity) {
+    // Chunk removal observers still need the BWorld while its children despawn.
+    world.entity_mut(root).despawn_related::<Children>();
+    world.despawn(root);
+}
+
+fn frame_chunks(chunks: &[ChunkPos]) -> (Vec3, f32) {
+    let Some(first) = chunks.first() else {
+        return (Vec3::ZERO, 24.0);
+    };
+    let mut min = first.as_vec3();
+    let mut max = min;
+    for chunk in chunks {
+        min = min.min(chunk.as_vec3());
+        max = max.max(chunk.as_vec3());
+    }
+    let min = min * 16.0;
+    let max = (max + Vec3::ONE) * 16.0;
+    ((min + max) * 0.5, ((max - min).length() * 1.4).max(24.0))
+}
+
+fn report_error(editor: &mut Editor, message: String) {
+    warn!("{message}");
+    editor.status = message.lines().take(4).collect::<Vec<_>>().join("\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::io::AssetSourceBuilder;
+    use bevy::asset::{AssetApp, AssetPlugin};
+    use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
+    use bevy::mesh::MeshPlugin;
+    use bevy::picking::backend::PointerHits;
+    use bevy::picking::backend::ray::RayMap;
+    use bones_cubed::BonesCubedPlugin;
+    use bones_cubed::block::asset::Block;
+    use bones_cubed::sqlite::SqliteWorldPlugin;
+    use bones_cubed::world::chunk::BChunk;
+    use bones_cubed::world::picking::PickableChunk;
+    use bones_cubed::world::pos::BlockPos;
+
+    use super::*;
+    use crate::PACK_SOURCE;
+
+    /// A headless editor with the repository's `assets` folder as its packs.
+    fn editor() -> App {
+        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let mut app = App::new();
+        app.register_asset_source(
+            PACK_SOURCE,
+            AssetSourceBuilder::platform_default(&packs.to_string_lossy(), None),
+        )
+        .add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ImagePlugin::default(),
+            MeshPlugin,
+            // The `gizmos` feature draws shape previews.
+            bevy::gizmos::GizmoPlugin,
+            BonesCubedPlugin,
+            SqliteWorldPlugin,
+        ))
+        .init_asset::<StandardMaterial>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+        .init_resource::<RayMap>()
+        .add_message::<PointerHits>()
+        .add_observer(crate::tools::make_chunks_pickable)
+        .add_systems(Update, update_document);
+        let pack: Handle<Pack> = app
+            .world()
+            .resource::<AssetServer>()
+            .load(format!("{PACK_SOURCE}://terrain/terrain.pack"));
+        app.insert_resource(EditorAssets {
+            packs: vec![pack.clone()],
+        })
+        .insert_resource(Options {
+            packs,
+            auto_save: false,
+            history: 16,
+        });
+        let camera = app.world_mut().spawn_empty().id();
+        app.insert_resource(Editor::new(camera));
+        wait(&mut app, "terrain pack", |world| {
+            world.resource::<ContentRegistry>().contains_pack("terrain")
+        });
+        app
+    }
+
+    fn wait(app: &mut App, what: &str, done: impl Fn(&mut World) -> bool) {
+        let start = Instant::now();
+        while !done(app.world_mut()) {
+            app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn select(app: &mut App, path: &Path, create: Option<NewWorld>) {
+        app.world_mut()
+            .resource_scope(|world, mut editor: Mut<Editor>| {
+                start_switch(
+                    world,
+                    &mut editor,
+                    Selection {
+                        path: path.to_owned(),
+                        create,
+                    },
+                );
+            });
+    }
+
+    fn settled(world: &mut World) -> bool {
+        let editor = world.resource::<Editor>();
+        editor.pending.is_none() && editor.closing.is_none() || editor.dialog != Dialog::None
+    }
+
+    fn open_world(app: &mut App) -> Entity {
+        let editor = app.world().resource::<Editor>();
+        editor
+            .active_world
+            .unwrap_or_else(|| panic!("no world open: {}", editor.status))
+    }
+
+    fn block_at(app: &App, root: Entity, pos: BlockPos) -> Handle<Block> {
+        let chunk = app
+            .world()
+            .get::<BWorld>(root)
+            .unwrap()
+            .get_chunk(pos.chunk_pos())
+            .unwrap();
+        app.world()
+            .get::<BChunk>(chunk)
+            .unwrap()
+            .get_block(pos.local_pos())
+            .clone()
+    }
+
+    fn chunk_count(app: &App, root: Entity) -> usize {
+        let world = app.world().get::<BWorld>(root).unwrap();
+        NewWorld {
+            size: UVec3::new(3, 1, 2),
+            ..default()
+        }
+        .bounds()
+        .chunks()
+        .filter(|pos| world.get_chunk(*pos).is_some())
+        .count()
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bones-cubed-editor-{}",
+            bones_cubed::actor::ActorUuid::default().0
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn new_worlds_use_the_dialog_settings_and_reopen() {
+        let dir = temp_dir();
+        let path = dir.join("new.sqlite");
+        let mut app = editor();
+        let grass = "<block:terrain:grass>";
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::new(3, 1, 2),
+                floor_height: 2,
+                floor: Some(grass.into()),
+                lock_chunks: true,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        let file = app.world().get::<SqliteWorld>(root).unwrap();
+        assert!(file.chunks_locked());
+        let bounds = file.bounds().unwrap();
+        assert_eq!(
+            (*bounds.min(), *bounds.max()),
+            (IVec3::new(-1, 0, -1), IVec3::new(1, 0, 0))
+        );
+        assert_eq!(chunk_count(&app, root), 6);
+        // The tools edit and pick the open world.
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().history_limit(),
+            16
+        );
+        assert!(app.world().get::<PickableWorld>(root).is_some());
+        let chunk = app
+            .world()
+            .get::<BWorld>(root)
+            .unwrap()
+            .get_chunk(ChunkPos::new(0, 0, 0))
+            .unwrap();
+        assert!(app.world().get::<PickableChunk>(chunk).is_some());
+        let registry = app.world().resource::<ContentRegistry>();
+        let grass = registry
+            .handle(&grass.parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        assert_eq!(block_at(&app, root, BlockPos::new(-16, 1, -16)), grass);
+        assert_ne!(block_at(&app, root, BlockPos::new(-16, 2, -16)), grass);
+
+        // Reopening closes the world, then loads every saved chunk. Its
+        // manifest lists the terrain pack, so nothing needs confirming.
+        select(&mut app, &path, None);
+        wait(&mut app, "reopened world", settled);
+        assert_eq!(app.world().resource::<Editor>().dialog, Dialog::None);
+        let reopened = open_world(&mut app);
+        assert_ne!(reopened, root);
+        assert_eq!(chunk_count(&app, reopened), 6);
+        assert_eq!(block_at(&app, reopened, BlockPos::new(16, 0, 0)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clicks_place_blocks_from_the_palette_and_undo_removes_them() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tools, use_tools};
+
+        let dir = temp_dir();
+        let path = dir.join("tools.sqlite");
+        let mut app = editor();
+        app.init_resource::<Palette>()
+            .init_resource::<Tools>()
+            .init_resource::<crate::clipboard::Clipboard>()
+            .add_message::<NekoEvent>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::mouse::MouseWheel>();
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let palette = app.world().resource::<Palette>();
+        let entry = palette.selected().expect("the palette has blocks").clone();
+        assert!(palette.entries.iter().all(|entry| entry.pack == "terrain"));
+
+        // A click on top of the floor places the selected block above it.
+        let above = BlockPos::new(0, 1, 0);
+        let air = block_at(&app, root, above);
+        // Registered once, so the tool keeps its drag between frames.
+        let tools_system = app.world_mut().register_system(use_tools);
+        let use_tools_once = |app: &mut App, pos: BlockPos| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock {
+                pos,
+                face: BlockFace::Top,
+            });
+            app.world_mut().run_system(tools_system).unwrap();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.clear();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+        };
+        let floor = BlockPos::new(0, 0, 0);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        use_tools_once(&mut app, floor);
+        wait(&mut app, "placed block", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 1
+        });
+        assert_eq!(block_at(&app, root, above), entry.block);
+
+        // Ctrl+Z undoes it.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyZ);
+        use_tools_once(&mut app, floor);
+        wait(&mut app, "undone block", |world| {
+            world.get::<EditQueue>(root).unwrap().redo_len() == 1
+        });
+        assert_eq!(block_at(&app, root, above), air);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::ControlLeft);
+        keys.release(KeyCode::KeyZ);
+
+        // A cube dragged from (0, 1, 0) to (2, 1, 0), raised two blocks with
+        // the wheel.
+        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Cube;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        use_tools_once(&mut app, floor);
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 2.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            })
+            .unwrap();
+        use_tools_once(&mut app, BlockPos::new(2, 0, 0));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        use_tools_once(&mut app, BlockPos::new(2, 0, 0));
+        wait(&mut app, "cube", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 1
+        });
+        for (pos, block) in [
+            (BlockPos::new(0, 1, 0), &entry.block),
+            (BlockPos::new(2, 3, 0), &entry.block),
+            (BlockPos::new(2, 4, 0), &air),
+            (BlockPos::new(3, 1, 0), &air),
+        ] {
+            assert_eq!(&block_at(&app, root, pos), block, "{pos:?}");
+        }
+
+        // Select the cube's blocks, copy them and paste them elsewhere.
+        use crate::clipboard::{Clipboard, use_clipboard};
+        let clipboard_system = app.world_mut().register_system(use_clipboard);
+        let run_both = |app: &mut App, pos: BlockPos| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock {
+                pos,
+                face: BlockFace::Top,
+            });
+            app.world_mut().run_system(clipboard_system).unwrap();
+            use_tools_once(app, pos);
+        };
+        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Select;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(0, 1, 0));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(2, 3, 0));
+        let selection = app.world().resource::<Clipboard>().selection;
+        assert_eq!(
+            selection.map(|selection| selection.size()),
+            Some(UVec3::new(3, 3, 1))
+        );
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyC);
+        run_both(&mut app, BlockPos::new(0, 0, 5));
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyV);
+        // Ctrl+V lines the paste up in front of the hovered block.
+        run_both(&mut app, BlockPos::new(0, 0, 5));
+        assert!(app.world().resource::<Clipboard>().is_pasting());
+        let previews = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<Entity, (With<BWorld>, Without<PickableWorld>)>()
+                .iter(app.world())
+                .count()
+        };
+        app.update();
+        assert_eq!(previews(&mut app), 1, "the paste shows as a second world");
+        let preview = app
+            .world_mut()
+            .query_filtered::<Entity, (With<BWorld>, Without<PickableWorld>)>()
+            .single(app.world())
+            .unwrap();
+        wait(&mut app, "preview blocks", |world| {
+            world.get::<EditQueue>(preview).unwrap().is_idle()
+        });
+        assert_eq!(block_at(&app, preview, BlockPos::new(0, 0, 0)), entry.block);
+        // Clicks move the paste instead of using the tool.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(4, 0, 4));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        let undo_before = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        assert_eq!(undo_before, 1, "the click placed nothing");
+
+        // Enter pastes and removes the preview world.
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Enter);
+        run_both(&mut app, BlockPos::new(4, 0, 4));
+        wait(&mut app, "paste", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 2
+        });
+        assert!(!app.world().resource::<Clipboard>().is_pasting());
+        assert_eq!(previews(&mut app), 0);
+        // The cube's column at x = 0..=2, y = 1..=3 now also stands at 4, 1, 4.
+        for (pos, block) in [
+            (BlockPos::new(4, 1, 4), &entry.block),
+            (BlockPos::new(6, 3, 4), &entry.block),
+            (BlockPos::new(7, 1, 4), &air),
+            (BlockPos::new(4, 4, 4), &air),
+        ] {
+            assert_eq!(&block_at(&app, root, pos), block, "pasted {pos:?}");
+        }
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn creating_a_world_replaces_the_chosen_file() {
+        let dir = temp_dir();
+        let path = dir.join("taken.sqlite");
+        let mut app = editor();
+        // An old world with grass, then a new one at the same path without.
+        for floor in [Some("<block:terrain:grass>".to_owned()), None] {
+            select(
+                &mut app,
+                &path,
+                Some(NewWorld {
+                    size: UVec3::ONE,
+                    floor,
+                    ..default()
+                }),
+            );
+            wait(&mut app, "new world", settled);
+            open_world(&mut app);
+        }
+        // Close it, and leave a stale journal next to it.
+        select(
+            &mut app,
+            &dir.join("other.sqlite"),
+            Some(NewWorld::default()),
+        );
+        wait(&mut app, "other world", settled);
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        std::fs::write(&wal, b"not a journal").unwrap();
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor: Some("<block:terrain:grass>".to_owned()),
+                ..default()
+            }),
+        );
+        wait(&mut app, "replaced world", settled);
+        let root = open_world(&mut app);
+        let grass = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:grass>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_world_without_the_loaded_packs_asks_first() {
+        let dir = temp_dir();
+        let path = dir.join("empty.sqlite");
+        let mut app = editor();
+        // No floor: nothing from the terrain pack is saved.
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::ONE,
+                floor: None,
+                ..default()
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        open_world(&mut app);
+
+        for accept in [false, true] {
+            select(&mut app, &path, None);
+            wait(&mut app, "unlisted packs dialog", settled);
+            let editor = app.world().resource::<Editor>();
+            assert_eq!(editor.dialog, Dialog::UnlistedPacks(vec!["terrain".into()]));
+            assert!(editor.active_world.is_none());
+            let mut editor = app.world_mut().resource_mut::<Editor>();
+            editor.dialog = Dialog::None;
+            editor.pending.as_mut().unwrap().confirmed = Some(accept);
+            wait(&mut app, "answer", settled);
+            let editor = app.world().resource::<Editor>();
+            if accept {
+                open_world(&mut app);
+            } else {
+                assert!(editor.active_world.is_none());
+                assert!(
+                    editor.status.starts_with("Did not open"),
+                    "{}",
+                    editor.status
+                );
+            }
+        }
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

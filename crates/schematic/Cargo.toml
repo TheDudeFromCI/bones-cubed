@@ -1,0 +1,26 @@
+[package]
+name = "bones-cubed-schematic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bevy = { workspace = true, features = ["bevy_asset", "bevy_log"] }
+bones-cubed-actor.workspace = true
+bones-cubed-block.workspace = true
+bones-cubed-common.workspace = true
+bones-cubed-edit.workspace = true
+bones-cubed-world.workspace = true
+flate2 = "1"
+semver = "1"
+thiserror.workspace = true
+
+[features]
+default = ["render"]
+render = [
+    "bones-cubed-actor/render",
+    "bones-cubed-block/render",
+    "bones-cubed-common/render",
+    "bones-cubed-edit/render",
+    "bones-cubed-world/render",
+]

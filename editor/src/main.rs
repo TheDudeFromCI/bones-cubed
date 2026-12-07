@@ -1,0 +1,370 @@
+mod clipboard;
+mod document;
+mod new_world;
+mod options;
+mod palette;
+mod save_indicator;
+mod tools;
+
+use std::path::Path;
+
+use bevy::asset::io::AssetSourceBuilder;
+use bevy::asset::{AssetApp, AssetPlugin};
+use bevy::prelude::*;
+use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
+use bones_cubed::BonesCubedPlugin;
+use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
+use bones_cubed::world::pack::Pack;
+use bones_cubed::world::picking::B3Camera;
+use document::{Dialog, Editor, choose_world, update_document};
+use neko_maid::prelude::*;
+use options::Options;
+
+/// The asset source packs load from.
+const PACK_SOURCE: &str = "packs";
+
+#[derive(Resource)]
+struct EditorAssets {
+    packs: Vec<Handle<Pack>>,
+}
+
+impl EditorAssets {
+    fn pack_options(&self) -> PackLoadOptions {
+        self.packs.iter().cloned().fold(
+            PackLoadOptions::default().with_pack_source(PACK_SOURCE),
+            PackLoadOptions::with_pack,
+        )
+    }
+}
+
+fn main() {
+    let mut options = Options::from_env();
+    options.packs = std::path::absolute(&options.packs).expect("resolve the packs folder");
+
+    App::new()
+        .register_asset_source(
+            "editor",
+            AssetSourceBuilder::platform_default(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/assets"),
+                None,
+            ),
+        )
+        .register_asset_source(
+            PACK_SOURCE,
+            AssetSourceBuilder::platform_default(&options.packs.to_string_lossy(), None),
+        )
+        .insert_resource(options)
+        .insert_resource(ClearColor(Color::srgb_u8(30, 39, 53)))
+        .add_plugins((
+            DefaultPlugins
+                .set(AssetPlugin {
+                    // Everything loads from `packs://` or `editor://`.
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Bones³ World Editor".into(),
+                        ..default()
+                    }),
+                    ..default()
+                }),
+            BonesCubedPlugin,
+            SqliteWorldPlugin,
+            NekoMaidPlugin,
+            PanOrbitCameraPlugin,
+        ))
+        .init_resource::<save_indicator::SaveIndicator>()
+        .init_resource::<palette::Palette>()
+        .init_resource::<tools::Tools>()
+        .init_resource::<clipboard::Clipboard>()
+        .add_observer(tools::make_chunks_pickable)
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (
+                choose_world,
+                update_document,
+                palette::build_palette,
+                tools::tool_events,
+                tools::use_tools,
+                clipboard::use_clipboard,
+                save_indicator::track_saves,
+                tools::show_tools,
+                clipboard::show_clipboard,
+                update_toolbar,
+            )
+                .chain()
+                .after(neko_maid::NekoMaidSystems),
+        )
+        .run();
+}
+
+fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>) {
+    let camera = commands
+        .spawn((
+            Camera3d::default(),
+            camera_transform(Vec3::ZERO, 24.0),
+            orbit_camera(Vec3::ZERO),
+            B3Camera,
+        ))
+        .id();
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 12_000.0,
+            ..default()
+        },
+        Transform::from_xyz(4.0, 8.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
+
+    let (packs, status) = match discover_packs(&options.packs) {
+        Ok(paths) if paths.is_empty() => (
+            Vec::new(),
+            format!("No packs found in {}", options.packs.display()),
+        ),
+        Ok(paths) => (
+            paths
+                .into_iter()
+                .map(|path| assets.load(format!("{PACK_SOURCE}://{path}")))
+                .collect(),
+            String::new(),
+        ),
+        Err(error) => (
+            Vec::new(),
+            format!(
+                "Could not read packs from {}: {error}",
+                options.packs.display()
+            ),
+        ),
+    };
+    if !status.is_empty() {
+        warn!("{status}");
+    }
+    commands.insert_resource(EditorAssets { packs });
+    let mut editor = Editor::new(camera);
+    editor.status = status;
+    commands.insert_resource(editor);
+}
+
+/// The `.pack` files one folder down, as `<folder>/<file>.pack` paths.
+fn discover_packs(root: &Path) -> std::io::Result<Vec<String>> {
+    let mut packs = Vec::new();
+    for folder in std::fs::read_dir(root)? {
+        let folder = folder?.path();
+        let Ok(files) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for file in files.filter_map(Result::ok).map(|entry| entry.path()) {
+            if file.is_file() && file.extension().is_some_and(|ext| ext == "pack") {
+                let relative = file.strip_prefix(root).unwrap();
+                let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
+                packs.push(parts.join("/"));
+            }
+        }
+    }
+    packs.sort();
+    Ok(packs)
+}
+
+fn camera_transform(focus: Vec3, distance: f32) -> Transform {
+    let direction = Vec3::new(1.0, 0.85, 1.0).normalize();
+    Transform::from_translation(focus + direction * distance).looking_at(focus, Vec3::Y)
+}
+
+fn orbit_camera(focus: Vec3) -> PanOrbitCamera {
+    PanOrbitCamera {
+        focus,
+        button_orbit: MouseButton::Middle,
+        ..default()
+    }
+}
+
+fn update_toolbar(editor: Res<Editor>, mut toolbar: Single<&mut NekoUITree>) {
+    if editor.is_changed() {
+        toolbar.set_var("busy", editor.is_busy());
+        toolbar.set_var("world-open", editor.idle_world().is_some());
+        toolbar.set_var("world-name", editor.world_name.as_str());
+        toolbar.set_var("status", editor.status.as_str());
+        toolbar.set_var("dialog", editor.dialog.name());
+        toolbar.set_var(
+            "floor-blocks",
+            Value::list(editor.floor_blocks.iter().map(String::as_str)),
+        );
+        if let Dialog::UnlistedPacks(packs) = &editor.dialog {
+            toolbar.set_var("unlisted-packs", packs.join(", "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::LoadState;
+    use bevy::text::Font;
+
+    use super::*;
+
+    /// The toolbar, its dialogs, tools, palette and save indicator compile and
+    /// build.
+    #[test]
+    fn toolbar_ui_loads_with_each_panel() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into(),
+                ..default()
+            },
+            NekoMaidPlugin,
+        ))
+        .init_asset::<Font>();
+        let ui = app
+            .world()
+            .resource::<AssetServer>()
+            .load("toolbar.neko_ui");
+        let tree = app.world_mut().spawn(NekoUITree::new(ui.clone())).id();
+        let start = Instant::now();
+        loop {
+            app.update();
+            match app
+                .world()
+                .resource::<AssetServer>()
+                .get_load_state(ui.id())
+            {
+                Some(LoadState::Loaded) => break,
+                Some(LoadState::Failed(error)) => panic!("toolbar failed to load: {error}"),
+                _ => {}
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "toolbar timed out"
+            );
+        }
+        let nodes = |app: &mut App| app.world_mut().query::<&Node>().iter(app.world()).count();
+        app.update();
+        let closed = nodes(&mut app);
+        assert!(closed > 0);
+
+        for (dialog, vars) in [
+            (
+                "new-world",
+                vec![(
+                    "floor-blocks",
+                    Value::list(["<block:terrain:grass>", "<block:terrain:dirt>"]),
+                )],
+            ),
+            (
+                "unlisted-packs",
+                vec![("unlisted-packs", Value::from("terrain"))],
+            ),
+        ] {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("dialog", dialog);
+            for (name, value) in vars {
+                ui.set_var(name, value);
+            }
+            app.update();
+            app.update();
+            assert!(nodes(&mut app) > closed, "{dialog} adds its panel");
+            app.world_mut()
+                .get_mut::<NekoUITree>(tree)
+                .unwrap()
+                .set_var("dialog", "");
+            app.update();
+            app.update();
+            assert_eq!(nodes(&mut app), closed, "{dialog} closes");
+        }
+
+        // The tools and the palette, once a world is open.
+        let set = |app: &mut App, vars: Vec<(&str, Value)>| {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            for (name, value) in vars {
+                ui.set_var(name, value);
+            }
+            app.update();
+            app.update();
+            nodes(app)
+        };
+        let item = |index: f64, label: &str, fixed: bool| {
+            Value::dict([
+                ("index", Value::from(index)),
+                ("label", Value::from(label)),
+                ("fixed", Value::from(fixed)),
+            ])
+        };
+        let groups = Value::list([
+            Value::dict([
+                ("name", Value::from("terrain")),
+                (
+                    "items",
+                    Value::list([item(0.0, "Grass", false), item(1.0, "Dirt", false)]),
+                ),
+            ]),
+            Value::dict([
+                ("name", Value::from("placement")),
+                ("items", Value::list([item(2.0, "Door", true)])),
+            ]),
+        ]);
+        let open = set(
+            &mut app,
+            vec![
+                ("world-open", Value::from(true)),
+                ("palette-groups", groups),
+                ("palette-selected", Value::from(1.0)),
+            ],
+        );
+        assert!(open > closed, "the tools and palette show");
+        let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
+        assert!(shape > open, "shape tools show their mode and height");
+        let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
+        assert!(searched < shape, "the palette lists only matches");
+        set(
+            &mut app,
+            vec![
+                ("world-open", Value::from(false)),
+                ("tool", Value::from("place")),
+            ],
+        );
+        assert_eq!(nodes(&mut app), closed);
+
+        // The save indicator, with its spinner while saving.
+        for state in ["saving", "saved", "failed"] {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("save-state", state);
+            ui.set_var("save-text", "Saving");
+            ui.set_var("save-opacity", 1.0);
+            app.update();
+            app.update();
+            assert!(
+                nodes(&mut app) > closed,
+                "the indicator shows while {state}"
+            );
+        }
+        let saving_nodes = {
+            let mut ui = app.world_mut().get_mut::<NekoUITree>(tree).unwrap();
+            ui.set_var("save-state", "saving");
+            app.update();
+            app.update();
+            nodes(&mut app)
+        };
+        app.world_mut()
+            .get_mut::<NekoUITree>(tree)
+            .unwrap()
+            .set_var("save-state", "saved");
+        app.update();
+        app.update();
+        assert!(
+            nodes(&mut app) < saving_nodes,
+            "the spinner only shows while saving"
+        );
+        app.world_mut()
+            .get_mut::<NekoUITree>(tree)
+            .unwrap()
+            .set_var("save-state", "");
+        app.update();
+        app.update();
+        assert_eq!(nodes(&mut app), closed);
+    }
+}

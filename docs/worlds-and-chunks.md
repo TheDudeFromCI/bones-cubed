@@ -41,6 +41,18 @@ A chunk does not need a world. A chunk without a parent `BWorld` keeps whatever
 `Transform` you give it, as in the `chunk` and `chunk_updates` examples.
 Picking and world-level lookups need a world.
 
+### Several worlds
+
+An app can have any number of `BWorld` entities, for example a large ground
+world and an airship that flies over it. Each world has its own chunk map,
+so the same chunk and block positions can exist in every world. Block reads
+and edits, culling and fixed actor footprints stay within one world. Give a
+world a `Transform` to place it: rotations and offsets that are not whole
+blocks are fine. Its chunks, actors and fixed actors follow it, and their
+own transforms stay relative to it. Despawning one world leaves the others
+alone. Each world can have its own SQLite file open at the same time (see
+below). `tests/multi_world.rs` covers these cases.
+
 ## Chunks
 
 `BChunk::new(pos, fill)` creates a chunk filled with one block handle. The
@@ -173,9 +185,11 @@ contain the supplied air block. `BChunkWriterInner::try_place_block` places a
 footprint within one chunk.
 
 Replacing or removing any occupied cell with either writer's `set_block`
-despawns the actor during sync and restores the other occupied cells, including
-those in other chunks, to the air block used at placement. The same cleanup
-runs when a chunk containing any part of the footprint is discarded.
+deletes the actor: it is despawned during sync with `MarkedForDeletion`, so
+an open `SqliteWorld` deletes its row. The other occupied cells, including
+those in other chunks, are restored to the air block used at placement.
+Discarding a chunk that holds any part of the footprint despawns the actor
+without deleting it (an unload) and clears the footprint the same way.
 `BChunk::get_fixed_actor` and the per-chunk reader and writer methods return
 the same entity from each occupied cell. The actor spawns at the bottom center
 of its footprint as a child of the anchor chunk.
@@ -224,10 +238,27 @@ same frame as an edit, run your edit system before `FindDirtyChunks`.
 Enable the `sqlite` feature and add
 `bones_cubed::sqlite::SqliteWorldPlugin` after `BonesCubedPlugin`. Spawn a
 `BWorld` and keep strong handles to its packs. Once the packs have loaded,
-open the file with `SqliteWorld::open(path, world_entity, air_handle)` and
-insert the returned resource. The air block must come from a loaded pack.
-It is used when saving one-cell markers that were placed directly into
-chunk data.
+open the file with `SqliteWorld::open(path)` and insert the returned
+component on the `BWorld` entity:
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::sqlite::SqliteWorld;
+
+fn open(mut commands: Commands, world: Entity) {
+    let file = SqliteWorld::open("world.sqlite").expect("start SQLite worker");
+    commands.entity(world).insert(file);
+}
+```
+
+Each world entity can have its own `SqliteWorld`, so several files can be
+open at once. Removing the component or despawning its world stops its
+worker threads after the writes already sent. One-cell markers placed
+directly into chunk data are
+saved as the built-in `<block:bones3:air>` (see
+[Built-in pack](assets.md#built-in-pack)). Use
+`PackLoadOptions::with_air(handle)` with `SqliteWorld::open_with_options` to
+choose another air block from a loaded pack.
 
 Call `SqliteWorld::save_world()` to queue all modified chunks in one
 transaction. The save includes any chunks reached by a fixed actor's live
@@ -242,13 +273,114 @@ edits update the saved position and chunk. A chunk or actor carries
 save status unchanged. Taking a save snapshot clears the marker. A failed
 write restores the marker so the next save can retry.
 
+To show save progress, check `SqliteWorld::is_saving()`, which is `true`
+from a save request (including auto-saves and the saves of `unload` and
+`close`) until its result, and `SqliteWorld::has_unsaved_changes()`, which
+is `true` while setting changes or deletions wait for a save. Together with
+any `Unsaved` chunk or actor, they tell whether everything is saved.
+
 Use `SqliteWorld::load(pos)` to load one chunk into an empty position in the
 world. Its actors are read by chunk position. A fixed actor's anchor chunk
 reports as loaded once its blocks and free actors are ready. Its footprint
 is restored when every occupied chunk has loaded. While a fixed actor waits
 for another chunk, saving writes the chunk cells and preserves the actor row.
 
-Always use `SqliteWorld::unload(pos)` to unload chunks of a world with an open
+### Creating chunks
+
+`SqliteWorld::request_chunk(pos)` makes sure a chunk is loaded and reports
+it with `WorldFileEvent::Loaded`, like `load`:
+
+- A chunk that is already loaded is reported as it is.
+- A chunk the file has (see [Chunk index and closing](#chunk-index-and-closing))
+  is loaded.
+- Otherwise a new chunk is spawned as a child of the world, filled by the
+  world's generator, and flagged `Unsaved`. It joins the chunk index once it
+  is saved.
+
+Creating a chunk fails with `WorldFileError::ChunksLocked` when
+`bones3.lock-chunks` is `true`, and with `WorldFileError::OutOfBounds`
+outside `bones3.max-world-size` (see [World settings](#world-settings)).
+Loading a chunk the file already has is never refused, even outside the
+bounds. A request waits for earlier requests, loads, saves and deletions of
+the same chunk.
+
+`SqliteWorld::is_chunk_pending(pos)` is `true` while a `load` or
+`request_chunk` for the chunk is queued or in flight. `SqliteWorldPlugin`
+also makes `SqliteWorld` a chunk source for [edit queues](editing.md#chunks-and-clipping),
+which load and create the chunks their edits need this way. Their requests
+are not reported by `poll`.
+
+A generator implements `bones_cubed::world::generator::WorldGenerator`. It
+fills a new chunk, which starts as the world's air, before the chunk spawns.
+Without a generator, new chunks stay air. The world plugin registers
+`FlatGenerator`, which fills every block with `0 <= y < height` with one
+block:
+
+```rust
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::sqlite::SqliteWorld;
+use bones_cubed::world::generator::FlatGenerator;
+use bones_cubed::world::pack::ContentRegistry;
+use bones_cubed::world::pos::ChunkPos;
+
+fn grow(file: &mut SqliteWorld, registry: &ContentRegistry, grass: Handle<Block>) {
+    let floor = FlatGenerator::new(registry, grass, 1).expect("grass is in a loaded pack");
+    file.set_generator(Some(Arc::new(floor))).unwrap();
+    file.request_chunk(ChunkPos::new(0, 0, 0));
+}
+```
+
+`set_generator` saves the generator's kind and parameters as world settings.
+When the world opens again, the factory registered under that kind in the
+`WorldGenerators` resource rebuilds it. Register your own generator with
+`WorldGenerators::register(kind, factory)` before opening worlds that use
+it. Generators run on the main thread when the chunk is created.
+
+### World settings
+
+A world file stores string settings by key. They are read when the world
+opens and kept in memory. Read them with `setting(key)` and `settings()`,
+and change them with `set_setting(key, value)` and `remove_setting(key)`.
+Changes are written with the next save of any kind, including auto-saves.
+Settings cannot change before the world has opened
+(`WorldFileError::NotOpen`).
+
+Keys without the `bones3.` prefix belong to apps and are never interpreted.
+Bones³ reads these keys, listed in `bones_cubed::sqlite::keys`:
+
+| Key | Value | Default | Meaning |
+| --- | ----- | ------- | ------- |
+| `bones3.lock-chunks` | `true` or `false` | `false` | `true` stops new chunks being created. Existing chunks still load and edit. Typed API: `chunks_locked()`, `set_chunks_locked(bool)`. |
+| `bones3.max-world-size` | `null`, a radius, half-extents or two corners | `null` | The cuboid of chunks new chunks can be created in. Chunks already in the file outside it still load. Typed API: `bounds()`, `set_bounds(Option<WorldBounds>)`. |
+| `bones3.generator` | A generator kind, such as `flat` | unset | The world generator. Unset means new chunks are air. Set it with `set_generator`. |
+| `bones3.generator.<name>` | Generator-specific | | One per generator parameter. `flat` uses `block` (a block content ID) and `height` (layers from `y = 0` up). |
+
+`bones3.max-world-size` is counted in chunks:
+
+| Value | Bounds |
+| ----- | ------ |
+| `null` | No limit. |
+| `3` | A radius: the same half-extent on every axis, `-3..=3`, so 7×7×7 chunks. |
+| `(1,2,1)` | Half-extents around the origin chunk, not counting it: 3×5×3 chunks. |
+| `(1,2,3,4,5,6)` | Two corners, `(1,2,3)` to `(4,5,6)`, both inclusive, in any order. |
+
+Negative radii and half-extents are invalid. `WorldBounds` in
+`bones_cubed::world::bounds` holds parsed bounds; `set_bounds` writes the
+two-corner form.
+
+`set_setting` checks `bones3.` keys and applies them at once. It refuses
+invalid values, unknown `bones3.` keys and the generator keys, with
+`WorldFileError::Setting`. When a world opens, an invalid value or a
+generator that cannot be rebuilt fails the open with
+`WorldFileError::Setting`. Unknown `bones3.` keys from newer versions are
+kept and logged.
+
+### Unloading
+
+Prefer `SqliteWorld::unload(pos)` to unload chunks of a world with an open
 `SqliteWorld`. It unloads the chunk, free actors in that chunk, and fixed actors
 whose footprints touch it. Fixed actors wait for
 the missing chunks before their footprints are restored. The database keeps
@@ -259,12 +391,56 @@ a warning. An unload waits for saves that include its chunk or its actors.
 Loads and saves for unrelated chunks continue, and requests for the same
 chunk run in order.
 
-Despawning a chunk directly logs a warning and also despawns its child actors
-and any fixed actors whose footprints touch it. SQLite treats those actors as
-deleted and removes their rows on the next save.
+Despawning a chunk or actor directly also unloads it: the database keeps its
+rows. A despawned chunk also despawns its child actors and any fixed actors
+whose footprints touch it, and their rows stay too. Unsaved changes are lost,
+and a fixed actor that crosses into the despawned chunk stays unloaded until
+its anchor chunk loads again. `unload` avoids both. Despawning the `BWorld`
+entity unloads everything in it.
 
-Save, load and unload methods return a request ID. Poll `SqliteWorld::poll()` to receive the
-open, save, load and unload results and any fixed actor placement errors. Opening the
+### Deleting chunks and actors
+
+Deletion is always explicit. Insert
+`bones_cubed::world::deletion::MarkedForDeletion` on a chunk or actor of the
+open world, then despawn it:
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::world::deletion::MarkedForDeletion;
+
+fn delete(mut commands: Commands, entity: Entity) {
+    commands.entity(entity).insert(MarkedForDeletion).despawn();
+}
+```
+
+A marked actor's row is deleted. A marked chunk's row is deleted with the
+rows of the actors saved in that chunk and of the actors despawned with it,
+including fixed actors whose footprint touches the chunk. Rows of actors that
+are still live elsewhere, such as a free actor parented to the world, are
+kept. Deletions are written in their own transaction. Loading a chunk waits
+for a pending deletion of that chunk, and then fails with
+`WorldFileError::MissingChunk`.
+
+### Chunk index and closing
+
+`SqliteWorld` reads every saved chunk position when the world opens and keeps
+them in memory. `contains_chunk(pos)` and `chunk_positions()` read this index.
+Saves add chunks to it and deletions remove them. Chunks that have never been
+saved are not in it.
+
+`SqliteWorld::close()` closes the world safely. It waits for every earlier
+request and any save, load or deletion in flight. With auto-save enabled it
+then saves every unsaved chunk and actor; without it, it discards them with a
+warning. It despawns the world's chunks and actors, which unloads them, and
+stops the worker threads. `WorldFileEvent::Closed` reports when the file is
+no longer open. Remove the component after that event. Requests made after
+`close()` fail with `WorldFileError::NotOpen`. The `BWorld` entity is not
+despawned. `is_open()` is `true` only between a successful open and
+`close()`.
+
+Save, load, unload and close methods return a request ID. Poll
+`SqliteWorld::poll()` to receive the open, save, load, unload and close
+results and any fixed actor placement errors. Opening the
 database and committing transactions run on the SQLite writer thread. A
 separate reader can load unrelated chunks during a write. A forced load
 that needs to delete missing actor rows completes through the writer. The
@@ -272,6 +448,9 @@ ECS plugin takes save snapshots and applies loaded chunks in `Last`.
 
 SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
+
+Use `SqliteWorld::open_existing` when opening a file must never create or
+initialize it. Opening a version 1 or 2 world still migrates it to version 3.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose
@@ -304,10 +483,17 @@ Safe pack problems together in `WorldFileEvent::Opened`.
 Use `SqliteWorld::open_with_options` and `PackLoadOptions` to allow a known
 incompatibility. Use `with_mode("terrain", PackLoadMode::Force)` for a named
 pack, or `with_default_mode(PackLoadMode::Force)` to change the default.
-`with_pack(handle)` lets opening wait for a pack requested under a custom
-filename or asset source. Keep the pack handles alive for the open world.
+Opening waits for the world's packs that are still loading from
+`<name>/<name>.pack` on the default asset source. `with_pack_source(source)`
+also looks at `<source>://<name>/<name>.pack`, and `with_pack(handle)` waits
+for a pack requested under any other path. Keep the pack handles alive for
+the open world.
+
+`manifest_packs()` lists the packs in the world file's manifest. A save adds
+the packs of the content it writes, so compare this list with the loaded
+packs to warn before a save adds packs to a world.
 
 Force mode logs a warning for an incompatible or missing pack and for each
-missing block or actor ID. As chunks load, missing blocks use the air
-handle passed when opening the world. Loading deletes missing actor rows
-from the file and logs each deletion.
+missing block or actor ID. As chunks load, missing blocks use the world's
+air block: `<block:bones3:air>` unless `with_air` chose another. Loading
+deletes missing actor rows from the file and logs each deletion.

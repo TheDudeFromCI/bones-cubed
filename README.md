@@ -38,6 +38,12 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   between clips.
 - **Fixed actors** occupy one or more voxel cells and can be placed, removed, and
   interacted with. See [Fixed actors](docs/worlds-and-chunks.md#fixed-actors).
+- **Undoable edits**: queue shape fills, filters and fixed actor edits, with
+  undo and redo. Edits wait for their chunks to load. See
+  [Editing](docs/editing.md).
+- **Schematics**: copy boxes of a world, save them as `.b3schem` files, and
+  paste them back with markers that keep the world's blocks. See
+  [Schematics](docs/schematics.md).
 - **Headless servers**: turn off the default `render` feature to load, edit
   and save worlds without rendering.
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
@@ -88,6 +94,10 @@ worlds at runtime, and build worlds in an editor.
       opens, with Safe and Force load modes per pack.
 - [x] Headless servers: a default `render` feature that can be turned off.
 - [x] Debug gizmos (`gizmos` feature).
+- [x] Queued, undoable edits (`bones_cubed::edit`): shapes, filters, fixed
+      actors, undo history.
+- [x] Schematics (`bones_cubed::schematic`): copy, save and paste boxes of
+      blocks with paste markers and fixed actors.
 - [x] Workspace split into crates, on Bevy 0.20.
 
 ### Left to do
@@ -121,11 +131,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
       cells a fixed actor occupies. Today those cells are never solid, so
       collision and pathfinding would pass through closed doors.
-- [ ] **Mid:** Collision between free-moving actors and blocks.
-- [ ] **Mid:** Pathfinding for actors across the block grid.
-- [ ] **Mid:** Actor-to-actor interactions, where two actors perform an
-      action together, often a pair of synchronised animations. For example,
-      an NPC opening a door.
 
 **Saving and loading**
 
@@ -140,13 +145,23 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **World editor**
 
-- [ ] **High:** An editor for building world files during development, using
-      the same file format that games load at runtime. This depends on the
-      save format.
+- [ ] **High:** A small standalone editor for quickly making and viewing
+      finite worlds that fit in memory, using the same file format that games
+      load at runtime. It places blocks and fixed actors only.
 
 **Release**
 
 - [ ] **Low:** Publish to crates.io.
+
+**Out of scope**
+
+Bones³ is a world library. These belong in a game engine or separate
+libraries built on top of it, using the ray casts and solidity data above:
+
+- Collision between free-moving actors and blocks.
+- Pathfinding for actors across the block grid.
+- Actor-to-actor interactions, such as a pair of synchronised animations
+  for an NPC opening a door.
 
 ## Quick Start
 
@@ -187,6 +202,8 @@ to edit and save a world headlessly.
 | [Getting Started](docs/getting-started.md) | Installation, the plugin, your first chunk. |
 | [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor`, `.pack` and `.bbmodel` files. |
 | [Worlds & Chunks](docs/worlds-and-chunks.md) | Coordinates, editing blocks, remeshing, picking, gizmos. |
+| [Editing](docs/editing.md) | Queued, undoable edits: shapes, filters, fixed actors, undo and redo. |
+| [Schematics](docs/schematics.md) | Copying, saving and pasting boxes of blocks, markers, the `.b3schem` format. |
 | [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
 | [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |
 | [Architecture](docs/architecture.md) | Crate layout, plugins, system sets, data flow. |

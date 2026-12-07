@@ -1,0 +1,218 @@
+//! The palette: the blocks and fixed actors of the loaded packs.
+
+use bevy::prelude::*;
+use bones_cubed::actor::asset::Actor;
+use bones_cubed::block::asset::Block;
+use bones_cubed::world::fixed_actor::FixedActorTypes;
+use bones_cubed::world::pack::{Pack, PlacementEntry};
+use neko_maid::prelude::*;
+
+use crate::EditorAssets;
+
+/// One block or fixed actor that tools can place.
+#[derive(Debug, Clone)]
+pub(crate) struct PaletteEntry {
+    pub label: String,
+    pub pack: String,
+    /// The block, or the fixed actor's marker block.
+    pub block: Handle<Block>,
+    pub fixed: bool,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct Palette {
+    pub entries: Vec<PaletteEntry>,
+    pub selected: Option<usize>,
+    /// Only entries whose name or pack contains this are listed.
+    pub search: String,
+    /// Every pack has loaded or failed, and the palette is complete.
+    built: bool,
+}
+
+impl Palette {
+    pub fn selected(&self) -> Option<&PaletteEntry> {
+        self.entries.get(self.selected?)
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if index < self.entries.len() {
+            self.selected = Some(index);
+        }
+    }
+
+    /// Selects the entry for this block. Returns its label, if there is one.
+    pub fn select_block(&mut self, block: &Handle<Block>) -> Option<&str> {
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| entry.block.id() == block.id())?;
+        self.selected = Some(index);
+        Some(&self.entries[index].label)
+    }
+
+    /// The listed entries by pack, in pack order, for the UI:
+    /// `[{ name, items: [{ index, label, fixed }] }]`.
+    pub fn groups(&self) -> Value {
+        let search = self.search.trim().to_lowercase();
+        let mut groups: Vec<(&str, Vec<Value>)> = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            if !search.is_empty()
+                && !entry.label.to_lowercase().contains(&search)
+                && !entry.pack.to_lowercase().contains(&search)
+            {
+                continue;
+            }
+            let item = Value::dict([
+                ("index", Value::from(index as f64)),
+                ("label", Value::from(entry.label.as_str())),
+                ("fixed", Value::from(entry.fixed)),
+            ]);
+            match groups.last_mut() {
+                Some((pack, items)) if *pack == entry.pack => items.push(item),
+                _ => groups.push((&entry.pack, vec![item])),
+            }
+        }
+        Value::list(groups.into_iter().map(|(name, items)| {
+            Value::dict([("name", Value::from(name)), ("items", Value::list(items))])
+        }))
+    }
+
+    pub fn show(&self, tree: &mut NekoUITree) {
+        tree.set_var("palette-groups", self.groups());
+        tree.set_var(
+            "palette-selected",
+            self.selected
+                .map_or(Value::Null, |index| Value::from(index as f64)),
+        );
+        tree.set_var(
+            "palette-label",
+            self.selected()
+                .map_or("Nothing selected", |entry| entry.label.as_str()),
+        );
+    }
+}
+
+/// Builds the palette once every pack has loaded, or failed to.
+pub(crate) fn build_palette(
+    mut palette: ResMut<Palette>,
+    editor_assets: Res<EditorAssets>,
+    server: Res<AssetServer>,
+    packs: Res<Assets<Pack>>,
+    actors: Res<Assets<Actor>>,
+    mut blocks: ResMut<Assets<Block>>,
+    mut fixed_types: ResMut<FixedActorTypes>,
+) {
+    if palette.built {
+        return;
+    }
+    let failed = |pack: &Handle<Pack>| {
+        server.load_state(pack.id()).is_failed()
+            || server
+                .recursive_dependency_load_state(pack.id())
+                .is_failed()
+    };
+    let mut ready = Vec::new();
+    for handle in &editor_assets.packs {
+        if failed(handle) {
+            continue;
+        }
+        let Some(pack) = packs.get(handle) else {
+            return;
+        };
+        if !server.is_loaded_with_dependencies(handle.id()) {
+            return;
+        }
+        let Some(entries) = pack.resolve_placement(&actors, &mut blocks, &mut fixed_types) else {
+            return;
+        };
+        ready.push((pack.name().to_owned(), entries));
+    }
+
+    let mut entries = Vec::new();
+    for (pack, placements) in ready {
+        for placement in placements {
+            // The editor places blocks and fixed actors only.
+            let PlacementEntry::Block(block) = placement else {
+                continue;
+            };
+            let fixed = fixed_types.actor(&block).is_some();
+            let Some(asset) = blocks.get(&block) else {
+                continue;
+            };
+            // Air and other empty blocks are what the eraser leaves.
+            if !fixed && asset.model().is_empty() {
+                continue;
+            }
+            entries.push(PaletteEntry {
+                label: asset.name().to_owned(),
+                pack: pack.clone(),
+                block,
+                fixed,
+            });
+        }
+    }
+    palette.selected = (!entries.is_empty()).then_some(0);
+    palette.entries = entries;
+    palette.built = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(label: &str, pack: &str) -> PaletteEntry {
+        PaletteEntry {
+            label: label.into(),
+            pack: pack.into(),
+            block: Handle::default(),
+            fixed: false,
+        }
+    }
+
+    fn names(groups: &Value) -> Vec<(String, Vec<String>)> {
+        groups
+            .as_list()
+            .unwrap()
+            .iter()
+            .map(|group| {
+                let items = group.get("items").unwrap().as_list().unwrap();
+                (
+                    group.get("name").unwrap().as_str().unwrap().to_owned(),
+                    items
+                        .iter()
+                        .map(|item| item.get("label").unwrap().as_str().unwrap().to_owned())
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn entries_are_grouped_by_pack_and_searched() {
+        let mut palette = Palette {
+            entries: vec![
+                entry("Grass", "terrain"),
+                entry("Dirt", "terrain"),
+                entry("Door", "placement"),
+            ],
+            ..default()
+        };
+        assert_eq!(
+            names(&palette.groups()),
+            [
+                ("terrain".into(), vec!["Grass".into(), "Dirt".into()]),
+                ("placement".into(), vec!["Door".into()]),
+            ]
+        );
+        palette.search = " gra ".into();
+        assert_eq!(
+            names(&palette.groups()),
+            [("terrain".into(), vec!["Grass".into()])]
+        );
+        palette.search = "PLACE".into();
+        assert_eq!(
+            names(&palette.groups()),
+            [("placement".into(), vec!["Door".into()])]
+        );
+    }
+}
