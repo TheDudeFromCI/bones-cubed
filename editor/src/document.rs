@@ -72,6 +72,10 @@ impl Editor {
         }
     }
 
+    pub(crate) fn camera(&self) -> Entity {
+        self.camera
+    }
+
     /// The open world, unless it is closing or another world is opening.
     pub(crate) fn idle_world(&self) -> Option<Entity> {
         self.active_world
@@ -735,7 +739,8 @@ mod tests {
             .init_resource::<Tools>()
             .init_resource::<neko_maid::NekoFocus>()
             .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<ButtonInput<KeyCode>>();
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::mouse::MouseWheel>();
         select(
             &mut app,
             &path,
@@ -756,24 +761,27 @@ mod tests {
         // A click on top of the floor places the selected block above it.
         let above = BlockPos::new(0, 1, 0);
         let air = block_at(&app, root, above);
-        let use_tools_once = |app: &mut App| {
+        // Registered once, so the tool keeps its drag between frames.
+        let tools_system = app.world_mut().register_system(use_tools);
+        let use_tools_once = |app: &mut App, pos: BlockPos| {
             app.world_mut()
                 .get_mut::<PickableWorld>(root)
                 .unwrap()
                 .hovered = Some(HoveredBlock {
-                pos: BlockPos::new(0, 0, 0),
+                pos,
                 face: BlockFace::Top,
             });
-            app.world_mut().run_system_once(use_tools).unwrap();
+            app.world_mut().run_system(tools_system).unwrap();
             let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
             mouse.clear();
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.clear();
         };
+        let floor = BlockPos::new(0, 0, 0);
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
-        use_tools_once(&mut app);
+        use_tools_once(&mut app, floor);
         wait(&mut app, "placed block", |world| {
             world.get::<EditQueue>(root).unwrap().undo_len() == 1
         });
@@ -786,11 +794,47 @@ mod tests {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::ControlLeft);
         keys.press(KeyCode::KeyZ);
-        use_tools_once(&mut app);
+        use_tools_once(&mut app, floor);
         wait(&mut app, "undone block", |world| {
             world.get::<EditQueue>(root).unwrap().redo_len() == 1
         });
         assert_eq!(block_at(&app, root, above), air);
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::ControlLeft);
+        keys.release(KeyCode::KeyZ);
+
+        // A cube dragged from (0, 1, 0) to (2, 1, 0), raised two blocks with
+        // the wheel.
+        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Cube;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        use_tools_once(&mut app, floor);
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseWheel {
+                unit: bevy::input::mouse::MouseScrollUnit::Line,
+                x: 0.0,
+                y: 2.0,
+                window: Entity::PLACEHOLDER,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            })
+            .unwrap();
+        use_tools_once(&mut app, BlockPos::new(2, 0, 0));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        use_tools_once(&mut app, BlockPos::new(2, 0, 0));
+        wait(&mut app, "cube", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 1
+        });
+        for (pos, block) in [
+            (BlockPos::new(0, 1, 0), &entry.block),
+            (BlockPos::new(2, 3, 0), &entry.block),
+            (BlockPos::new(2, 4, 0), &air),
+            (BlockPos::new(3, 1, 0), &air),
+        ] {
+            assert_eq!(&block_at(&app, root, pos), block, "{pos:?}");
+        }
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
