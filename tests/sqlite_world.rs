@@ -1179,7 +1179,7 @@ fn writes_already_sent_commit_after_the_file_is_dropped() {
 }
 
 #[test]
-fn chunk_writer_marks_only_real_edits_unsaved() {
+fn chunk_writer_marks_only_real_edits_unsaved_and_saves_report_progress() {
     let dir = std::env::temp_dir().join(format!("bones-cubed-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let path = dir.join("world.sqlite");
@@ -1226,6 +1226,26 @@ fn chunk_writer_marks_only_real_edits_unsaved() {
         .unwrap();
     app.update();
     assert!(app.world().get::<Unsaved>(chunk).is_some());
+    assert!(!file_ref(&app).has_unsaved_changes(), "chunks use Unsaved");
+
+    // A save is reported as in progress from the request until its result.
+    assert!(!file_ref(&app).is_saving());
+    let request = file_mut(&mut app).save_world();
+    assert!(file_ref(&app).is_saving());
+    save_result(&mut app, request).unwrap();
+    assert!(!file_ref(&app).is_saving());
+    assert!(app.world().get::<Unsaved>(chunk).is_none());
+
+    // Settings and deletions wait in the file until the next save.
+    file_mut(&mut app).set_chunks_locked(true).unwrap();
+    assert!(file_ref(&app).has_unsaved_changes());
+    saved(&mut app);
+    assert!(!file_ref(&app).has_unsaved_changes());
+    app.world_mut().entity_mut(chunk).insert(MarkedForDeletion);
+    app.world_mut().despawn(chunk);
+    assert!(file_ref(&app).has_unsaved_changes());
+    saved(&mut app);
+    assert!(!file_ref(&app).has_unsaved_changes());
 
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

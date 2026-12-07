@@ -462,6 +462,24 @@ impl SqliteWorld {
         self.request(Request::Save(SaveSelection::Actors))
     }
 
+    /// Whether a save is queued or being written, including auto-saves and
+    /// the saves of unloading and closing.
+    pub fn is_saving(&self) -> bool {
+        !self.saves.is_empty()
+            || self
+                .requests
+                .iter()
+                .any(|(_, request)| matches!(request, Request::Save(_)))
+    }
+
+    /// Whether settings or deletions are waiting for the next save. Changed
+    /// chunks and actors are marked with [`Unsaved`] instead.
+    pub fn has_unsaved_changes(&self) -> bool {
+        !self.unsaved_settings.is_empty()
+            || !self.pending_deletes.is_empty()
+            || !self.pending_chunk_deletes.is_empty()
+    }
+
     /// Queues loading a chunk and the actors anchored in it.
     pub fn load(&mut self, chunk: ChunkPos) -> RequestId {
         self.request(Request::Load(chunk))
