@@ -23,6 +23,19 @@ pub const DEFAULT_HISTORY_LIMIT: usize = 256;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EditId(u64);
 
+/// Where an [`EditQueue`]'s history stands. Compare two states to tell
+/// whether a world changed since: undoing back to a saved state gives that
+/// state again, and every other change gives a new one. See
+/// [`EditQueue::history_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct HistoryState {
+    /// The newest undo entry, or, with none, the newest one dropped or
+    /// forgotten (`0` for none).
+    top: u64,
+    /// Changes made while the queue kept no history.
+    untracked: u64,
+}
+
 /// What a finished edit, undo or redo changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EditSummary {
@@ -90,8 +103,9 @@ enum Work {
 
 enum Ready {
     Edit(Box<dyn Edit>),
-    Undo(ChangeSet),
-    Redo(ChangeSet),
+    /// An undo entry, with its serial number.
+    Undo(u64, ChangeSet),
+    Redo(u64, ChangeSet),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,9 +134,17 @@ struct Active {
 pub struct EditQueue {
     queue: VecDeque<(EditId, Work)>,
     active: Option<Active>,
-    undo: VecDeque<ChangeSet>,
-    redo: Vec<ChangeSet>,
+    /// Undo entries, each with its serial number.
+    undo: VecDeque<(u64, ChangeSet)>,
+    redo: Vec<(u64, ChangeSet)>,
     history_limit: usize,
+    /// The serial number of the next undo entry. Starts at `1`.
+    next_serial: u64,
+    /// The serial number the history stands at when the undo list is
+    /// empty: the newest entry dropped or forgotten, or `0`.
+    base: u64,
+    /// Edits that changed something while the history limit was `0`.
+    untracked: u64,
     air: Option<Handle<Block>>,
     limit: Option<BlockBox>,
     events: VecDeque<EditEvent>,
@@ -139,6 +161,9 @@ impl Default for EditQueue {
             undo: VecDeque::new(),
             redo: Vec::new(),
             history_limit: DEFAULT_HISTORY_LIMIT,
+            next_serial: 1,
+            base: 0,
+            untracked: 0,
             air: None,
             limit: None,
             events: VecDeque::new(),
@@ -215,12 +240,26 @@ impl EditQueue {
     pub fn set_history_limit(&mut self, limit: usize) {
         self.history_limit = limit;
         while self.undo.len() > limit {
-            self.undo.pop_front();
+            self.drop_oldest();
         }
     }
 
-    /// Forgets every undo and redo entry.
+    /// Where the history stands now. Keep the state when a world is saved,
+    /// and compare it later to tell whether the world has changed since:
+    /// an edit that changes something, an undo or a redo gives a new state,
+    /// and undoing or redoing back gives the old one. Queued work that has
+    /// not run yet does not count.
+    pub fn history_state(&self) -> HistoryState {
+        HistoryState {
+            top: self.undo.back().map_or(self.base, |(serial, _)| *serial),
+            untracked: self.untracked,
+        }
+    }
+
+    /// Forgets every undo and redo entry. The [`HistoryState`] stays the
+    /// same.
     pub fn clear_history(&mut self) {
+        self.base = self.history_state().top;
         self.undo.clear();
         self.redo.clear();
     }
@@ -262,14 +301,14 @@ impl EditQueue {
             let work = match work {
                 Work::Edit(edit) => Ready::Edit(edit),
                 Work::Undo => match self.undo.pop_back() {
-                    Some(changes) => Ready::Undo(changes),
+                    Some((serial, changes)) => Ready::Undo(serial, changes),
                     None => {
                         self.events.push_back(EditEvent::NothingToUndo(id));
                         continue;
                     }
                 },
                 Work::Redo => match self.redo.pop() {
-                    Some(changes) => Ready::Redo(changes),
+                    Some((serial, changes)) => Ready::Redo(serial, changes),
                     None => {
                         self.events.push_back(EditEvent::NothingToRedo(id));
                         continue;
@@ -278,7 +317,7 @@ impl EditQueue {
             };
             let chunks = match &work {
                 Ready::Edit(edit) => edit.chunks(context),
-                Ready::Undo(changes) | Ready::Redo(changes) => changes.chunks(),
+                Ready::Undo(_, changes) | Ready::Redo(_, changes) => changes.chunks(),
             };
             self.active = Some(Active {
                 id,
@@ -291,13 +330,20 @@ impl EditQueue {
         }
     }
 
-    fn push_undo(&mut self, changes: ChangeSet) {
+    fn push_undo(&mut self, serial: u64, changes: ChangeSet) {
         if self.history_limit == 0 {
+            self.untracked += 1;
             return;
         }
-        self.undo.push_back(changes);
+        self.undo.push_back((serial, changes));
         while self.undo.len() > self.history_limit {
-            self.undo.pop_front();
+            self.drop_oldest();
+        }
+    }
+
+    fn drop_oldest(&mut self) {
+        if let Some((serial, _)) = self.undo.pop_front() {
+            self.base = serial;
         }
     }
 }
@@ -362,25 +408,27 @@ pub(crate) fn apply_edits(
                 edit.apply(&mut writer);
                 let (changes, changed, clipped) = writer.finish();
                 if !changes.is_empty() {
-                    queue.push_undo(changes);
+                    let serial = queue.next_serial;
+                    queue.next_serial += 1;
+                    queue.push_undo(serial, changes);
                     queue.redo.clear();
                 }
                 queue
                     .events
                     .push_back(EditEvent::Applied(id, EditSummary { changed, clipped }));
             }
-            Ready::Undo(changes) => {
+            Ready::Undo(serial, changes) => {
                 writer.replay(&changes, true);
                 let (_, changed, clipped) = writer.finish();
-                queue.redo.push(changes);
+                queue.redo.push((serial, changes));
                 queue
                     .events
                     .push_back(EditEvent::Undone(id, EditSummary { changed, clipped }));
             }
-            Ready::Redo(changes) => {
+            Ready::Redo(serial, changes) => {
                 writer.replay(&changes, false);
                 let (_, changed, clipped) = writer.finish();
-                queue.push_undo(changes);
+                queue.push_undo(serial, changes);
                 queue
                     .events
                     .push_back(EditEvent::Redone(id, EditSummary { changed, clipped }));

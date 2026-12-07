@@ -20,7 +20,7 @@ use bones_cubed::actor::ActorUuid;
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, EditContext, PlaceFixedActor, RegionModify, RemoveFixedActor};
 use bones_cubed::edit::filter::{Replace, SingleBlock, WeightedMix};
-use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue, EditSummary};
+use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue, EditSummary, HistoryState};
 use bones_cubed::edit::shape::{BlockBox, Cuboid, Sphere};
 use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::chunk::BChunk;
@@ -308,6 +308,59 @@ fn history_keeps_the_newest_entries() {
         get(&app, world, BlockPos::new(1, 0, 0)),
         get(&app, world, BlockPos::new(0, 0, 0))
     );
+}
+
+#[test]
+fn history_states_tell_whether_a_world_changed() {
+    let mut app = application();
+    let world = world_with_chunks(&mut app, &[ChunkPos::new(0, 0, 0)]);
+    let dirt = block(&app, "dirt");
+    let state = |app: &mut App| queue(app, world).history_state();
+    let edit = |app: &mut App, x: i32| {
+        let id = queue(app, world).push(RegionModify::single(BlockPos::new(x, 0, 0), dirt.clone()));
+        applied(app, world, id);
+    };
+    let saved = state(&mut app);
+    assert_eq!(saved, HistoryState::default());
+
+    edit(&mut app, 0);
+    let first = state(&mut app);
+    assert_ne!(first, saved);
+    // An edit that changes nothing keeps the state.
+    edit(&mut app, 0);
+    assert_eq!(state(&mut app), first);
+
+    // Undoing goes back to the saved state; redoing comes forward again.
+    queue(&mut app, world).undo();
+    event(&mut app, world);
+    assert_eq!(state(&mut app), saved);
+    queue(&mut app, world).redo();
+    event(&mut app, world);
+    assert_eq!(state(&mut app), first);
+
+    // Forgetting the history keeps the state, and undoing a later edit
+    // comes back to it.
+    queue(&mut app, world).clear_history();
+    assert_eq!(state(&mut app), first);
+    edit(&mut app, 1);
+    assert_ne!(state(&mut app), first);
+    queue(&mut app, world).undo();
+    event(&mut app, world);
+    assert_eq!(state(&mut app), first);
+
+    // Edits that fall out of the history are never undone back to.
+    queue(&mut app, world).set_history_limit(1);
+    edit(&mut app, 2);
+    edit(&mut app, 3);
+    queue(&mut app, world).undo();
+    event(&mut app, world);
+    assert_ne!(state(&mut app), first);
+
+    // Without history, every change is a new state.
+    queue(&mut app, world).set_history_limit(0);
+    let before = state(&mut app);
+    edit(&mut app, 4);
+    assert_ne!(state(&mut app), before);
 }
 
 #[test]

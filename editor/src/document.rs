@@ -3,12 +3,14 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
+use bevy::window::WindowCloseRequested;
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::schematic::format::EXTENSION;
-use bones_cubed::sqlite::{RequestId, SqliteWorld, WorldFileEvent};
+use bones_cubed::sqlite::{RequestId, SqliteWorld, Unsaved, WorldFileEvent};
 use bones_cubed::world::generator::WorldGenerator;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::picking::PickableWorld;
@@ -31,6 +33,9 @@ pub(crate) enum Dialog {
     NewWorld,
     /// The open world's manifest lacks these loaded packs.
     UnlistedPacks(Vec<String>),
+    /// The open document has unsaved changes, and another one is opening or
+    /// the editor is closing.
+    Unsaved,
 }
 
 impl Dialog {
@@ -39,6 +44,7 @@ impl Dialog {
             Dialog::None => "",
             Dialog::NewWorld => "new-world",
             Dialog::UnlistedPacks(_) => "unlisted-packs",
+            Dialog::Unsaved => "unsaved",
         }
     }
 }
@@ -58,6 +64,20 @@ pub(crate) struct Editor {
     pub(crate) status: String,
     /// The open document is a schematic file, not a world file.
     pub(crate) schematic: Option<SchematicDocument>,
+    /// The open document has changes that are not saved.
+    pub(crate) modified: bool,
+    /// What happens once the unsaved changes dialog is answered.
+    next: Option<Next>,
+    /// The answer to the unsaved changes dialog.
+    answer: Option<Answer>,
+    /// The open schematic should be saved. Set by the unsaved changes
+    /// dialog; the schematic document saves and clears it.
+    pub(crate) save_schematic: bool,
+    /// What happens once the open schematic is saved. Cleared if the save
+    /// fails.
+    pub(crate) after_save: Option<Next>,
+    /// The window was asked to close.
+    quit_requested: bool,
 }
 
 impl Editor {
@@ -74,6 +94,12 @@ impl Editor {
             world_name: "No world open".into(),
             status: String::new(),
             schematic: None,
+            modified: false,
+            next: None,
+            answer: None,
+            save_schematic: false,
+            after_save: None,
+            quit_requested: false,
         }
     }
 
@@ -108,19 +134,39 @@ impl Editor {
             || self.closing.is_some()
             || self.pending.is_some()
             || self.dialog != Dialog::None
+            || self.answer.is_some()
+            || self.after_save.is_some()
+            || self.quit_requested
     }
 }
 
-struct Selection {
+/// What happens once the open document is closed.
+pub(crate) enum Next {
+    /// Opens or creates a world or schematic.
+    Open(Selection),
+    /// Closes the editor.
+    Quit,
+}
+
+/// The answers to the unsaved changes dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+pub(crate) struct Selection {
     path: PathBuf,
     /// Settings of a world to create, or `None` to open an existing one.
     create: Option<NewWorld>,
 }
 
-/// The open world is closing before the selected one opens.
+/// The open world is closing before the selected one opens, or the editor
+/// closes.
 struct ClosingWorld {
     request: RequestId,
-    next: Selection,
+    next: Next,
 }
 
 struct PendingWorld {
@@ -242,6 +288,14 @@ pub(crate) fn choose_world(
                 }
             }
             ("cancel", Dialog::NewWorld) => editor.dialog = Dialog::None,
+            ("save-changes" | "discard-changes" | "cancel", Dialog::Unsaved) => {
+                editor.dialog = Dialog::None;
+                editor.answer = Some(match action.as_ref() {
+                    "save-changes" => Answer::Save,
+                    "discard-changes" => Answer::Discard,
+                    _ => Answer::Cancel,
+                });
+            }
             _ => {}
         }
     }
@@ -281,15 +335,70 @@ async fn select_file(create: Option<NewWorld>) -> Option<Selection> {
     Some(Selection { path, create })
 }
 
+/// Notes that the window was asked to close. The editor closes once the
+/// open document is closed, after asking about unsaved changes.
+pub(crate) fn watch_quit(
+    mut requests: MessageReader<WindowCloseRequested>,
+    mut editor: ResMut<Editor>,
+) {
+    if requests.read().count() > 0 {
+        editor.quit_requested = true;
+    }
+}
+
+/// Keeps [`Editor::modified`] up to date.
+pub(crate) fn track_modified(world: &mut World) {
+    let modified = world.resource_scope(|world, editor: Mut<Editor>| is_modified(world, &editor));
+    let mut editor = world.resource_mut::<Editor>();
+    if editor.modified != modified {
+        editor.modified = modified;
+    }
+}
+
+/// Whether the open document has changes that are not saved.
+fn is_modified(world: &mut World, editor: &Editor) -> bool {
+    let Some(root) = editor.active_world else {
+        return false;
+    };
+    match &editor.schematic {
+        Some(doc) => {
+            let state = |entity| world.get::<EditQueue>(entity).map(EditQueue::history_state);
+            !doc.filling && doc.history(root, state) != doc.saved
+        }
+        None => {
+            let settings = world
+                .get::<SqliteWorld>(root)
+                .is_some_and(SqliteWorld::has_unsaved_changes);
+            settings
+                || world
+                    .query_filtered::<(), With<Unsaved>>()
+                    .iter(world)
+                    .next()
+                    .is_some()
+        }
+    }
+}
+
 pub(crate) fn update_document(world: &mut World) {
     if !world.resource::<Editor>().is_busy() {
         return;
     }
     world.resource_scope(|world, mut editor: Mut<Editor>| {
+        if std::mem::take(&mut editor.quit_requested) {
+            request_quit(world, &mut editor);
+        }
+        if let Some(answer) = editor.answer.take() {
+            answer_unsaved(world, &mut editor, answer);
+        }
+        // The schematic document saved, or failed to and cleared this.
+        if editor.after_save.is_some() && !editor.save_schematic {
+            let next = editor.after_save.take().unwrap();
+            proceed(world, &mut editor, next);
+        }
         if let Some(selection) = editor.file_dialog.as_mut().and_then(check_ready) {
             editor.file_dialog = None;
             if let Some(selection) = selection {
-                start_switch(world, &mut editor, selection);
+                request(world, &mut editor, Next::Open(selection));
             }
         }
         if editor.closing.is_some() {
@@ -301,8 +410,70 @@ pub(crate) fn update_document(world: &mut World) {
     });
 }
 
-/// Closes the open world, if any, before opening the selected one.
-fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
+/// Closes the open document, then does `next`. Asks first if the document
+/// has changes that closing it would lose: a schematic's, or a world's
+/// without auto-save, which saves them on close.
+fn request(world: &mut World, editor: &mut Editor, next: Next) {
+    let loses_changes = editor.schematic.is_some() || !world.resource::<Options>().auto_save;
+    if loses_changes && is_modified(world, editor) {
+        editor.next = Some(next);
+        editor.dialog = Dialog::Unsaved;
+    } else {
+        proceed(world, editor, next);
+    }
+}
+
+/// The window was asked to close.
+fn request_quit(world: &mut World, editor: &mut Editor) {
+    if editor.dialog == Dialog::Unsaved || editor.after_save.is_some() {
+        // Already asking about, or saving, the open document.
+        return;
+    }
+    if let Some(closing) = &mut editor.closing {
+        closing.next = Next::Quit;
+        return;
+    }
+    if editor.pending.is_some() {
+        // A world is still opening: nothing in it was changed.
+        world.write_message(AppExit::Success);
+        return;
+    }
+    editor.file_dialog = None;
+    editor.dialog = Dialog::None;
+    request(world, editor, Next::Quit);
+}
+
+fn answer_unsaved(world: &mut World, editor: &mut Editor, answer: Answer) {
+    let Some(next) = editor.next.take() else {
+        return;
+    };
+    let file = editor
+        .active_world
+        .and_then(|root| world.get_mut::<SqliteWorld>(root));
+    match (answer, file) {
+        (Answer::Cancel, _) => editor.status.clear(),
+        (Answer::Save, Some(mut file)) => {
+            // Closing waits for these saves.
+            file.save_world();
+            file.save_actors();
+            proceed(world, editor, next);
+        }
+        (Answer::Save, None) => {
+            editor.save_schematic = true;
+            editor.after_save = Some(next);
+        }
+        (Answer::Discard, file) => {
+            // Without auto-save, closing drops unsaved changes.
+            if let Some(mut file) = file {
+                file.set_auto_save(None);
+            }
+            proceed(world, editor, next);
+        }
+    }
+}
+
+/// Closes the open document, if any, then does `next`.
+fn proceed(world: &mut World, editor: &mut Editor, next: Next) {
     let file = editor
         .active_world
         .and_then(|root| world.get_mut::<SqliteWorld>(root));
@@ -311,7 +482,7 @@ fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
             editor.status = "Closing world...".into();
             editor.closing = Some(ClosingWorld {
                 request: file.close(),
-                next: selection,
+                next,
             });
         }
         None => {
@@ -323,9 +494,22 @@ fn start_switch(world: &mut World, editor: &mut Editor, selection: Selection) {
                 despawn_world(world, doc.markers);
             }
             editor.world_name = "No world open".into();
+            finish(world, editor, next);
+        }
+    }
+}
+
+/// Opens the selected document, or closes the editor, once the open
+/// document is closed.
+fn finish(world: &mut World, editor: &mut Editor, next: Next) {
+    match next {
+        Next::Open(selection) => {
             if let Err(error) = open_selection(world, editor, selection) {
                 report_error(editor, error);
             }
+        }
+        Next::Quit => {
+            world.write_message(AppExit::Success);
         }
     }
 }
@@ -355,9 +539,7 @@ fn poll_close(world: &mut World, editor: &mut Editor) {
         despawn_world(world, old);
     }
     editor.world_name = "No world open".into();
-    if let Err(error) = open_selection(world, editor, closing.next) {
-        report_error(editor, error);
-    }
+    finish(world, editor, closing.next);
 }
 
 fn open_selection(
@@ -669,13 +851,13 @@ mod tests {
     fn select(app: &mut App, path: &Path, create: Option<NewWorld>) {
         app.world_mut()
             .resource_scope(|world, mut editor: Mut<Editor>| {
-                start_switch(
+                request(
                     world,
                     &mut editor,
-                    Selection {
+                    Next::Open(Selection {
                         path: path.to_owned(),
                         create,
-                    },
+                    }),
                 );
             });
     }
@@ -1556,6 +1738,196 @@ mod tests {
 
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Waits for the edit queue of `world` to finish, then runs a frame.
+    fn finish_edits(app: &mut App, world: Entity) {
+        wait(app, "edits", |ecs| {
+            ecs.get::<EditQueue>(world).unwrap().is_idle()
+        });
+        app.update();
+    }
+
+    fn answer(app: &mut App, answer: Answer) {
+        assert_eq!(app.world().resource::<Editor>().dialog, Dialog::Unsaved);
+        let mut editor = app.world_mut().resource_mut::<Editor>();
+        editor.dialog = Dialog::None;
+        editor.answer = Some(answer);
+    }
+
+    #[test]
+    fn unsaved_schematics_are_saved_or_kept_before_another_file_opens() {
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::schematic::schematic::Schematic;
+
+        use crate::clipboard::read_schematic;
+        use crate::schematic_doc::{MarkerBlocks, update_schematic};
+
+        let dir = temp_dir();
+        let (first, second) = (dir.join("first.b3schem"), dir.join("second.b3schem"));
+        let mut app = editor();
+        app.register_asset_source(
+            "editor",
+            AssetSourceBuilder::platform_default(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/assets"),
+                None,
+            ),
+        );
+        let markers = MarkerBlocks::load(app.world().resource::<AssetServer>());
+        app.insert_resource(markers)
+            .add_message::<NekoEvent>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_systems(
+                Update,
+                (update_schematic, track_modified)
+                    .chain()
+                    .after(update_document),
+            );
+        let registry = app.world().resource::<ContentRegistry>();
+        let block = |name: &str| {
+            registry
+                .handle(&name.parse().unwrap())
+                .unwrap()
+                .clone()
+                .typed::<Block>()
+        };
+        let (dirt, air) = (block("<block:terrain:dirt>"), block("<block:terrain:air>"));
+        let bytes = Schematic::new(UVec3::new(2, 2, 2), air.clone())
+            .to_file(registry)
+            .unwrap()
+            .encode()
+            .unwrap();
+        std::fs::write(&first, &bytes).unwrap();
+        std::fs::write(&second, &bytes).unwrap();
+
+        select(&mut app, &first, None);
+        wait(&mut app, "filled schematic", |world| {
+            world.resource::<Editor>().idle_world().is_some()
+        });
+        let root = open_world(&mut app);
+        app.update();
+        assert!(!app.world().resource::<Editor>().modified);
+
+        // An edit modifies the document; undoing it does not.
+        let modified = |app: &App| app.world().resource::<Editor>().modified;
+        let edit = |app: &mut App| {
+            app.world_mut()
+                .get_mut::<EditQueue>(root)
+                .unwrap()
+                .push(RegionModify::single(BlockPos::new(1, 1, 1), dirt.clone()));
+            finish_edits(app, root);
+        };
+        edit(&mut app);
+        assert!(modified(&app));
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        finish_edits(&mut app, root);
+        assert!(!modified(&app));
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().redo();
+        finish_edits(&mut app, root);
+        assert!(modified(&app));
+
+        // Opening another file asks first. Cancel keeps the document.
+        select(&mut app, &second, None);
+        answer(&mut app, Answer::Cancel);
+        app.update();
+        assert_eq!(open_world(&mut app), root);
+        assert!(modified(&app));
+
+        // Save writes the file, then the other one opens.
+        select(&mut app, &second, None);
+        answer(&mut app, Answer::Save);
+        wait(&mut app, "second schematic", |world| {
+            let editor = world.resource::<Editor>();
+            editor.idle_world().is_some_and(|world| world != root)
+        });
+        let saved = read_schematic(&first, app.world().resource::<ContentRegistry>()).unwrap();
+        assert_eq!(saved.block(UVec3::new(1, 1, 1)), Some(&dirt));
+        assert!(!modified(&app));
+
+        // Closing an unchanged schematic does not ask.
+        select(&mut app, &first, None);
+        assert_eq!(app.world().resource::<Editor>().dialog, Dialog::None);
+    }
+
+    #[test]
+    fn unsaved_worlds_are_saved_or_dropped_on_close_and_quit() {
+        use bones_cubed::edit::edit::RegionModify;
+
+        let dir = temp_dir();
+        let path = dir.join("unsaved.sqlite");
+        let mut app = editor();
+        app.add_systems(Update, track_modified.after(update_document));
+        // The tests' editor has auto-save off.
+        select(
+            &mut app,
+            &path,
+            Some(NewWorld {
+                size: UVec3::new(1, 1, 1),
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                lock_chunks: false,
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        wait(&mut app, "saved new world", |world| {
+            let modified =
+                world.resource_scope(|world, editor: Mut<Editor>| is_modified(world, &editor));
+            !modified && !world.get::<SqliteWorld>(root).unwrap().is_saving()
+        });
+        let registry = app.world().resource::<ContentRegistry>();
+        let dirt = registry
+            .handle(&"<block:terrain:dirt>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let grass = block_at(&app, root, BlockPos::new(0, 0, 0));
+        let edit = |app: &mut App, root: Entity, block: &Handle<Block>| {
+            app.world_mut()
+                .get_mut::<EditQueue>(root)
+                .unwrap()
+                .push(RegionModify::single(BlockPos::new(0, 0, 0), block.clone()));
+            finish_edits(app, root);
+            assert!(app.world().resource::<Editor>().modified);
+        };
+
+        // Don't Save drops the change.
+        edit(&mut app, root, &dirt);
+        select(&mut app, &path, None);
+        answer(&mut app, Answer::Discard);
+        wait(&mut app, "reopened world", |world| {
+            let open = world.resource::<Editor>().active_world;
+            settled(world) && open.is_some_and(|open| open != root)
+        });
+        let root = open_world(&mut app);
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), grass);
+
+        // Save keeps it.
+        edit(&mut app, root, &dirt);
+        select(&mut app, &path, None);
+        answer(&mut app, Answer::Save);
+        wait(&mut app, "reopened world", |world| {
+            let open = world.resource::<Editor>().active_world;
+            settled(world) && open.is_some_and(|open| open != root)
+        });
+        let root = open_world(&mut app);
+        assert_eq!(block_at(&app, root, BlockPos::new(0, 0, 0)), dirt);
+
+        // Closing the window asks too, then closes the world and the editor.
+        edit(&mut app, root, &grass);
+        app.world_mut().resource_mut::<Editor>().quit_requested = true;
+        app.update();
+        answer(&mut app, Answer::Cancel);
+        app.update();
+        assert!(app.should_exit().is_none());
+        app.world_mut().resource_mut::<Editor>().quit_requested = true;
+        app.update();
+        answer(&mut app, Answer::Save);
+        wait(&mut app, "editor to close", |world| {
+            !world.resource::<Messages<AppExit>>().is_empty()
+        });
+        assert!(app.world().get::<SqliteWorld>(root).is_none());
     }
 
     #[test]

@@ -4,6 +4,8 @@
 //! and one with a marker block in every cell that has a schematic marker.
 //! The markers layer shows the second world, and the tools edit it. Both
 //! queues are limited to the box. `Ctrl+S` writes both back to the file.
+//! The document is modified while either queue's history differs from what
+//! was saved.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use bevy::prelude::*;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::gizmos::ShapePreview;
-use bones_cubed::edit::queue::EditQueue;
+use bones_cubed::edit::queue::{EditQueue, HistoryState};
 use bones_cubed::edit::shape::{BlockBox, Cuboid};
 use bones_cubed::schematic::capture::SchematicCapture;
 use bones_cubed::schematic::marker::SchematicMarker;
@@ -70,6 +72,20 @@ pub(crate) struct SchematicDocument {
     /// The worlds are still being filled. Their history is cleared once
     /// they are, and the tools wait meanwhile.
     pub filling: bool,
+    /// The history states of the block and marker worlds when the file was
+    /// last read or written.
+    pub saved: [HistoryState; 2],
+}
+
+impl SchematicDocument {
+    /// The history states of the block world (`root`) and marker world.
+    pub(crate) fn history(
+        &self,
+        root: Entity,
+        state: impl Fn(Entity) -> Option<HistoryState>,
+    ) -> [HistoryState; 2] {
+        [root, self.markers].map(|world| state(world).unwrap_or_default())
+    }
 }
 
 /// The editor's block for each schematic marker. They come from the
@@ -202,6 +218,7 @@ pub(crate) fn open_schematic(
         markers,
         layer: Layer::Blocks,
         filling: true,
+        saved: default(),
     });
     Ok(())
 }
@@ -236,7 +253,7 @@ fn spawn_box_world(
 }
 
 /// Finishes filling an opened schematic, switches layers, and saves it on
-/// `Ctrl+S`.
+/// `Ctrl+S`, the save button, or when the unsaved changes dialog asks to.
 #[allow(clippy::too_many_arguments, reason = "Bevy system parameters")]
 pub(crate) fn update_schematic(
     mut editor: ResMut<Editor>,
@@ -283,6 +300,9 @@ pub(crate) fn update_schematic(
                     while queue.poll().is_some() {}
                 }
             }
+            doc.saved = doc.history(root, |world| {
+                queues.get(world).ok().map(|queue| queue.history_state())
+            });
             doc.filling = false;
             editor.set_changed();
         }
@@ -303,8 +323,13 @@ pub(crate) fn update_schematic(
     }
 
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    if save_button || (focus.entity.is_none() && ctrl && keys.just_pressed(KeyCode::KeyS)) {
+    let asked = std::mem::take(&mut editor.save_schematic);
+    if asked || save_button || (focus.entity.is_none() && ctrl && keys.just_pressed(KeyCode::KeyS))
+    {
         let doc = editor.schematic.as_ref().unwrap();
+        let history = doc.history(root, |world| {
+            queues.get(world).ok().map(|queue| queue.history_state())
+        });
         let result =
             save(doc, root, &capture, &worlds, &chunks, &marker_blocks).and_then(|schematic| {
                 let bytes = schematic
@@ -313,11 +338,18 @@ pub(crate) fn update_schematic(
                     .map_err(|error| error.to_string())?;
                 std::fs::write(&doc.path, bytes).map_err(|error| error.to_string())
             });
+        let saved = result.is_ok();
         let message = match result {
             Ok(()) => format!("Saved {}", doc.path.display()),
             Err(error) => format!("Could not save {}: {error}", doc.path.display()),
         };
         editor.status = message;
+        if saved {
+            editor.schematic.as_mut().unwrap().saved = history;
+        } else {
+            // Whatever waited for the save does not happen.
+            editor.after_save = None;
+        }
     }
 }
 
