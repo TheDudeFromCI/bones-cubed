@@ -289,19 +289,25 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
 - [x] Tools, defined in the editor: place, erase, eyedropper, and one tool
       per default primitive. Each turns input and drags into one library
       action, for example "fill a cuboid from A to B with this block".
-- [ ] Schematics in the editor (next PR):
-  - Box selection tool; `Ctrl+C`, `Ctrl+X`, `Ctrl+V` through a `Schematic`
-    clipboard. Paste preview follows the cursor; keys rotate and mirror it.
-  - Export the selection to a `.b3schem` file.
-  - Open a `.b3schem` file like a world, with a fixed size. Marker blocks in
-    the `bones3` pack with see-through textures, shown on an overlay layer
-    with a layer toggle. Save back to the file.
+- [x] Select tool; copy, cut and paste through a `Schematic` clipboard.
+      A paste shows as a temporary second world, moved, rotated and
+      mirrored with the paste panel's buttons or a click, and applied as
+      one `PasteSchematic` edit.
+- [x] Save the selection to a `.b3schem` file; load one to paste.
+- [ ] Paste preview follows markers: whenever the paste moves, turns or
+      mirrors, read the open world under it, work out which cells its
+      markers keep, and edit the temporary world to match (kept cells show
+      the world's block, the rest the schematic's). Today the preview shows
+      every cell's own block.
+- [ ] Open a `.b3schem` file like a world, with a fixed size, to edit it.
+      Marker blocks in the `bones3` pack with see-through textures, shown
+      on an overlay layer with a layer toggle. Save back to the file.
 - [ ] Editor-defined actions built on the library's extension points:
       flood fill, line.
 - [ ] Tool-specific gizmos where the defaults are not enough.
 - [x] Place and remove fixed actors.
 - [~] Selection and brush previews. Done: outlines of the target cell and of
-      dragged shapes. Left: selections, with the schematic editor PR.
+      dragged shapes, selections and pastes. Left: markers in schematics.
 - [x] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo (`Ctrl+Y` also redoes).
 - [x] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [x] Save indicator at the bottom of the window: "Saving" with a spinner

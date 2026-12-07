@@ -753,6 +753,8 @@ mod tests {
         let mut app = editor();
         app.init_resource::<Palette>()
             .init_resource::<Tools>()
+            .init_resource::<crate::clipboard::Clipboard>()
+            .add_message::<NekoEvent>()
             .init_resource::<neko_maid::NekoFocus>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
@@ -850,6 +852,92 @@ mod tests {
             (BlockPos::new(3, 1, 0), &air),
         ] {
             assert_eq!(&block_at(&app, root, pos), block, "{pos:?}");
+        }
+
+        // Select the cube's blocks, copy them and paste them elsewhere.
+        use crate::clipboard::{Clipboard, use_clipboard};
+        let clipboard_system = app.world_mut().register_system(use_clipboard);
+        let run_both = |app: &mut App, pos: BlockPos| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock {
+                pos,
+                face: BlockFace::Top,
+            });
+            app.world_mut().run_system(clipboard_system).unwrap();
+            use_tools_once(app, pos);
+        };
+        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Select;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(0, 1, 0));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(2, 3, 0));
+        let selection = app.world().resource::<Clipboard>().selection;
+        assert_eq!(
+            selection.map(|selection| selection.size()),
+            Some(UVec3::new(3, 3, 1))
+        );
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyC);
+        run_both(&mut app, BlockPos::new(0, 0, 5));
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyV);
+        // Ctrl+V lines the paste up in front of the hovered block.
+        run_both(&mut app, BlockPos::new(0, 0, 5));
+        assert!(app.world().resource::<Clipboard>().is_pasting());
+        let previews = |app: &mut App| {
+            app.world_mut()
+                .query_filtered::<Entity, (With<BWorld>, Without<PickableWorld>)>()
+                .iter(app.world())
+                .count()
+        };
+        app.update();
+        assert_eq!(previews(&mut app), 1, "the paste shows as a second world");
+        let preview = app
+            .world_mut()
+            .query_filtered::<Entity, (With<BWorld>, Without<PickableWorld>)>()
+            .single(app.world())
+            .unwrap();
+        wait(&mut app, "preview blocks", |world| {
+            world.get::<EditQueue>(preview).unwrap().is_idle()
+        });
+        assert_eq!(block_at(&app, preview, BlockPos::new(0, 0, 0)), entry.block);
+        // Clicks move the paste instead of using the tool.
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        run_both(&mut app, BlockPos::new(4, 0, 4));
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        let undo_before = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        assert_eq!(undo_before, 1, "the click placed nothing");
+
+        // Enter pastes and removes the preview world.
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Enter);
+        run_both(&mut app, BlockPos::new(4, 0, 4));
+        wait(&mut app, "paste", |world| {
+            world.get::<EditQueue>(root).unwrap().undo_len() == 2
+        });
+        assert!(!app.world().resource::<Clipboard>().is_pasting());
+        assert_eq!(previews(&mut app), 0);
+        // The cube's column at x = 0..=2, y = 1..=3 now also stands at 4, 1, 4.
+        for (pos, block) in [
+            (BlockPos::new(4, 1, 4), &entry.block),
+            (BlockPos::new(6, 3, 4), &entry.block),
+            (BlockPos::new(7, 1, 4), &air),
+            (BlockPos::new(4, 4, 4), &air),
+        ] {
+            assert_eq!(&block_at(&app, root, pos), block, "pasted {pos:?}");
         }
 
         drop(app);

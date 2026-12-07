@@ -4,7 +4,7 @@
 //! cell has a block and an optional [`SchematicMarker`](marker::SchematicMarker)
 //! that decides whether pasting keeps the world's block. Fixed actors are
 //! stored as [`ActorConstructor`](schematic::ActorConstructor)s, which say
-//! where to create them. Files use the `.b3schem` format in [`format`].
+//! where to create them. Files use the `.b3schem` format in [`format`](mod@format).
 
 use bevy::prelude::*;
 

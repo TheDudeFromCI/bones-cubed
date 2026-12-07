@@ -23,7 +23,7 @@ pub struct ActorConstructor {
     pub anchor: UVec3,
     /// Its footprint when the schematic was made. Pasting uses the size the
     /// actor is registered with in
-    /// [`FixedActorTypes`](bones_cubed_world::fixed_actor::FixedActorTypes).
+    /// [`FixedActorTypes`].
     pub size: UVec3,
     pub actor: Handle<Actor>,
 }

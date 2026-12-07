@@ -21,6 +21,7 @@ use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
+use crate::clipboard::Clipboard;
 use crate::document::Editor;
 use crate::palette::{Palette, PaletteEntry};
 
@@ -30,6 +31,7 @@ const PIXELS_PER_STEP: f32 = 40.0;
 const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
 const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
 const PICK_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
+const SELECT_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tool {
@@ -37,6 +39,7 @@ pub(crate) enum Tool {
     Place,
     Erase,
     Pick,
+    Select,
     Cube,
     Sphere,
     Cylinder,
@@ -44,10 +47,11 @@ pub(crate) enum Tool {
 }
 
 impl Tool {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Place,
         Self::Erase,
         Self::Pick,
+        Self::Select,
         Self::Cube,
         Self::Sphere,
         Self::Cylinder,
@@ -59,6 +63,7 @@ impl Tool {
             Self::Place => "place",
             Self::Erase => "erase",
             Self::Pick => "pick",
+            Self::Select => "select",
             Self::Cube => "cube",
             Self::Sphere => "sphere",
             Self::Cylinder => "cylinder",
@@ -189,7 +194,7 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
             },
             mode,
         ),
-        Tool::Place | Tool::Erase | Tool::Pick => return None,
+        Tool::Place | Tool::Erase | Tool::Pick | Tool::Select => return None,
     })
 }
 
@@ -308,13 +313,13 @@ pub(crate) fn show_tools(
 }
 
 /// UI nodes, with their background and parent.
-type UiNodes<'w, 's> =
+pub(crate) type UiNodes<'w, 's> =
     Query<'w, 's, (Option<&'static BackgroundColor>, Option<&'static ChildOf>), With<Node>>;
 
 /// Whether the pointer is over a panel of the UI. The UI's root covers the
 /// window without a background, so only nodes with one, and their contents,
 /// count.
-fn pointer_over_ui(hover_map: Option<&HoverMap>, nodes: &UiNodes) -> bool {
+pub(crate) fn pointer_over_ui(hover_map: Option<&HoverMap>, nodes: &UiNodes) -> bool {
     let Some(hover_map) = hover_map else {
         return false;
     };
@@ -344,6 +349,7 @@ pub(crate) fn use_tools(
     mut editor: ResMut<Editor>,
     mut tools: ResMut<Tools>,
     mut palette: ResMut<Palette>,
+    mut clipboard: ResMut<Clipboard>,
     (mouse, keys, focus): (
         Res<ButtonInput<MouseButton>>,
         Res<ButtonInput<KeyCode>>,
@@ -403,7 +409,10 @@ pub(crate) fn use_tools(
 
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
-    let hovered = picking.hovered.filter(|_| !over_ui);
+    // While a paste is lined up, clicks move it instead.
+    let hovered = picking
+        .hovered
+        .filter(|_| !over_ui && !clipboard.is_pasting());
     let air = builtin.air();
 
     // The wheel raises and lowers a dragged shape.
@@ -427,6 +436,11 @@ pub(crate) fn use_tools(
         if !mouse.pressed(MouseButton::Left) {
             let drag = state.drag.take().unwrap();
             let bounds = drag.bounds();
+            if tools.tool == Tool::Select {
+                clipboard.selection = Some(bounds);
+                let size = bounds.size();
+                editor.status = format!("Selected {} x {} x {} blocks", size.x, size.y, size.z);
+            }
             let shape = tool_shape(tools.tool, tools.mode, bounds);
             match (shape, palette.selected()) {
                 (Some(shape), _) if drag.erase => {
@@ -450,6 +464,8 @@ pub(crate) fn use_tools(
             tool if tool.is_shape() => {
                 state.drag = Some(Drag::new(target(hovered, erase), erase));
             }
+            // A selection holds the blocks themselves.
+            Tool::Select => state.drag = Some(Drag::new(hovered.pos, true)),
             Tool::Pick => {
                 let picked = block_at(world, &chunks, &fixed_actors, hovered.pos);
                 if let Some(block) = picked {
@@ -494,10 +510,14 @@ pub(crate) fn use_tools(
 
     // The outline of what a click or drag would change.
     let preview = match state.drag {
+        Some(drag) if tools.tool == Tool::Select => {
+            let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
+            Some((shape, false))
+        }
         Some(drag) => tool_shape(tools.tool, tools.mode, drag.bounds())
             .map(|shape| (Arc::from(shape), drag.erase)),
         None => hovered.map(|hovered| {
-            let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick);
+            let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
             let pos = target(hovered, erase);
             let shape: Arc<dyn Shape> = Arc::new(Cuboid(BlockBox::single(pos)));
             (shape, erase)
@@ -507,6 +527,7 @@ pub(crate) fn use_tools(
         Some((shape, erase)) => {
             let color = match tools.tool {
                 Tool::Pick => PICK_COLOR,
+                Tool::Select => SELECT_COLOR,
                 _ if erase => ERASE_COLOR,
                 _ => PLACE_COLOR,
             };
@@ -610,7 +631,7 @@ mod tests {
         assert_eq!(count(Tool::Cube, ShapeMode::Walls), 80);
         assert!(count(Tool::Sphere, ShapeMode::Fill) < 125);
         assert!(count(Tool::Cone, ShapeMode::Fill) < count(Tool::Cylinder, ShapeMode::Fill));
-        for tool in [Tool::Place, Tool::Erase, Tool::Pick] {
+        for tool in [Tool::Place, Tool::Erase, Tool::Pick, Tool::Select] {
             assert!(tool_shape(tool, ShapeMode::Fill, bounds).is_none());
         }
     }

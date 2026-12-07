@@ -1,3 +1,4 @@
+mod clipboard;
 mod document;
 mod new_world;
 mod options;
@@ -76,6 +77,7 @@ fn main() {
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
+        .init_resource::<clipboard::Clipboard>()
         .add_observer(tools::make_chunks_pickable)
         .add_systems(Startup, setup)
         .add_systems(
@@ -86,8 +88,10 @@ fn main() {
                 palette::build_palette,
                 tools::tool_events,
                 tools::use_tools,
+                clipboard::use_clipboard,
                 save_indicator::track_saves,
                 tools::show_tools,
+                clipboard::show_clipboard,
                 update_toolbar,
             )
                 .chain()

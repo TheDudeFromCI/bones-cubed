@@ -70,6 +70,7 @@ blocks, such as air, and dynamic actors are not listed.
 | **Place** | Places the selected block or fixed actor against the face under the pointer. |
 | **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
 | **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
+| **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
 | **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
 
 Shape tools have three modes: **Fill**, **Hollow** (a one block thick
@@ -88,6 +89,31 @@ what a click or drag changes: white to place, red to erase, yellow to pick.
 it. The toolbar reports undo and redo, and the blocks an edit skipped
 because they were outside the world or in chunks that could not load. Keyboard shortcuts are ignored while the search
 box has focus.
+
+### Copying and pasting
+
+The selection is outlined in blue. **Escape** clears it.
+
+| Action | Key | Does |
+| ------ | --- | ---- |
+| **Copy** | **Ctrl+C** | Copies the selection, with the fixed actors whose whole footprint is inside it. |
+| **Cut** | **Ctrl+X** | Copies the selection, then clears it to air, fixed actors included, as one undoable edit. |
+| **Paste** | **Ctrl+V** | Starts lining up the copied blocks. |
+| **Save Schematic...** | | Saves the selection as a `.b3schem` file. |
+| **Load Schematic...** | | Opens a `.b3schem` file, makes it the copied blocks, and starts lining it up. Its packs must be loaded with compatible versions. |
+
+A paste first shows as a temporary second world, outlined in green, in front
+of the block under the pointer (or at the selection, or where the blocks
+were copied from). The paste panel moves it one block at a time along X, Y
+and Z, rotates it a quarter turn left or right around its center, and
+mirrors it along X, Y or Z. Clicking a block moves the paste in front of it;
+the tools are off meanwhile. **Paste Here** or **Enter** removes the
+temporary world and pastes at that spot as one undoable edit. **Cancel** or
+**Escape** removes it without pasting.
+
+The preview shows every cell's block, even where a schematic marker would
+keep the world's block. Fixed actors do not rotate: a turned actor keeps its
+size (see [Schematics](schematics.md#rotating-and-mirroring)).
 
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.
