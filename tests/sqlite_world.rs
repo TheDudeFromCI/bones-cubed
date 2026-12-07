@@ -822,6 +822,62 @@ fn marked_actors_and_chunks_are_deleted() {
 }
 
 #[test]
+fn writing_over_a_fixed_actor_deletes_it_and_clears_its_footprint() {
+    let (dir, path) = temp_world("overwrite-actor");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    for pos in [ChunkPos::default(), ChunkPos::new(0, 1, 0)] {
+        ecs.spawn((ChildOf(world), BChunk::new(pos, air.clone())));
+    }
+    // The door's top cell is in the chunk above its anchor.
+    let (bottom, top) = (BlockPos::new(1, 15, 2), BlockPos::new(1, 16, 2));
+    let door = place_door(&mut app, world, bottom, air.clone());
+    let door_uuid = *app.world().get::<ActorUuid>(door).unwrap();
+    open(&mut app, &path, world, air.clone());
+    saved(&mut app);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert!(actor_row_exists(&db, door_uuid));
+
+    app.world_mut()
+        .run_system_once_with(
+            move |In((world, dirt)): In<(Entity, Handle<Block>)>,
+                  worlds: Query<&BWorld>,
+                  mut chunks: BChunkWriter| {
+                chunks.set_block(worlds.get(world).unwrap(), top, &dirt);
+            },
+            (world, dirt.clone()),
+        )
+        .unwrap();
+    wait_for(&mut app, "actor row deleted", || {
+        !actor_row_exists(&db, door_uuid)
+    });
+    assert!(app.world().get_entity(door).is_err());
+    let block_at = |app: &App, pos: BlockPos| {
+        let chunk = app
+            .world()
+            .get::<BWorld>(world)
+            .unwrap()
+            .get_chunk(pos.chunk_pos())
+            .unwrap();
+        let chunk = app.world().get::<BChunk>(chunk).unwrap();
+        (
+            chunk.get_block(pos.local_pos()).clone(),
+            chunk.get_fixed_actor(pos.local_pos()),
+        )
+    };
+    assert_eq!(block_at(&app, top), (dirt, None));
+    assert_eq!(block_at(&app, bottom), (air, None));
+
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn chunk_index_tracks_open_saves_and_deletions() {
     let (dir, path) = temp_world("index");
     let mut app = application(true);

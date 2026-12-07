@@ -9,6 +9,7 @@ use bones_cubed_block::asset::Block;
 use bones_cubed_block::models::BlockModel;
 
 use crate::chunk::BChunk;
+use crate::deletion::MarkedForDeletion;
 use crate::param::BChunkWriter;
 use crate::pos::LocalPos;
 
@@ -103,8 +104,10 @@ fn footprint_positions(anchor: IVec3, size: UVec3) -> Option<impl Iterator<Item 
 /// Associates each registered actor definition with an invisible block type.
 ///
 /// Use [`BChunkWriter::try_place_block`] to place a marker with its full
-/// footprint. Editing any occupied block or discarding one of its chunks
-/// despawns the instance.
+/// footprint. Writing any block over an occupied cell deletes the instance
+/// (it is despawned with [`MarkedForDeletion`]) and sets the rest of its
+/// footprint to the air block used at placement. Discarding one of its chunks
+/// despawns it without deleting it.
 #[derive(Default, Resource)]
 pub struct FixedActorTypes {
     markers: HashMap<AssetId<Actor>, Handle<Block>>,
@@ -175,8 +178,13 @@ pub(super) fn sync_fixed_actors(
 ) {
     for (chunk_entity, mut chunk) in &mut chunks {
         let chunk_data = chunk.bypass_change_detection();
+        // A block written over an occupied cell deletes the actor. Its
+        // footprint is cleared when it is discarded.
         for actor in chunk_data.removed_fixed_actors.drain() {
-            commands.entity(actor).try_despawn();
+            commands
+                .entity(actor)
+                .try_insert(MarkedForDeletion)
+                .try_despawn();
         }
 
         if !chunk_data
@@ -234,11 +242,19 @@ pub(super) fn discard_fixed_actors(
     mut commands: Commands,
 ) {
     if let Ok(chunk) = chunks.get(trigger.entity) {
+        // Actors overwritten before this sync were deleted; the rest unload
+        // with the chunk.
+        for &actor in &chunk.removed_fixed_actors {
+            commands
+                .entity(actor)
+                .try_insert(MarkedForDeletion)
+                .try_despawn();
+        }
         let actors: HashSet<_> = chunk
             .fixed_actors
             .values()
-            .chain(&chunk.removed_fixed_actors)
             .copied()
+            .filter(|actor| !chunk.removed_fixed_actors.contains(actor))
             .collect();
         for actor in actors {
             commands.entity(actor).try_despawn();
