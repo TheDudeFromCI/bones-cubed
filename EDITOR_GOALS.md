@@ -37,6 +37,7 @@ Recorded so they are not re-litigated. Move an item to *Needs discussion* only
 if new information changes it.
 
 - One world open at a time.
+- Bones³ is unreleased: breaking changes are fine until 1.0.
 - Everything targets Bevy 0.20. All dependencies (NekoMaid included) move
   together when Bevy updates.
 - Library crates never handle input and never depend on NekoMaid, `rfd` or
@@ -84,6 +85,9 @@ if new information changes it.
   - `(1,2,1)`: half-extents not counting the origin, centered on the origin
     (3×5×3).
   - `(1,2,3,4,5,6)`: two corners, A `(1,2,3)` to B `(4,5,6)`.
+  - Values are in chunks, not blocks. Both corners are inclusive, may be
+    given in any order and are sorted. Negative half-extents (and a negative
+    radius) are invalid.
 - Chunks already in the file outside `bones3.max-world-size` still load. The
   limit only stops new chunks being created.
 - Edits are clipped to the chunks that exist or can be created. Cells in
@@ -298,10 +302,7 @@ No input handling and no tools in this crate.
 
 ## Needs discussion
 
-- [ ] **`bones3.max-world-size` details to confirm.** Assumed so far:
-      values are in chunk coordinates (not blocks); both corners in the
-      two-corner form are inclusive; corners may be given in any order and
-      are sorted; negative half-extents are invalid.
+Nothing open right now.
 
 ## Follow-up work
 
