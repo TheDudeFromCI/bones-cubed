@@ -38,13 +38,21 @@ uses this repository's sample packs. Its own UI assets are in
 | `--history <n>` | Edits kept for undo. Default 256. |
 | `-h`, `--help` | Prints the options. |
 
-Use **Open World** to load a SQLite world and every chunk it has. Opening
+The editor's buttons are icons. Hover over one to see what it does and its
+shortcut. The bar along the top holds the file buttons (open, new, save) and
+the open document's name. Once a document is open, it also holds undo and
+redo, copy, cut and paste, and saving or loading a schematic. The rail on
+the left holds the tools. The status bar along the bottom shows the latest
+message on the left and the mouse and key controls for the current tool on
+the right.
+
+Use **Open** to load a SQLite world and every chunk it has. Opening
 another file closes the current world first. If the editor has packs the
 world's manifest does not list, it asks before opening, because saving
 content from them adds them to the manifest. Packs or content the world
 needs but the editor lacks are an error.
 
-**New World** opens a dialog for a finite world: its size in chunks
+**New** opens a dialog for a finite world: its size in chunks
 (centered on the origin along X and Z, from `y = 0` up), a floor block and
 floor height, and whether chunks are locked. **Create...** then asks for a
 file name. Choosing an existing file, and confirming, replaces it and its
@@ -52,7 +60,7 @@ SQLite journal files. The world's size is saved as `bones3.max-world-size`, the
 floor as a `flat` generator, and every chunk is created and saved right
 away.
 
-**Ctrl+S** saves the open world. An indicator at the bottom of the window
+**Save** or **Ctrl+S** saves the open world. An indicator at the bottom of the window
 shows a spinner with "Saving" while changes wait for a save or are being
 written, then "Saved", which fades after a few seconds. With
 `--no-auto-save` it only appears for saves started with **Ctrl+S**. A
@@ -60,8 +68,8 @@ failed save shows its error for a few seconds.
 
 ### Editing
 
-Once a world is open, the toolbar shows the tools and a palette panel
-appears on the right. The palette lists the blocks and fixed actors of the
+Once a world is open, the rail shows the tools and a palette panel appears
+on the right. The palette lists the blocks and fixed actors of the
 loaded packs, grouped by pack. Blocks and fixed actors appear as 3D icons
 rendered from their models and textures. Hover over an icon to see its
 display name in a tooltip, or click it to select the entry. The search box
@@ -76,34 +84,36 @@ not listed.
 | **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
 | **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
 
-Shape tools have three modes: **Fill**, **Hollow** (a one block thick
-surface) and **Walls** (one block thick sides, open at the top and bottom).
+Shape tools have three modes, shown under the shapes in the rail while one
+is chosen: **Filled**, **Hollow** (a one block thick surface) and **Walls
+only** (one block thick sides, open at the top and bottom).
 While dragging, scroll up to raise the shape's top by one block per step.
 Scrolling down lowers the top back to the dragged area, then lowers the
 bottom, and scrolling up again raises the bottom first. The camera does not
-zoom during a drag, and the status line shows the shape's size. Shapes
+zoom during a drag, and the status bar shows the shape's size. Shapes
 cannot be filled with fixed actors.
 
 Hold **Shift** to erase with **Place** or a shape tool. An outline shows
 what a click or drag changes: white to place, red to erase, yellow to pick.
 **Escape** cancels a drag.
 
-**Ctrl+Z** undoes the latest edit, and **Ctrl+Shift+Z** or **Ctrl+Y** redoes
-it. The toolbar reports undo and redo, and the blocks an edit skipped
-because they were outside the world or in chunks that could not load. Keyboard shortcuts are ignored while the search
-box has focus.
+**Undo** or **Ctrl+Z** undoes the latest edit, and **Redo**,
+**Ctrl+Shift+Z** or **Ctrl+Y** redoes it. The status bar reports undo and
+redo, and the blocks an edit skipped because they were outside the world or
+in chunks that could not load. Keyboard shortcuts are ignored while the
+search box has focus.
 
 ### Copying and pasting
 
 The selection is outlined in blue. **Escape** clears it.
 
-| Action | Key | Does |
+| Button | Key | Does |
 | ------ | --- | ---- |
 | **Copy** | **Ctrl+C** | Copies the selection, with the fixed actors whose whole footprint is inside it. |
 | **Cut** | **Ctrl+X** | Copies the selection, then clears it to air, fixed actors included, as one undoable edit. |
 | **Paste** | **Ctrl+V** | Starts lining up the copied blocks. |
-| **Save Schematic...** | | Saves the selection as a `.b3schem` file. |
-| **Load Schematic...** | | Opens a `.b3schem` file, makes it the copied blocks, and starts lining it up. Its packs must be loaded with compatible versions. |
+| **Save the selection as a schematic** | | Saves the selection as a `.b3schem` file. |
+| **Load a schematic to paste** | | Opens a `.b3schem` file, makes it the copied blocks, and starts lining it up. Its packs must be loaded with compatible versions. |
 
 A paste first shows as a temporary second world, outlined in green, in front
 of the block under the pointer (or at the selection, or where the blocks
@@ -130,11 +140,12 @@ game.
 
 ### Editing schematics
 
-**Open World** also opens `.b3schem` files. A schematic opens as a world the
+**Open** also opens `.b3schem` files. A schematic opens as a world the
 size of its box, from the origin, outlined in grey. Edits are clipped to the
 box. Its packs must be loaded with compatible versions.
 
-The **Blocks** and **Markers** buttons switch layers. The blocks layer edits
+The layers button in the top bar switches between the blocks and markers
+layers, and the name next to it shows which one is being edited. The blocks layer edits
 the schematic's blocks with the usual tools. The markers layer shows each
 [schematic marker](schematics.md#markers) as a see-through cube, and the
 palette lists the four markers instead of blocks, each with a square in its
@@ -151,10 +162,10 @@ In the markers layer, clicking a block marks the block's own cell, and
 clicking a marker marks the cell in front of it. Erasing removes a marker.
 Shapes fill a box of cells with a marker.
 
-**Copy**, **Cut** and **Save Schematic...** take the blocks layer only, without
-markers.
+**Copy**, **Cut** and saving the selection as a schematic take the blocks
+layer only, without markers.
 
-**Ctrl+S** writes the blocks and markers back to the file. Every block must
+**Save** or **Ctrl+S** writes the blocks and markers back to the file. Every block must
 come from a pack. There is no save indicator, and no warning about unsaved
 changes when another file is opened.
 

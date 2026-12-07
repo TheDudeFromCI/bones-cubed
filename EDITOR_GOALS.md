@@ -306,6 +306,10 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       clipped to the box (`EditQueue::set_limit`). `Ctrl+S` saves back to
       the file.
 - [ ] Unsaved-changes indicator and prompt for schematic documents.
+- [x] Icon UI: a top bar with file, undo/redo, clipboard and schematic
+      buttons (and the layer toggle for schematics), a tool rail on the
+      left, tooltips with shortcuts, and a status bar with the controls
+      for the current tool.
 - [ ] Editor-defined actions built on the library's extension points:
       flood fill, line.
 - [ ] Tool-specific gizmos where the defaults are not enough.
