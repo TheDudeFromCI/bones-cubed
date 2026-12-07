@@ -17,7 +17,19 @@ var dialog = "";
 
 // The world settings panel.
 var settings-lock = false;
-var settings-size = "null";
+// `bones3.max-world-size`: "none", "radius", "cuboid" or "region", and
+// each form's fields.
+var size-mode = "none";
+var size-radius = 0;
+var size-x = 0;
+var size-y = 0;
+var size-z = 0;
+var size-from-x = "0";
+var size-from-y = "0";
+var size-from-z = "0";
+var size-to-x = "0";
+var size-to-y = "0";
+var size-to-z = "0";
 var settings-error = "";
 
 // The stats panel: `[{ label, value }]`.
@@ -209,6 +221,8 @@ style p { font-size: 14px; color: #e7edf5; }
 style p +hint { color: #b9c7d8; }
 style p +label { width: 190px; }
 style p +error { color: #ff9b8f; }
+style text-input +coord { width: 70px; }
+style p +axis { color: #8fa1b8; }
 style p +stat-value { width: 220px; }
 style div +stats-table {
   flex-direction: column;
@@ -799,17 +813,84 @@ layout div {
       }
     }
     with setting {
-      label: "Max world size (chunks)";
+      label: "Max world size";
+      with dropdown {
+        name: "size-mode";
+        options: ["none", "radius", "cuboid", "region"];
+        labels: { "none": "No limit", "radius": "Radius", "cuboid": "Cuboid", "region": "Region" };
+        value: $size-mode;
+      }
+    }
+    with setting if $size-mode == "radius" {
+      label: "Radius (chunks)";
+      with number-spinner { name: "size-radius"; value: $size-radius; min: 0; }
+    }
+    with setting if $size-mode == "cuboid" {
+      label: "Half-extents (chunks)";
+      with p { class axis; text: "X"; }
+      with number-spinner { name: "size-x"; value: $size-x; min: 0; }
+      with p { class axis; text: "Y"; }
+      with number-spinner { name: "size-y"; value: $size-y; min: 0; }
+      with p { class axis; text: "Z"; }
+      with number-spinner { name: "size-z"; value: $size-z; min: 0; }
+    }
+    with setting if $size-mode == "region" {
+      label: "From chunk";
+      with p { class axis; text: "X"; }
       with text-input {
-        width: 200px;
-        value: $settings-size;
-        on changed { emit { name: "settings-size", value: $value }; }
+        class coord;
+        value: $size-from-x;
+        on changed { emit { name: "size-from-x", value: $value }; }
+      }
+      with p { class axis; text: "Y"; }
+      with text-input {
+        class coord;
+        value: $size-from-y;
+        on changed { emit { name: "size-from-y", value: $value }; }
+      }
+      with p { class axis; text: "Z"; }
+      with text-input {
+        class coord;
+        value: $size-from-z;
+        on changed { emit { name: "size-from-z", value: $value }; }
+      }
+    }
+    with setting if $size-mode == "region" {
+      label: "To chunk";
+      with p { class axis; text: "X"; }
+      with text-input {
+        class coord;
+        value: $size-to-x;
+        on changed { emit { name: "size-to-x", value: $value }; }
+      }
+      with p { class axis; text: "Y"; }
+      with text-input {
+        class coord;
+        value: $size-to-y;
+        on changed { emit { name: "size-to-y", value: $value }; }
+      }
+      with p { class axis; text: "Z"; }
+      with text-input {
+        class coord;
+        value: $size-to-z;
+        on changed { emit { name: "size-to-z", value: $value }; }
       }
     }
     with p {
       class hint;
-      width: 420px;
-      text: "Locked chunks stop new chunks being created. The size is null for no limit, a radius such as 3, half-extents such as (1,2,1), or two corners such as (-2,0,-2,2,1,2). Chunks the world already has stay.";
+      width: 480px;
+      text: if $size-mode == "radius"
+        then "Chunks within this many of the origin chunk on every axis."
+        else if $size-mode == "cuboid"
+        then "Chunks within this many of the origin chunk on each axis."
+        else if $size-mode == "region"
+        then "Chunks between two corners, both included, in any order."
+        else "New chunks can be created anywhere.";
+    }
+    with p {
+      class hint;
+      width: 480px;
+      text: "Locked chunks stop new chunks being created. Chunks the world already has stay, even outside the size.";
     }
     with p if $settings-error != "" { class error; width: 420px; text: $settings-error; }
     with div {

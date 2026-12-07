@@ -1362,7 +1362,7 @@ mod tests {
     fn world_settings_stats_and_recent_files_come_from_the_toolbar() {
         use bones_cubed::sqlite::keys;
 
-        use crate::world_panels::{WorldPanels, panel_events};
+        use crate::world_panels::{SizeMode, WorldPanels, panel_events};
 
         let dir = temp_dir();
         let path = dir.join("panels.sqlite");
@@ -1395,21 +1395,22 @@ mod tests {
         assert_eq!(dialog(&app), Dialog::Settings);
         let panels = app.world().resource::<WorldPanels>();
         assert!(!panels.lock_chunks);
-        assert_eq!(
-            panels.max_size,
-            file(&app, root).setting(keys::MAX_WORLD_SIZE).unwrap()
-        );
+        // A new world's size is written as two corners.
+        assert_eq!(panels.size.mode, SizeMode::Region);
+        assert_eq!(panels.size.from, ["-1", "0", "-1"].map(String::from));
+        assert_eq!(panels.size.to, ["1", "0", "0"].map(String::from));
 
-        // A size that does not parse keeps the panel open and changes
-        // nothing.
+        // A corner that is not a whole number keeps the panel open and
+        // changes nothing.
         emit_toolbar(&mut app, named("settings-lock", Value::from(true)));
-        emit_toolbar(&mut app, named("settings-size", Value::from("(1,2")));
+        emit_toolbar(&mut app, named("size-to-y", Value::from("1.5")));
         emit_toolbar(&mut app, Value::from("apply-settings"));
         app.update();
         assert_eq!(dialog(&app), Dialog::Settings);
         assert!(!file(&app, root).chunks_locked());
 
-        emit_toolbar(&mut app, named("settings-size", Value::from(" 2 ")));
+        emit_toolbar(&mut app, named("size-mode", Value::from("radius")));
+        emit_toolbar(&mut app, named("size-radius", Value::from(2.0)));
         emit_toolbar(&mut app, Value::from("apply-settings"));
         app.update();
         assert_eq!(dialog(&app), Dialog::None);
