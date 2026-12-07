@@ -15,7 +15,6 @@ use bevy::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 pub use self::chunk_edit::ChunkEdit;
-
 use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Settings, Storage};
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;

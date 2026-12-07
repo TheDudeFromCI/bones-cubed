@@ -3,8 +3,17 @@
 use bevy::prelude::*;
 
 use super::runtime::{
-    actor_position, belongs_to_world, footprint_chunks, generated_chunk, insert_state,
-    loaded_chunk, prepare_chunk, restore_fixed, saved_uuid, snapshot, spawn_unsaved_chunk,
+    actor_position,
+    belongs_to_world,
+    footprint_chunks,
+    generated_chunk,
+    insert_state,
+    loaded_chunk,
+    prepare_chunk,
+    restore_fixed,
+    saved_uuid,
+    snapshot,
+    spawn_unsaved_chunk,
 };
 use super::storage::LoadBatch;
 use super::{Result, SqliteWorld, WorldFileError};
@@ -43,13 +52,18 @@ impl ChunkEdit {
     }
 
     fn apply(&self, ecs: &mut World, world: Entity) -> Result<Option<Action>> {
-        let file = ecs.get::<SqliteWorld>(world).ok_or(WorldFileError::NotOpen)?;
+        let file = ecs
+            .get::<SqliteWorld>(world)
+            .ok_or(WorldFileError::NotOpen)?;
         file.check_open()?;
         let loaded = loaded_chunk(ecs, world, self.pos);
         match &self.action {
             Action::Create => {
                 let deleting = file.pending_chunk_deletes.contains(&self.pos)
-                    || file.saves.values().any(|save| save.deleted_chunks.contains(&self.pos));
+                    || file
+                        .saves
+                        .values()
+                        .any(|save| save.deleted_chunks.contains(&self.pos));
                 if loaded.is_some() || (file.contains_chunk(self.pos) && !deleting) {
                     return Ok(None);
                 }
@@ -91,7 +105,9 @@ fn remove(ecs: &mut World, world: Entity, pos: ChunkPos, chunk: Entity) -> Resul
         }
         let (actor_chunk, _, fixed) = actor_position(ecs, &ecs.entity(entity))?;
         let touches = match fixed {
-            Some((anchor, actor)) => footprint_chunks(anchor, actor.size())?.any(|part| part == pos),
+            Some((anchor, actor)) => {
+                footprint_chunks(anchor, actor.size())?.any(|part| part == pos)
+            }
             None => actor_chunk == pos || parent.parent() == chunk,
         };
         if touches {
@@ -126,8 +142,11 @@ fn restore(ecs: &mut World, world: Entity, batch: &LoadBatch) -> Result<()> {
     let pos = batch.chunk.pos;
     let chunk = spawn_unsaved_chunk(ecs, world, chunk);
     for actor in &fixed {
-        let result = restore_fixed(ecs, world, actor)
-            .and_then(|entity| entity.ok_or(WorldFileError::Invalid("actor footprint chunks are missing")));
+        let result = restore_fixed(ecs, world, actor).and_then(|entity| {
+            entity.ok_or(WorldFileError::Invalid(
+                "actor footprint chunks are missing",
+            ))
+        });
         if let Err(error) = result {
             // Discarding the chunk also discards actors already restored
             // into its footprint and clears their cells in neighbouring chunks.

@@ -1349,7 +1349,9 @@ pub(super) fn snapshot(
     let mut rows = Vec::with_capacity(actors.len());
     let mut uuids = HashSet::new();
     for entity in actors {
-        let uuid = *ecs.get::<ActorUuid>(entity).ok_or(WorldFileError::Invalid("actor has no UUID"))?;
+        let uuid = *ecs
+            .get::<ActorUuid>(entity)
+            .ok_or(WorldFileError::Invalid("actor has no UUID"))?;
         if !uuids.insert(uuid) {
             return Err(WorldFileError::Invalid("multiple live actors share a UUID"));
         }
@@ -1480,7 +1482,10 @@ fn fixed_anchor(ecs: &World, entity: Entity) -> Result<(BlockPos, &FixedActor)> 
     Ok((BlockPos::new(x, y, z), fixed))
 }
 
-pub(super) fn footprint_chunks(anchor: BlockPos, size: UVec3) -> Result<impl Iterator<Item = ChunkPos>> {
+pub(super) fn footprint_chunks(
+    anchor: BlockPos,
+    size: UVec3,
+) -> Result<impl Iterator<Item = ChunkPos>> {
     let end =
         |start: i32, length: u32| i32::try_from(i64::from(start) + i64::from(length) - 1).ok();
     let (Some(x), Some(y), Some(z)) = (
@@ -1643,7 +1648,11 @@ fn asset_ready<A: Asset>(ecs: &World, id: &ContentId, handle: &Handle<A>) -> Res
     Ok(false)
 }
 
-pub(super) fn restore_fixed(ecs: &mut World, world: Entity, fixed: &PendingFixed) -> Result<Option<Entity>> {
+pub(super) fn restore_fixed(
+    ecs: &mut World,
+    world: Entity,
+    fixed: &PendingFixed,
+) -> Result<Option<Entity>> {
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
@@ -1727,7 +1736,11 @@ fn saved_transform(row: &ActorRow) -> Transform {
     }
 }
 
-pub(super) fn insert_state(entity: &mut EntityWorldMut<'_>, row: &ActorRow, state: PreparedActorState) {
+pub(super) fn insert_state(
+    entity: &mut EntityWorldMut<'_>,
+    row: &ActorRow,
+    state: PreparedActorState,
+) {
     state.insert(entity);
     entity.insert(saved_transform(row));
 }

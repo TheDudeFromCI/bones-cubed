@@ -99,8 +99,9 @@ impl EditAppExt for App {
 
 /// An undoable edit to the ECS world, such as adding or deleting a chunk.
 ///
-/// After making a change, retain enough state for the next call to reverse it. Return
-/// `Ok(false)` for a no-op, or an error if the edit could not be applied.
+/// After making a change, retain enough state for the next call to reverse it.
+/// Return `Ok(false)` for a no-op, or an error if the edit could not be
+/// applied.
 pub trait WorldEdit: Send + Sync + 'static {
     fn toggle(&mut self, ecs: &mut World, world: Entity) -> Result<bool, String>;
 }
@@ -331,7 +332,9 @@ impl EditQueue {
                 Work::World(edit) => Ready::World(edit, Direction::Apply),
                 Work::Undo => match self.undo.pop_back() {
                     Some((serial, History::Cells(changes))) => Ready::Undo(serial, changes),
-                    Some((serial, History::World(edit))) => Ready::World(edit, Direction::Undo(serial)),
+                    Some((serial, History::World(edit))) => {
+                        Ready::World(edit, Direction::Undo(serial))
+                    }
                     None => {
                         self.events.push_back(EditEvent::NothingToUndo(id));
                         continue;
@@ -339,7 +342,9 @@ impl EditQueue {
                 },
                 Work::Redo => match self.redo.pop() {
                     Some((serial, History::Cells(changes))) => Ready::Redo(serial, changes),
-                    Some((serial, History::World(edit))) => Ready::World(edit, Direction::Redo(serial)),
+                    Some((serial, History::World(edit))) => {
+                        Ready::World(edit, Direction::Redo(serial))
+                    }
                     None => {
                         self.events.push_back(EditEvent::NothingToRedo(id));
                         continue;
@@ -471,12 +476,12 @@ pub(crate) fn apply_edits(
                     .push_back(EditEvent::Redone(id, EditSummary { changed, clipped }));
             }
             Ready::World(edit, direction) => {
-                commands.queue(move |ecs: &mut World| apply_world_edit(ecs, root, id, edit, direction));
+                commands
+                    .queue(move |ecs: &mut World| apply_world_edit(ecs, root, id, edit, direction));
             }
         }
     }
 }
-
 
 fn apply_world_edit(
     ecs: &mut World,

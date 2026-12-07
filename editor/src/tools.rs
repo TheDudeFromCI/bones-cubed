@@ -229,7 +229,13 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
             },
             mode,
         ),
-        Tool::Place | Tool::Erase | Tool::Pick | Tool::Flood | Tool::Select | Tool::Line | Tool::Chunk => {
+        Tool::Place
+        | Tool::Erase
+        | Tool::Pick
+        | Tool::Flood
+        | Tool::Select
+        | Tool::Line
+        | Tool::Chunk => {
             return None;
         }
     })

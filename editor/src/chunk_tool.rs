@@ -135,6 +135,7 @@ pub(crate) fn use_chunk_tool(
                 materials.add(StandardMaterial {
                     unlit: true,
                     alpha_mode: AlphaMode::Blend,
+                    cull_mode: None,
                     ..default()
                 })
             })

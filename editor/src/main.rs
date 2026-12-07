@@ -110,8 +110,7 @@ fn main() {
                 palette::build_palette,
                 block_icons::render_icons,
                 tools::tool_events,
-                tools::use_tools,
-                chunk_tool::use_chunk_tool,
+                (tools::use_tools, chunk_tool::use_chunk_tool).chain(),
                 clipboard::use_clipboard,
                 save_indicator::track_saves,
                 document::track_modified,
@@ -432,6 +431,19 @@ mod tests {
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        let warning = set(
+            &mut app,
+            vec![
+                ("tool", Value::from("chunk")),
+                (
+                    "warning-toast",
+                    Value::from("Chunk is outside the world limits"),
+                ),
+            ],
+        );
+        assert!(warning > open, "the chunk warning toast shows");
+        let cleared = set(&mut app, vec![("warning-toast", Value::from(""))]);
+        assert_eq!(cleared, open, "clearing the warning hides the toast");
         let sliced = set(
             &mut app,
             vec![
