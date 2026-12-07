@@ -6,6 +6,7 @@ members = [
     "crates/blockbench",
     "crates/common",
     "crates/edit",
+    "crates/schematic",
     "crates/tileset",
     "crates/world",
     "editor",
@@ -25,6 +26,7 @@ bones-cubed-block = { path = "crates/block", version = "0.1.0", default-features
 bones-cubed-blockbench = { path = "crates/blockbench", version = "0.1.0", default-features = false }
 bones-cubed-common = { path = "crates/common", version = "0.1.0", default-features = false }
 bones-cubed-edit = { path = "crates/edit", version = "0.1.0", default-features = false }
+bones-cubed-schematic = { path = "crates/schematic", version = "0.1.0", default-features = false }
 bones-cubed-tileset = { path = "crates/tileset", version = "0.1.0", default-features = false }
 bones-cubed-world = { path = "crates/world", version = "0.1.0", default-features = false }
 ron = "0.12"
@@ -46,6 +48,7 @@ bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true
 bones-cubed-edit.workspace = true
+bones-cubed-schematic.workspace = true
 bones-cubed-tileset.workspace = true
 bones-cubed-world.workspace = true
 semver = { version = "1", optional = true }
@@ -70,6 +73,7 @@ render = [
     "bones-cubed-block/render",
     "bones-cubed-common/render",
     "bones-cubed-edit/render",
+    "bones-cubed-schematic/render",
     "bones-cubed-tileset/render",
     "bones-cubed-world/render",
 ]

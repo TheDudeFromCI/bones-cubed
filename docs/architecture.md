@@ -16,6 +16,11 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 ├── edit        ─┬─ world
 │                ├─ block
 │                └─ actor
+├── schematic   ─┬─ edit
+│                ├─ world
+│                ├─ block
+│                ├─ actor
+│                └─ common
 └── (gizmos: part of world and edit, behind the `gizmos` feature)
 ```
 
@@ -28,6 +33,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
 | `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
 | `bones-cubed-edit`       | `bones_cubed::edit`     | Queued, undoable edits: shapes, filters, fixed actor edits, chunk sources, shape outline gizmos. |
+| `bones-cubed-schematic`  | `bones_cubed::schematic` | `Schematic` asset and `.b3schem` loader, the binary file format, schematic markers, the `PasteSchematic` edit, `SchematicCapture`. |
 
 The default `render` feature enables Bevy's default features at the
 top level and forwards rendering to the sub-crates. A headless build uses
@@ -50,6 +56,7 @@ the registry, block and actor data, and world core APIs.
 | `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing. |
+| `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 
 ## System sets
@@ -99,6 +106,9 @@ With `render` enabled, a block edit follows this path.
   from fixed actor edits apply before the next one.
 - Undo entries keep every changed cell in memory (6 bytes per cell, plus a
   palette per chunk) until they fall out of the history.
+- Schematics cannot rotate fixed actors. A turned schematic keeps each
+  actor's size and moves it to the center of its turned footprint, and
+  drops actors that no longer fit.
 - Undoing a fixed actor removal restores its blocks and `ActorUuid`, not its
   other components such as actor state.
 - World generators run on the main thread, in `Last`, when

@@ -25,8 +25,9 @@ belong to Awgen. Two tests for a feature:
 worlds. It is not Awgen's editor and stays small:
 
 - Finite worlds that fit in memory only. Every chunk is loaded. No streaming.
-- Blocks and fixed actors only. No dynamic actors, no markers, no
-  editor-only content.
+- Blocks and fixed actors only. No dynamic actors, no game markers, no
+  editor-only content. Schematic markers are not game markers: they only
+  decide how a schematic is pasted.
 - The editor reads Bevy input directly and defines its own tools. Tools turn
   input (including drags) into library edits, for example "fill a cuboid
   from A to B with this block".
@@ -234,6 +235,25 @@ No input handling and no tools in this crate.
 - [x] Default gizmos (draw only, behind the `gizmos` feature): an outline
       for each default primitive, for selections and brush previews.
 
+### Schematic crate (`bones-cubed-schematic`, re-exported as `bones_cubed::schematic`)
+
+Decisions: a schematic is one box of cells (no chunks), up to 256³. Each cell
+has a block and an optional marker (two layers): `any`, `any_solid`,
+`any_non_solid`, `any_non_air`. No `any_air`: an air block without a marker
+already does that. Fixed actors are stored as constructors (actor, anchor,
+size), never as instances. Files are compact binary (`.b3schem`): magic bytes,
+a `u16` format version, then zlib. Readers refuse newer versions. Rotation
+does not turn fixed actors; turned constructors are re-centered or dropped.
+
+- [x] `Schematic` asset, markers, rotate and mirror, palette compaction.
+- [x] `SchematicFile` encode and decode with validation and limits; content
+      IDs and a pack manifest; `.b3schem` asset loader.
+- [x] `PasteSchematic` edit with marker rules, fixed actor removal and
+      placement; `SchematicCapture` to copy a world box.
+- [x] Undo and redo remove actors, then write blocks, then place actors, so
+      edits that replace an actor undo cleanly.
+- [x] `docs/schematics.md`, linked from the README.
+
 ### Docs to update with the library work
 
 - [x] `docs/architecture.md`: new crate in the crate graph and tables, new
@@ -269,13 +289,19 @@ No input handling and no tools in this crate.
 - [x] Tools, defined in the editor: place, erase, eyedropper, and one tool
       per default primitive. Each turns input and drags into one library
       action, for example "fill a cuboid from A to B with this block".
+- [ ] Schematics in the editor (next PR):
+  - Box selection tool; `Ctrl+C`, `Ctrl+X`, `Ctrl+V` through a `Schematic`
+    clipboard. Paste preview follows the cursor; keys rotate and mirror it.
+  - Export the selection to a `.b3schem` file.
+  - Open a `.b3schem` file like a world, with a fixed size. Marker blocks in
+    the `bones3` pack with see-through textures, shown on an overlay layer
+    with a layer toggle. Save back to the file.
 - [ ] Editor-defined actions built on the library's extension points:
-      flood fill, line, clipboard (copy, cut, paste, rotate and mirror
-      before pasting).
+      flood fill, line.
 - [ ] Tool-specific gizmos where the defaults are not enough.
 - [x] Place and remove fixed actors.
 - [~] Selection and brush previews. Done: outlines of the target cell and of
-      dragged shapes. Left: selections, with the clipboard.
+      dragged shapes. Left: selections, with the schematic editor PR.
 - [x] `Ctrl+Z` / `Ctrl+Shift+Z` for undo and redo (`Ctrl+Y` also redoes).
 - [x] `Ctrl+S` saves (`save_world()` and `save_actors()`).
 - [x] Save indicator at the bottom of the window: "Saving" with a spinner

@@ -1,0 +1,270 @@
+# Schematics
+
+A schematic is a box of blocks to copy, save and paste. The schematic crate,
+`bones_cubed::schematic`, holds the `Schematic` asset, the `.b3schem` file
+format, an undoable paste edit, and a system param that copies a box of a
+world.
+
+A schematic acts like one large chunk of any size up to 256³ cells, with no
+chunks inside. Each cell has a block and an optional **schematic marker**
+that decides whether pasting keeps the world's block. Fixed actors are not
+stored as instances: a schematic lists **actor constructors** that say where
+to create them.
+
+`BonesCubedPlugin` adds `SchematicPlugin`, which registers the asset and its
+loader. The crate has no feature gate.
+
+## Positions
+
+Cell positions are `UVec3`s from the schematic's minimum corner, `0 ..size`
+on each axis. Cells are stored in `x`, then `z`, then `y` order: the cell
+at `(x, y, z)` is number `x + size.x * (z + size.z * y)`.
+`Schematic::cells` iterates in that order.
+
+## Building a schematic
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::schematic::marker::SchematicMarker;
+use bones_cubed::schematic::schematic::Schematic;
+
+fn pillar(stone: &Handle<Block>, air: Handle<Block>) -> Schematic {
+    let mut schematic = Schematic::new(UVec3::new(1, 4, 1), air);
+    for y in 0 .. 3 {
+        schematic.set_block(UVec3::new(0, y, 0), stone);
+    }
+    // Keep whatever is already above the pillar.
+    schematic.set_marker(UVec3::new(0, 3, 0), Some(SchematicMarker::Any));
+    schematic
+}
+```
+
+| Method | Does |
+| ------ | ---- |
+| `new(size, fill)` | A schematic filled with one block. Panics if a dimension is 0 or there are more than `MAX_CELLS` (2²⁴) cells. |
+| `size`, `contains` | The size, and whether a position is inside. |
+| `block`, `set_block` | Read or write a cell's block. `set_block` returns `false` outside the box or when the palette is full (65536 blocks). |
+| `marker`, `set_marker` | Read, set or clear (`None`) a cell's marker. |
+| `cells` | Every cell with its block and marker, in file order. |
+| `palette` | The blocks cells point to. It can hold blocks no cell uses any more. |
+| `actors`, `push_actor`, `remove_actor` | The actor constructors. `push_actor` refuses a footprint that is empty or not inside the box. |
+| `rotated(quarter_turns)` | A turned copy. See [Rotating and mirroring](#rotating-and-mirroring). |
+| `mirrored(axis)` | A mirrored copy along an `Axis` from `bones_cubed::edit::shape`. |
+| `register_fixed_actors` | Registers the constructors' actors in `FixedActorTypes`. See [Fixed actors](#fixed-actors). |
+| `to_file`, `from_file` | Convert to and from `SchematicFile`. See [Files](#files). |
+
+## Markers
+
+`SchematicMarker` has four rules. When a cell with a marker is pasted, the
+world's cell stays if it matches the rule. Otherwise the cell's own block is
+pasted, as if it had no marker.
+
+| Marker | Name | Keeps the world's cell when it is |
+| ------ | ---- | ---------------------------------- |
+| `Any` | `any` | anything. |
+| `AnySolid` | `any_solid` | a solid block (`Block::is_solid`). |
+| `AnyNonSolid` | `any_non_solid` | not solid, air included. |
+| `AnyNonAir` | `any_non_air` | anything but the paste queue's air block. |
+
+A cell held by a fixed actor counts as neither solid nor air. A block whose
+definition is not loaded counts as not solid. There is no marker for air:
+an air block with no marker already replaces anything.
+
+Markers only decide how a schematic is pasted. They are not game content
+and do not exist in worlds.
+
+## Pasting
+
+`PasteSchematic` is an [edit](editing.md): push it to a world's
+`EditQueue`. It is one undo entry.
+
+```rust
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bones_cubed::edit::queue::EditQueue;
+use bones_cubed::schematic::paste::PasteSchematic;
+use bones_cubed::schematic::schematic::Schematic;
+use bones_cubed::world::pos::BlockPos;
+
+fn paste(
+    mut queues: Query<&mut EditQueue>,
+    schematics: Res<Assets<Schematic>>,
+    house: Local<Handle<Schematic>>,
+) {
+    let Some(schematic) = schematics.get(&*house) else {
+        return;
+    };
+    let schematic = Arc::new(schematic.clone());
+    for mut queue in &mut queues {
+        queue.push(PasteSchematic {
+            schematic: schematic.clone(),
+            origin: BlockPos::new(0, 64, 0),
+        });
+    }
+}
+```
+
+`origin` is where the schematic's minimum corner goes.
+`PasteSchematic::bounds` gives the world box it covers. The paste works in
+three steps:
+
+1. Every marker is checked against the world as it was before the paste.
+   Cells kept by their marker are left alone.
+2. Every other cell is written with the schematic's block. A fixed actor
+   holding such a cell is removed first. Removing an actor clears its whole
+   footprint, including cells kept by a marker and cells outside the box.
+3. The actor constructors are placed.
+
+Writes to chunks that are not loaded and cannot be loaded are clipped, like
+any edit's.
+
+## Fixed actors
+
+An `ActorConstructor` has an `anchor` (the minimum corner of the footprint,
+from the schematic's minimum corner), the `size` of the footprint when the
+schematic was made, and the `actor` definition handle.
+
+Pasting places each actor with the marker block and size it is registered
+with in `FixedActorTypes`, through `EditWriter::place_fixed_actor`. So:
+
+- An actor that is not registered is skipped with a warning. Actors of a
+  loaded pack are registered by `Pack::resolve_placement`. For others, call
+  `Schematic::register_fixed_actors(&actors, &mut blocks, &mut fixed_types)`.
+  It returns `false` while a definition is still loading, and skips
+  definitions that are not fixed.
+- An actor whose footprint is not all air after the blocks are written is
+  not placed. Keep a constructor's cells air in the schematic.
+- Pasted actors are new instances with new `ActorUuid`s. Actor state is not
+  copied.
+
+## Copying from a world
+
+`SchematicCapture` is a system param. `capture(world, bounds)` copies the
+blocks of a `BlockBox` of a world into a new schematic. It returns `None`
+if the entity has no `BWorld`, or if the box has more than `MAX_CELLS`
+cells.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::edit::shape::BlockBox;
+use bones_cubed::schematic::capture::SchematicCapture;
+use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::world::BWorld;
+
+fn copy(worlds: Query<Entity, With<BWorld>>, capture: SchematicCapture) {
+    let bounds = BlockBox::from_corners(BlockPos::new(0, 0, 0), BlockPos::new(15, 15, 15));
+    for world in &worlds {
+        if let Some(schematic) = capture.capture(world, bounds) {
+            info!("copied {} cells", schematic.size().element_product());
+        }
+    }
+}
+```
+
+- A cell in a chunk that is not loaded becomes air with the `Any` marker, so
+  pasting leaves the world's cell alone.
+- A cell held by a fixed actor becomes the built-in air,
+  `<block:bones3:air>`. The actor becomes a constructor only if its whole
+  footprint is inside the box.
+- The schematic has no other markers.
+
+## Rotating and mirroring
+
+`rotated(quarter_turns)` turns the schematic around +Y. A positive turn is
+counterclockwise seen from above: east (+X) turns to north (+Z). A turn swaps
+the X and Z sizes. Any number of turns is allowed; `rotated(-1)` equals
+`rotated(3)`.
+
+Fixed actors cannot rotate in a world, so a turned constructor keeps its
+size and moves to the center of its turned footprint, clamped inside the
+box. A constructor that no longer fits, such as a 4×1×1 actor in a schematic
+turned to 1 cell wide, is left out.
+
+`mirrored(axis)` moves the cell at `x` to `size.x - 1 - x` for `Axis::X`,
+and likewise for Y and Z. Constructors move with their footprints.
+
+Blocks themselves are not turned or mirrored: a block has no orientation.
+
+## Files
+
+Schematic files use the `.b3schem` extension (`format::EXTENSION`). Load
+one with the asset server:
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::schematic::schematic::Schematic;
+
+fn load(server: Res<AssetServer>) {
+    let _house: Handle<Schematic> = server.load("structures/house.b3schem");
+}
+```
+
+The loader loads each block and actor by its content ID, from the same asset
+source as the schematic, except `bones3` content, which is embedded. It does
+not check pack versions.
+
+To save, convert to a `SchematicFile` and encode it:
+
+```rust
+use bones_cubed::schematic::format::SchematicError;
+use bones_cubed::schematic::schematic::Schematic;
+use bones_cubed::world::pack::ContentRegistry;
+
+fn save(schematic: &Schematic, registry: &ContentRegistry) -> Result<Vec<u8>, SchematicError> {
+    schematic.to_file(registry)?.encode()
+}
+```
+
+`to_file` looks up the content ID of every block and actor in the
+`ContentRegistry`, and the version of every pack they come from. A block or
+actor with no content ID, such as the marker block `FixedActorTypes`
+creates for an actor, fails with `SchematicError::Unregistered`. Palette
+entries no cell uses are left out.
+
+`SchematicFile::decode` reads bytes back. `Schematic::from_file` finds the
+content in the registry. Every pack in the file must be loaded with a
+compatible version (`version_is_compatible`), and every block and actor
+must be registered.
+
+| `SchematicError` | Meaning |
+| ---------------- | ------- |
+| `NotASchematic` | The bytes do not start with the magic bytes. |
+| `UnsupportedVersion(v)` | Format version 0, or newer than this build reads. |
+| `Invalid(message)` | Corrupt or inconsistent data. |
+| `Io` | The file could not be read. |
+| `MissingPack(name)` | A pack in the manifest is not loaded. |
+| `IncompatiblePack { pack, required, available }` | A loaded pack's version is not compatible. |
+| `MissingContent(id)` | A content ID is not registered. |
+| `Unregistered` | A block or actor has no content ID. |
+
+### Format
+
+A file starts with a header that is not compressed:
+
+| Bytes | Content |
+| ----- | ------- |
+| 8 | Magic bytes `B3SCHEM\0` (`format::MAGIC`). |
+| 2 | Format version, `u16` little-endian. This version writes `1` (`format::FORMAT_VERSION`). |
+
+The rest of the file is a zlib stream. Once decompressed, it holds, with
+every number little-endian and every string a `u32` byte length followed by
+UTF-8:
+
+| Field | Encoding |
+| ----- | -------- |
+| Size | 3 × `u32`: X, Y, Z. Each at least 1, at most 2²⁴ cells in all. |
+| Packs | `u32` count, then per pack its name and its version as strings. |
+| Palette | `u32` count (1 to 65536), then one block content ID string per entry. |
+| Cells | One palette index per cell, in cell order: `u8` if the palette has 256 entries or fewer, else `u16`. |
+| Markers | One `u8` per cell, in cell order: `0` none, `1` `any`, `2` `any_solid`, `3` `any_non_solid`, `4` `any_non_air`. |
+| Actors | `u32` count, then per actor: anchor (3 × `u32`), size (3 × `u32`), actor content ID string. |
+
+Readers check that cell indices are inside the palette, that palette IDs are
+blocks and actor IDs are actors, that every footprint is inside the box, and
+that every ID's pack is in the manifest. An unknown marker code or trailing
+data is an error. A decompressed body over 256 MiB is refused.
+
+New markers or fields will raise the format version. A reader refuses files
+newer than it knows, and keeps reading older versions.

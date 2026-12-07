@@ -19,6 +19,7 @@ pub(crate) struct EditParams<'w, 's> {
     actors: Query<'w, 's, (&'static FixedActor, &'static ActorUuid)>,
     commands: Commands<'w, 's>,
     fixed_types: Res<'w, FixedActorTypes>,
+    blocks: Res<'w, Assets<Block>>,
 }
 
 /// What an edit sees of its world. Every change is recorded for undo.
@@ -61,6 +62,17 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// The world's air block.
     pub fn air(&self) -> &Handle<Block> {
         self.air
+    }
+
+    /// The definition of a block, or `None` if it is not loaded. Use it to
+    /// read properties such as [`Block::is_solid`].
+    pub fn block_asset(&self, block: &Handle<Block>) -> Option<&Block> {
+        self.params.blocks.get(block)
+    }
+
+    /// The registered fixed actor types.
+    pub fn fixed_types(&self) -> &FixedActorTypes {
+        &self.params.fixed_types
     }
 
     /// The block at a position, or `None` if its chunk is not loaded.
@@ -206,44 +218,47 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     }
 
     /// Writes a recorded change set forward (redo) or backward (undo).
+    ///
+    /// An edit removes a fixed actor before it writes the actor's cells, and
+    /// places one after its cells are clear. Both directions keep that order:
+    /// first the actors to take away, then the blocks, then the actors to put
+    /// back.
     pub(crate) fn replay(&mut self, changes: &ChangeSet, undo: bool) {
-        let mut actors: Vec<_> = changes.actor_changes().iter().collect();
-        if undo {
-            actors.reverse();
-        }
-        let blocks = |writer: &mut Self| {
-            for chunk in changes.chunk_changes() {
-                for cell in &chunk.cells {
-                    let key = if undo { cell.before } else { cell.after };
-                    let block = &chunk.palette[usize::from(key)];
-                    match writer.write_raw(cell_pos(chunk.pos, cell.index), block) {
-                        Write::Changed => writer.changed += 1,
-                        Write::Unchanged => {}
-                        Write::Clipped => writer.clipped += 1,
-                    }
-                }
-            }
+        let mut take = Vec::new();
+        let mut put = Vec::new();
+        let actors = changes.actor_changes();
+        let ordered: Box<dyn Iterator<Item = &ActorChange>> = if undo {
+            Box::new(actors.iter().rev())
+        } else {
+            Box::new(actors.iter())
         };
-        if !undo {
-            blocks(self);
-        }
-        for change in actors {
-            let (record, place) = match (change, undo) {
+        for change in ordered {
+            match (change, undo) {
                 (ActorChange::Placed(record), false) | (ActorChange::Removed(record), true) => {
-                    (record, true)
+                    put.push(record)
                 }
                 (ActorChange::Placed(record), true) | (ActorChange::Removed(record), false) => {
-                    (record, false)
+                    take.push(record)
                 }
-            };
-            if place {
-                self.place(record.anchor, &record.block, record.uuid);
-            } else {
-                self.remove_fixed_actor(record.anchor);
             }
         }
-        if undo {
-            blocks(self);
+
+        for record in take {
+            self.remove_fixed_actor(record.anchor);
+        }
+        for chunk in changes.chunk_changes() {
+            for cell in &chunk.cells {
+                let key = if undo { cell.before } else { cell.after };
+                let block = &chunk.palette[usize::from(key)];
+                match self.write_raw(cell_pos(chunk.pos, cell.index), block) {
+                    Write::Changed => self.changed += 1,
+                    Write::Unchanged => {}
+                    Write::Clipped => self.clipped += 1,
+                }
+            }
+        }
+        for record in put {
+            self.place(record.anchor, &record.block, record.uuid);
         }
     }
 

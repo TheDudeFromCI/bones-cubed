@@ -41,6 +41,9 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Undoable edits**: queue shape fills, filters and fixed actor edits, with
   undo and redo. Edits wait for their chunks to load. See
   [Editing](docs/editing.md).
+- **Schematics**: copy boxes of a world, save them as `.b3schem` files, and
+  paste them back with markers that keep the world's blocks. See
+  [Schematics](docs/schematics.md).
 - **Headless servers**: turn off the default `render` feature to load, edit
   and save worlds without rendering.
 - **Debug gizmos**: chunk borders, orphaned chunks and the hovered block
@@ -93,6 +96,8 @@ worlds at runtime, and build worlds in an editor.
 - [x] Debug gizmos (`gizmos` feature).
 - [x] Queued, undoable edits (`bones_cubed::edit`): shapes, filters, fixed
       actors, undo history.
+- [x] Schematics (`bones_cubed::schematic`): copy, save and paste boxes of
+      blocks with paste markers and fixed actors.
 - [x] Workspace split into crates, on Bevy 0.20.
 
 ### Left to do
@@ -198,6 +203,7 @@ to edit and save a world headlessly.
 | [Asset Formats](docs/assets.md) | Reference for `.tiles`, `.block`, `.actor`, `.pack` and `.bbmodel` files. |
 | [Worlds & Chunks](docs/worlds-and-chunks.md) | Coordinates, editing blocks, remeshing, picking, gizmos. |
 | [Editing](docs/editing.md) | Queued, undoable edits: shapes, filters, fixed actors, undo and redo. |
+| [Schematics](docs/schematics.md) | Copying, saving and pasting boxes of blocks, markers, the `.b3schem` format. |
 | [Actors](docs/actors.md) | Blockbench characters, animation, per-instance appearance. |
 | [Custom Materials](docs/custom-materials.md) | Writing a `TilesetMaterial` and its shader. |
 | [Architecture](docs/architecture.md) | Crate layout, plugins, system sets, data flow. |

@@ -224,6 +224,12 @@ impl Edit for Pillar {
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
 | `remove_fixed_actor(pos)` | Like `RemoveFixedActor`. |
 | `air()` | The queue's air block. |
+| `block_asset(block)` | The block's definition, or `None` if it is not loaded. Use it for `Block::is_solid`. |
+| `fixed_types()` | The `FixedActorTypes` resource. |
+
+An edit may remove a fixed actor and then write blocks into its footprint,
+or write air and then place an actor. Undo and redo keep that order: they
+remove actors first, then write blocks, then place actors.
 
 To add a shape, implement `bones_cubed::edit::shape::Shape` (`bounds` and
 `contains`). To add a filter, implement `bones_cubed::edit::filter::Filter`
