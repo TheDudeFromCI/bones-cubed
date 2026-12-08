@@ -33,7 +33,7 @@ See [World editor](editor.md) for its options, tools and shortcuts.
 | ---------------- | ----------------------------------------- | ----- |
 | `block`          | `cargo run --example block`               | A single `RenderedBlock`. |
 | `block_rotation` | `cargo run --example block_rotation`      | Directional cubes and Blockbench vases rotated with per-cell states. |
-| `house`          | `cargo run --example house`               | A small house of slab, ramp and edge blocks from `assets/house/house.pack`, with composite blocks at wall corners and windows. **Left**/**Right** orbit, **Up**/**Down** raise the camera, **Space** toggles the roof. |
+| `house`          | `cargo run --example house`               | A small house of slab, ramp and edge blocks from `assets/house/house.pack`, with composite blocks at wall corners and windows, and the door fixed actor from `assets/placement/placement.pack`. **Left**/**Right** orbit, **Up**/**Down** raise the camera, **Space** toggles the roof. |
 | `chunk`          | `cargo run --example chunk`               | A static terrain chunk with a Blockbench vase. |
 | `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |

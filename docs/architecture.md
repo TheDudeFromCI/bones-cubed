@@ -103,7 +103,8 @@ With `render` enabled, a block edit follows this path.
    geometry at its state's orientation to the `TerrainMesh` of its tileset.
    Shapes build their boxes or ramp from the state's property bits. A
    composite cell appends every part of its composition, each with its own
-   state and the cell's culling, plus the cell faces another part covers.
+   state and the cell's culling, plus the cell faces another opaque part
+   covers (`Tileset::is_opaque`).
    Each tileset's mesh goes on a `ChunkSubMesh` child entity with
    `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
    geometry in the chunk.

@@ -119,31 +119,44 @@ impl Slab {
 }
 
 /// A slope along local +Z, from [`Self::start`] at the south face to
-/// [`Self::end`] at the north face. Heights use the same eighths as
-/// [`Slab`].
+/// [`Self::end`] at the north face. Heights are whole eighths of a block,
+/// from `0` (the floor of the cell) to `8` (its top), so ramps placed in a
+/// row continue each other's slope. The default climbs the whole cell.
 ///
-/// Bits: 0–2 start height, 3–5 end height.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+/// Bits: 0–3 start height, 4–7 end height. Stored values above `8` read as
+/// `8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ramp {
-    /// The height at the south (−Z) face, in eighths of a block minus one.
+    /// The height at the south (−Z) face, in eighths of a block.
     pub start: u8,
-    /// The height at the north (+Z) face, in eighths of a block minus one.
+    /// The height at the north (+Z) face, in eighths of a block.
     pub end: u8,
 }
 
+impl Default for Ramp {
+    fn default() -> Self {
+        Self {
+            start: 0,
+            end: Self::MAX_HEIGHT,
+        }
+    }
+}
+
 impl Ramp {
-    /// The largest start or end height.
-    pub const MAX_HEIGHT: u8 = 7;
+    /// The largest start or end height: the top of the cell.
+    pub const MAX_HEIGHT: u8 = 8;
 
     fn from_bits(bits: u16) -> Self {
+        let height = |bits: u16| ((bits & 0b1111) as u8).min(Self::MAX_HEIGHT);
         Self {
-            start: (bits & 0b111) as u8,
-            end: ((bits >> 3) & 0b111) as u8,
+            start: height(bits),
+            end: height(bits >> 4),
         }
     }
 
     fn to_bits(self) -> u16 {
-        u16::from(self.start & 0b111) | (u16::from(self.end & 0b111) << 3)
+        let height = |value: u8| u16::from(value.min(Self::MAX_HEIGHT));
+        height(self.start) | (height(self.end) << 4)
     }
 }
 
@@ -342,8 +355,11 @@ impl ShapeProperties {
                 )])
             }
             Self::Ramp(ramp) => {
-                let (start, end) = (eighths(ramp.start), eighths(ramp.end));
-                if start == end {
+                let height = |value: u8| f32::from(value.min(Ramp::MAX_HEIGHT)) / 8.0;
+                let (start, end) = (height(ramp.start), height(ramp.end));
+                if start == end && start == 0.0 {
+                    Solid::Boxes(Vec::new())
+                } else if start == end {
                     Solid::Boxes(vec![Cuboid::new(Vec3::ZERO, Vec3::new(1.0, start, 1.0))])
                 } else {
                     Solid::Ramp { start, end }
@@ -676,7 +692,10 @@ mod tests {
         }
         assert!(!slab(3, true).covers_face(IVec3::NEG_Y));
 
-        let ramp = ShapeProperties::Ramp(Ramp { start: 2, end: 7 });
+        // Stored heights above 8 read as the top of the cell.
+        assert_eq!(Ramp::from_bits(0xFF), Ramp { start: 8, end: 8 });
+        assert_eq!(Ramp::default().to_bits(), 8 << 4);
+        let ramp = ShapeProperties::Ramp(Ramp { start: 2, end: 8 });
         assert!(ramp.covers_face(IVec3::NEG_Y));
         assert!(ramp.covers_face(IVec3::Z));
         assert!(!ramp.covers_face(IVec3::NEG_Z));

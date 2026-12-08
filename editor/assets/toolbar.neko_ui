@@ -57,12 +57,12 @@ var shape-mode = "fill";
 var actor-angle = "0°";
 var palette-fixed = false;
 
-// The shape block tools. Sizes count from 1: eighths of a block for slabs
-// and ramps, sixteenths for edges and corners.
+// The shape block tools. Sizes count from 1: eighths of a block for slabs,
+// sixteenths for edges and corners. Ramp heights are eighths from 0.
 var slab-height = 1;
 var slab-centered = false;
-var ramp-start = 1;
-var ramp-end = 1;
+var ramp-start = 0;
+var ramp-end = 8;
 var edge-thickness = 1;
 var edge-face = false;
 var edge-center = false;
@@ -771,11 +771,11 @@ layout div {
     class shape-panel;
     with setting {
       label: "Start height (eighths)";
-      with number-spinner { name: "ramp-start"; value: $ramp-start; min: 1; max: 8; }
+      with number-spinner { name: "ramp-start"; value: $ramp-start; min: 0; max: 8; }
     }
     with setting {
       label: "End height (eighths)";
-      with number-spinner { name: "ramp-end"; value: $ramp-end; min: 1; max: 8; }
+      with number-spinner { name: "ramp-end"; value: $ramp-end; min: 0; max: 8; }
     }
   }
   with div if $world-open && $dialog == "" && $tool == "edge" {

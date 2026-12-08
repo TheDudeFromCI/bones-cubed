@@ -1,9 +1,10 @@
 //! A small house built from shaped blocks: slab walls with brick outside and
-//! wallpaper inside, a carpet floor, a ramp roof, an open wooden door and
-//! windows made of two centred wooden edges and a centred glass pane.
+//! wallpaper inside, a carpet floor, a ramp roof and windows made of two
+//! wooden edges and a glass pane, all flush with the outside of the wall. The
+//! door is the placement pack's door fixed actor.
 //!
 //! Cells that hold more than one piece, such as wall corners, wall bases with
-//! carpet, gable walls under the roof and the windows, are composite blocks.
+//! carpet and the windows, are composite blocks.
 //!
 //! Controls: Left and Right orbit the camera, Up and Down raise and lower it,
 //! and Space takes the roof off or puts it back.
@@ -13,11 +14,16 @@ use std::collections::BTreeMap;
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::actor::ActorUuid;
+use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
 use bones_cubed::block::shape::{Edge, Ramp, ShapeProperties, Slab, with_rotation_bits};
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
-use bones_cubed::world::pos::{ChunkPos, LocalPos};
+use bones_cubed::world::fixed_actor::{FixedActorRotation, FixedActorTypes};
+use bones_cubed::world::pack::{Pack, PlacementEntry};
+use bones_cubed::world::param::BChunkWriter;
+use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::remesh::RenderedChunk;
 use bones_cubed::world::world::BWorld;
 
@@ -56,7 +62,7 @@ pub fn plugin(app: &mut App) {
         roof: true,
     })
     .add_systems(Startup, setup)
-    .add_systems(Update, (rebuild, place_camera));
+    .add_systems(Update, (load_door, rebuild, place_camera).chain());
 }
 
 /// What the camera shows.
@@ -77,25 +83,35 @@ struct Blocks {
     carpet: Handle<Block>,
     wall: Handle<Block>,
     roof: Handle<Block>,
-    wood: Handle<Block>,
     beam: Handle<Block>,
     glass: Handle<Block>,
 }
 
 impl Blocks {
-    fn all(&self) -> [&Handle<Block>; 8] {
+    fn all(&self) -> [&Handle<Block>; 7] {
         [
             &self.air,
             &self.grass,
             &self.carpet,
             &self.wall,
             &self.roof,
-            &self.wood,
             &self.beam,
             &self.glass,
         ]
     }
 }
+
+/// The placement pack, which holds the door, until its fixed actors are
+/// registered.
+#[derive(Resource)]
+struct PendingDoor {
+    pack: Handle<Pack>,
+    door: Handle<Actor>,
+}
+
+/// The marker block that places the door fixed actor.
+#[derive(Resource)]
+struct Door(Handle<Block>);
 
 fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
     commands.spawn(Camera3d::default());
@@ -124,10 +140,46 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
         carpet: asset_server.load("house/blocks/carpet.block"),
         wall: asset_server.load("house/blocks/brick_wall.block"),
         roof: asset_server.load("house/blocks/roof.block"),
-        wood: asset_server.load("house/blocks/wood_slab.block"),
         beam: asset_server.load("house/blocks/wood_edge.block"),
         glass: asset_server.load("house/blocks/glass_pane.block"),
     });
+    commands.insert_resource(PendingDoor {
+        pack: asset_server.load("placement/placement.pack"),
+        door: asset_server.load("placement/actors/door.actor"),
+    });
+}
+
+/// Registers the placement pack's fixed actors and finds the door's marker
+/// block.
+fn load_door(
+    pending: Option<Res<PendingDoor>>,
+    asset_server: Res<AssetServer>,
+    packs: Res<Assets<Pack>>,
+    actors: Res<Assets<Actor>>,
+    mut blocks: ResMut<Assets<Block>>,
+    mut fixed_types: ResMut<FixedActorTypes>,
+    mut commands: Commands,
+) {
+    let Some(pending) = pending else {
+        return;
+    };
+    let Some(pack) = packs.get(&pending.pack) else {
+        return;
+    };
+    if !asset_server.is_loaded_with_dependencies(pending.pack.id()) {
+        return;
+    }
+    let Some(choices) = pack.resolve_placement(&actors, &mut blocks, &mut fixed_types) else {
+        return;
+    };
+    let door = choices.into_iter().find_map(|entry| match entry {
+        PlacementEntry::Block(block) if fixed_types.actor(&block) == Some(&pending.door) => {
+            Some(block)
+        }
+        _ => None,
+    });
+    commands.remove_resource::<PendingDoor>();
+    commands.insert_resource(Door(door.expect("the placement pack has a door")));
 }
 
 fn controls(keys: Res<ButtonInput<KeyCode>>, time: Res<Time>, mut view: ResMut<View>) {
@@ -161,12 +213,16 @@ fn place_camera(view: Res<View>, mut camera: Single<&mut Transform, With<Camera3
 fn rebuild(
     view: Res<View>,
     blocks: Res<Blocks>,
+    door: Option<Res<Door>>,
     assets: Res<Assets<Block>>,
     builtin: Res<BuiltinContent>,
     world: Single<Entity, With<BWorld>>,
     mut built: Local<Option<(Entity, bool)>>,
     mut commands: Commands,
 ) {
+    let Some(door) = door else {
+        return;
+    };
     if built.is_some_and(|(_, roof)| roof == view.roof)
         || blocks.all().iter().any(|block| !assets.contains(*block))
     {
@@ -207,7 +263,32 @@ fn rebuild(
     let entity = commands
         .spawn((ChildOf(*world), chunk, RenderedChunk::default()))
         .id();
+    // The door actor is a child of the chunk, so it goes when the chunk is
+    // rebuilt. Fixed actors need empty cells, so the doorway has no carpet.
+    let pos = BlockPos(ORIGIN + IVec3::new(DOOR_X, 0, 0));
+    commands.run_system_cached_with(
+        place_door,
+        (*world, pos, door.0.clone(), blocks.air.clone()),
+    );
     *built = Some((entity, view.roof));
+}
+
+fn place_door(
+    In((world, pos, door, air)): In<(Entity, BlockPos, Handle<Block>, Handle<Block>)>,
+    worlds: Query<&BWorld>,
+    mut chunks: BChunkWriter,
+) {
+    let world = worlds.get(world).expect("the world exists");
+    // Turned around, the door faces out of the house.
+    let placed = chunks.try_place_rotated_fixed_actor(
+        world,
+        pos,
+        &door,
+        &air,
+        ActorUuid::default(),
+        FixedActorRotation::Half,
+    );
+    assert!(placed.is_some(), "the doorway is empty");
 }
 
 /// The pieces of every cell, before they become blocks.
@@ -249,11 +330,14 @@ impl House<'_> {
 
     fn build(&mut self, roof: bool) {
         let blocks = self.blocks;
-        // A carpet slab, one eighth thick, on the floor of every cell.
+        // A carpet slab, one eighth thick, on the floor of every cell but the
+        // doorway, which the door actor needs empty.
         let carpet = ShapeProperties::Slab(Slab::default()).apply(0);
         for x in 0 .. WIDTH {
             for z in 0 .. DEPTH {
-                self.put(IVec3::new(x, 0, z), &blocks.carpet, carpet);
+                if (x, z) != (DOOR_X, 0) {
+                    self.put(IVec3::new(x, 0, z), &blocks.carpet, carpet);
+                }
             }
         }
 
@@ -278,18 +362,6 @@ impl House<'_> {
             }
         }
 
-        // The door: a wooden panel, swung open against the west side of the
-        // doorway.
-        let door = self.turned(
-            &blocks.wood,
-            ShapeProperties::Slab(Slab::default()),
-            IVec3::X,
-            IVec3::NEG_Y,
-        );
-        for y in 0 .. 2 {
-            self.put(IVec3::new(DOOR_X, y, 0), &blocks.wood, door);
-        }
-
         if roof {
             self.roof();
         }
@@ -305,27 +377,30 @@ impl House<'_> {
         self.put(pos, &blocks.wall, state);
     }
 
-    /// A window: a thin glass pane in the middle of the cell, crossed by a
-    /// horizontal and a vertical wooden beam. Edge pieces run along their
-    /// local X axis, so the beams differ in which way that axis points.
+    /// A window: a thin glass pane on the outside face of the cell, crossed
+    /// by a horizontal and a vertical wooden beam as thick as the wall.
+    ///
+    /// An edge runs along its local X axis. Without `face` it lies against
+    /// the cell's local −Z face, so local +Z points into the house; `center`
+    /// puts it halfway along local Y. The beams differ in which way local X
+    /// points: along the wall, or up.
     fn window(&mut self, pos: IVec3, inward: IVec3) {
         let blocks = self.blocks;
         let pane = ShapeProperties::Slab(Slab {
             height: 0,
-            centered: true,
+            centered: false,
         });
         let pane = self.turned(&blocks.glass, pane, inward, IVec3::NEG_Y);
         let beam = ShapeProperties::Edge(Edge {
-            thickness: 1,
-            face: true,
+            thickness: 3,
+            face: false,
             center: true,
         });
-        // Local X is up × front: along the wall for the first, vertical for
-        // the second.
-        let along = self.turned(&blocks.beam, beam, IVec3::Y, inward);
-        let upright = self.turned(&blocks.beam, beam, inward, inward.cross(IVec3::Y));
+        let along_wall = inward.cross(IVec3::Y);
+        let across = self.turned(&blocks.beam, beam, IVec3::Y, inward);
+        let upright = self.turned(&blocks.beam, beam, along_wall, inward);
         self.put(pos, &blocks.glass, pane);
-        self.put(pos, &blocks.beam, along);
+        self.put(pos, &blocks.beam, across);
         self.put(pos, &blocks.beam, upright);
     }
 
@@ -335,7 +410,8 @@ impl House<'_> {
     /// close the cells they pass through.
     fn roof(&mut self) {
         let blocks = self.blocks;
-        let ramp = ShapeProperties::Ramp(Ramp { start: 0, end: 7 });
+        // From the floor of the cell to its top: one block per row.
+        let ramp = ShapeProperties::Ramp(Ramp::default());
         let north = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::Z);
         let south = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::NEG_Z);
         for z in -1 ..= DEPTH {

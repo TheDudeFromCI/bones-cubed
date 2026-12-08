@@ -92,10 +92,11 @@ borders within the same `BWorld`. A [shape](assets.md#shapes) hides a
 neighbour's face only when, at its current state and orientation, it covers
 that whole face; `Block::occludes(state, direction)` answers this per face.
 A composite cell hides a face when any of its parts does. Inside a composite
-cell, a part's faces on a cell face that another part covers completely are
-left out, so a floor slab does not flicker against a wall slab standing on
-the same edge. When several parts cover the same cell face, only the first
-of them draws it. A shape surrounded
+cell, a part's faces on a cell face that another, opaque part covers
+completely are left out, so a floor slab does not flicker against a wall
+slab standing on the same edge. Parts whose tileset is not opaque, such as a
+glass pane, hide nothing, so what is behind them stays visible. When several
+opaque parts cover the same cell face, only the first of them draws it. A shape surrounded
 by neighbours that hide all six of its faces is not meshed. Faces next to missing chunks remain visible.
 Spawning or despawning a chunk invalidates culling along the shared borders
 and marks its rendered neighbours for remeshing. Border culling also refreshes

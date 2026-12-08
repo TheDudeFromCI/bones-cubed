@@ -119,6 +119,9 @@ pub(super) fn find_dirty_chunks(
 /// System that remeshes all chunks marked with [`NeedsRemesh`].
 pub(super) fn remesh_chunks(
     blocks: Res<Assets<Block>>,
+    // Optional so the mesher also runs in apps without the tileset plugin;
+    // then no composite part hides another.
+    tilesets: Option<Res<Assets<Tileset>>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut chunks: Query<
         (
@@ -199,14 +202,23 @@ pub(super) fn remesh_chunks(
 
                             if block.is_composite() {
                                 // Each part shares the cell's culling, and also
-                                // hides its faces behind the other parts.
-                                let parts: Vec<(&Block, u16)> = chunk
+                                // hides its faces behind the other, opaque
+                                // parts.
+                                let parts: Vec<Part> = chunk
                                     .composition(state)
                                     .unwrap_or_default()
                                     .iter()
-                                    .filter_map(|(part, state)| Some((blocks.get(part)?, *state)))
+                                    .filter_map(|(part, state)| {
+                                        let block = blocks.get(part)?;
+                                        let opaque = block
+                                            .model()
+                                            .tileset()
+                                            .and_then(|tileset| tilesets.as_ref()?.get(tileset))
+                                            .is_some_and(Tileset::is_opaque);
+                                        Some((block, *state, opaque))
+                                    })
                                     .collect();
-                                for (index, &(part, part_state)) in parts.iter().enumerate() {
+                                for (index, &(part, part_state, _)) in parts.iter().enumerate() {
                                     if let Some(tileset) = part.model().tileset() {
                                         let culling = culling | part_culling(&parts, index);
                                         let mesh = meshes.get(tileset);
@@ -294,11 +306,16 @@ impl TilesetMeshesMap {
     }
 }
 
+/// One part of a composite cell: its block, its state, and whether its
+/// tileset is opaque.
+type Part<'a> = (&'a Block, u16, bool);
+
 /// The faces of one part of a composite cell that the other parts hide. A
-/// part's faces on a cell face are hidden when another part covers that
-/// whole cell face. When several parts cover it, the first of them keeps
-/// its face, so coplanar faces are drawn once.
-fn part_culling(parts: &[(&Block, u16)], index: usize) -> Culling {
+/// part's faces on a cell face are hidden when another, opaque part covers
+/// that whole cell face; see-through parts such as glass hide nothing. When
+/// several opaque parts cover it, the first of them keeps its face, so
+/// coplanar faces are drawn once.
+fn part_culling(parts: &[Part], index: usize) -> Culling {
     const FACES: [(IVec3, Culling); 6] = [
         (IVec3::X, Culling::POS_X),
         (IVec3::NEG_X, Culling::NEG_X),
@@ -307,8 +324,8 @@ fn part_culling(parts: &[(&Block, u16)], index: usize) -> Culling {
         (IVec3::Z, Culling::POS_Z),
         (IVec3::NEG_Z, Culling::NEG_Z),
     ];
-    let covers = |(block, state): &(&Block, u16), direction| {
-        block.occludes(*state, direction) == FaceOcclusionShape::Full
+    let covers = |&(block, state, opaque): &Part, direction| {
+        opaque && block.occludes(state, direction) == FaceOcclusionShape::Full
     };
     let mut culling = Culling::empty();
     for (direction, flag) in FACES {
@@ -359,6 +376,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(blocks)
             .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Tileset>>()
             .add_observer(chunk_spawned)
             .add_observer(chunk_despawned)
             .add_systems(Update, (find_dirty_chunks, remesh_chunks).chain());
@@ -426,15 +444,19 @@ mod tests {
         })
         .apply(0);
         let wall = slab.facing(wall, IVec3::Z);
-        let parts = [(&slab, floor), (&slab, wall)];
+        let parts = [(&slab, floor, true), (&slab, wall, true)];
         // The floor's south edge lies in the wall's outer face, and the
         // wall's foot lies in the floor's bottom face.
         assert_eq!(part_culling(&parts, 0), Culling::NEG_Z);
         assert_eq!(part_culling(&parts, 1), Culling::NEG_Y);
         // Of two parts covering the same face, the first keeps it.
-        let twice = [(&slab, floor), (&slab, floor)];
+        let twice = [(&slab, floor, true), (&slab, floor, true)];
         assert_eq!(part_culling(&twice, 0), Culling::empty());
         assert_eq!(part_culling(&twice, 1), Culling::NEG_Y);
+        // A see-through part, like a glass pane, hides nothing.
+        let glass = [(&slab, floor, true), (&slab, wall, false)];
+        assert_eq!(part_culling(&glass, 0), Culling::empty());
+        assert_eq!(part_culling(&glass, 1), Culling::NEG_Y);
     }
 
     #[test]

@@ -44,19 +44,25 @@ impl ShapeSettings {
 
     /// Applies a `{ name, value }` event from the shape panel. Returns
     /// whether it was one of the shape settings. Sizes are shown from 1:
-    /// eighths for slabs and ramps, sixteenths for edges and corners.
+    /// eighths for slabs, sixteenths for edges and corners. Ramp heights are
+    /// shown as stored, in eighths from 0.
     pub fn apply(&mut self, name: &str, value: &Value) -> bool {
         let size = |max: u8| {
             value
                 .as_f64()
                 .map(|n| (n.round() as i64 - 1).clamp(0, i64::from(max)) as u8)
         };
+        let height = |old: u8| {
+            value.as_f64().map_or(old, |n| {
+                (n.round() as i64).clamp(0, i64::from(Ramp::MAX_HEIGHT)) as u8
+            })
+        };
         let on = |old: bool| value.as_bool().unwrap_or(old);
         match name {
             "slab-height" => self.slab.height = size(Slab::MAX_HEIGHT).unwrap_or(self.slab.height),
             "slab-centered" => self.slab.centered = on(self.slab.centered),
-            "ramp-start" => self.ramp.start = size(Ramp::MAX_HEIGHT).unwrap_or(self.ramp.start),
-            "ramp-end" => self.ramp.end = size(Ramp::MAX_HEIGHT).unwrap_or(self.ramp.end),
+            "ramp-start" => self.ramp.start = height(self.ramp.start),
+            "ramp-end" => self.ramp.end = height(self.ramp.end),
             "edge-thickness" => {
                 self.edge.thickness = size(Edge::MAX_THICKNESS).unwrap_or(self.edge.thickness)
             }
@@ -88,8 +94,8 @@ impl ShapeSettings {
         let size = |value: u8| u32::from(value) + 1;
         tree.set_var("slab-height", size(self.slab.height));
         tree.set_var("slab-centered", self.slab.centered);
-        tree.set_var("ramp-start", size(self.ramp.start));
-        tree.set_var("ramp-end", size(self.ramp.end));
+        tree.set_var("ramp-start", u32::from(self.ramp.start));
+        tree.set_var("ramp-end", u32::from(self.ramp.end));
         tree.set_var("edge-thickness", size(self.edge.thickness));
         tree.set_var("edge-face", self.edge.face);
         tree.set_var("edge-center", self.edge.center);
@@ -133,7 +139,8 @@ mod tests {
         assert!(settings.apply("edge-thickness", &Value::from(40.0)));
         assert!(settings.apply("corner-face", &Value::from(true)));
         assert!(settings.apply("stairs-steps", &Value::from("6")));
-        assert!(settings.apply("ramp-end", &Value::from(0.0)));
+        assert!(settings.apply("ramp-start", &Value::from(-3.0)));
+        assert!(settings.apply("ramp-end", &Value::from(5.0)));
         assert!(!settings.apply("tool", &Value::from("slab")));
         assert_eq!(
             settings.slab,
@@ -145,7 +152,7 @@ mod tests {
         assert_eq!(settings.edge.thickness, Edge::MAX_THICKNESS);
         assert!(settings.corner.face);
         assert_eq!(settings.stairs.step_count(), 6);
-        assert_eq!(settings.ramp.end, 0);
+        assert_eq!(settings.ramp, Ramp { start: 0, end: 5 });
     }
 
     #[test]

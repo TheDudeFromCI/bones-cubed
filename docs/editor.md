@@ -132,7 +132,7 @@ Each block shape tool shows a panel under the rail while chosen:
 | Tool | Settings |
 | ---- | -------- |
 | **Slab** | Height in eighths of a block (1–8), and **Centered**, which centres the slab instead of resting it on the face. |
-| **Ramp** | Start and end heights in eighths (1–8), at the south and north faces. |
+| **Ramp** | Start and end heights in eighths (0–8), at the south and north faces. |
 | **Edge** | Thickness in sixteenths (1–16), **Face**, which moves it to the middle of a face, and **Center**, which moves it to the middle of the block. |
 | **Corner** | Thickness in sixteenths (1–16), and **Edge**, **Face** and **Center**, which move it to the middle of an edge, a face or the block. |
 | **Stairs** | Step count (2, 3, 4 or 6), and **Inner** or **Outer** for corner stairs. |

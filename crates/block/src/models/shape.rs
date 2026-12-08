@@ -154,6 +154,10 @@ impl Emitter<'_> {
     }
 
     fn rect(&mut self, face: Face, plane: f32, rect: Rect) {
+        // A ramp end at height 0 has no area.
+        if rect.max[0] <= rect.min[0] || rect.max[1] <= rect.min[1] {
+            return;
+        }
         if self.is_culled(face, plane) {
             return;
         }
@@ -178,15 +182,16 @@ impl Emitter<'_> {
         );
     }
 
-    /// Adds a flat, convex quad. `texture` picks the cube face whose
-    /// texture and UV projection it uses.
+    /// Adds a flat, convex quad. Two corners may coincide, making it a
+    /// triangle, as on the side of a ramp that starts at height 0.
+    /// `texture` picks the cube face whose texture and UV projection it uses.
     fn polygon(&mut self, mut corners: [Vec3; 4], normal: Vec3, texture: Vec3) {
-        // Counter-clockwise when seen from the front.
-        if (corners[1] - corners[0])
-            .cross(corners[2] - corners[0])
-            .dot(normal)
-            < 0.0
-        {
+        // Counter-clockwise when seen from the front. Newell's method finds
+        // the winding even when an edge has no length.
+        let winding: Vec3 = (0 .. 4)
+            .map(|i| corners[i].cross(corners[(i + 1) % 4]))
+            .sum();
+        if winding.dot(normal) < 0.0 {
             corners.reverse();
         }
         let face = self.face(texture);
@@ -268,6 +273,8 @@ mod tests {
         for shape in [
             ShapeProperties::Slab(Slab::default()),
             ShapeProperties::Ramp(Ramp { start: 1, end: 6 }),
+            ShapeProperties::Ramp(Ramp { start: 0, end: 8 }),
+            ShapeProperties::Ramp(Ramp { start: 5, end: 0 }),
             ShapeProperties::Stairs(Stairs {
                 steps: 3,
                 inner: true,
@@ -287,7 +294,11 @@ mod tests {
                 )
             {
                 let [a, b, c] = triangle;
-                assert!((b - a).cross(c - a).dot(normal) > 0.0, "{shape:?}");
+                let area = (b - a).cross(c - a);
+                // The collapsed half of a triangular face has no area.
+                if area.length_squared() > 0.0 {
+                    assert!(area.dot(normal) > 0.0, "{shape:?}");
+                }
             }
         }
     }
@@ -299,6 +310,17 @@ mod tests {
         // bottom face.
         let mesh = quads(ShapeProperties::Stairs(Stairs::default()), Culling::empty());
         assert_eq!(mesh.tri_count(), 2 * (6 + 5));
+    }
+
+    #[test]
+    fn ramps_from_the_floor_have_triangle_sides() {
+        let mesh = quads(ShapeProperties::Ramp(Ramp::default()), Culling::empty());
+        // Bottom, north face, slope and two triangular sides; the south
+        // face has no height. A triangle side is a quad with two corners
+        // in the same place.
+        assert_eq!(mesh.tri_count(), 2 * 5);
+        let empty = ShapeProperties::Ramp(Ramp { start: 0, end: 0 });
+        assert_eq!(quads(empty, Culling::empty()).tri_count(), 0);
     }
 
     #[test]

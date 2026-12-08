@@ -135,7 +135,7 @@ fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
             height: 3,
             centered: false,
         }),
-        Some(ShapeKind::Ramp) => ShapeProperties::Ramp(Ramp { start: 0, end: 7 }),
+        Some(ShapeKind::Ramp) => ShapeProperties::Ramp(Ramp::default()),
         Some(ShapeKind::Edge) => ShapeProperties::Edge(Edge {
             thickness: 7,
             face: true,

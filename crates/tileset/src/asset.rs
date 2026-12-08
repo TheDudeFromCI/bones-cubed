@@ -58,6 +58,7 @@ impl AssetLoader for TilesetLoader {
         let layout = TilesetFileLayout::parse(&bytes)?;
 
         let material_name = layout.material.unwrap_or("default".to_string());
+        let alpha_mode: AlphaMode = layout.alpha_mode.into();
 
         validate_size(layout.size)?;
         validate_tile_count(layout.tiles.len())?;
@@ -70,7 +71,8 @@ impl AssetLoader for TilesetLoader {
                 .collect::<Vec<Box<str>>>();
 
             let material = Handle::<DefaultTilesetMaterial>::default().untyped();
-            let tileset = Tileset::new_untyped(layout.name, tiles, material, material_name.into());
+            let tileset = Tileset::new_untyped(layout.name, tiles, material, material_name.into())
+                .with_alpha_mode(alpha_mode);
 
             debug!(
                 "Partially loaded {} from {} with {} tiles)",
@@ -115,13 +117,14 @@ impl AssetLoader for TilesetLoader {
             ctx,
             TilesetMaterialSettings {
                 texture: img_handle,
-                alpha_mode: layout.alpha_mode.into(),
+                alpha_mode,
             },
         ) else {
             return Err(TilesetLoaderError::UnknownMaterial(material_name));
         };
 
-        let tileset = Tileset::new_untyped(layout.name, tiles, material, material_name.into());
+        let tileset = Tileset::new_untyped(layout.name, tiles, material, material_name.into())
+            .with_alpha_mode(alpha_mode);
 
         info!(
             "Loaded {} from {} with {} tiles and alpha mode {:?} (material: {})",
