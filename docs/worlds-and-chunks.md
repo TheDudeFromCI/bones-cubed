@@ -92,11 +92,7 @@ borders within the same `BWorld`. A [shape](assets.md#shapes) hides a
 neighbour's face only when, at its current state and orientation, it covers
 that whole face; `Block::occludes(state, direction)` answers this per face.
 A composite cell hides a face when any of its parts does. Inside a composite
-cell, a part's faces on a cell face that another, opaque part covers
-completely are left out, so a floor slab does not flicker against a wall
-slab standing on the same edge. Parts whose tileset is not opaque, such as a
-glass pane, hide nothing, so what is behind them stays visible. When several
-opaque parts cover the same cell face, only the first of them draws it. A shape surrounded
+cell, parts are drawn in [list order](#composite-blocks). A shape surrounded
 by neighbours that hide all six of its faces is not meshed. Faces next to missing chunks remain visible.
 Spawning or despawning a chunk invalidates culling along the shared borders
 and marks its rendered neighbours for remeshing. Border culling also refreshes
@@ -175,6 +171,17 @@ an edge. The cell's block is the built-in `<block:bones3:composite>`
 (`BuiltinContent::composite()`), and its state is an index into the chunk's
 list of compositions. Each composition is a list of `(Handle<Block>, u16)`
 parts, and each part keeps its own state.
+
+The order of the list matters: later parts are drawn over earlier ones.
+Where a later part has a face in the same plane as an earlier part's face,
+facing the same way, the mesher cuts the covered piece out of the earlier
+face, so the two faces do not flicker against each other. A floor slab
+listed before a wall slab on the same edge loses its edge under the wall's
+face; listed after it, the floor's edge shows over the foot of the wall.
+List a glass pane before the window frame that crosses it, so the frame
+shows on top. Faces count as in the same plane when they are within a
+thousandth of a block of it. Parts are only cut against other parts of the
+same cell.
 
 | API | Description |
 | --- | ----------- |

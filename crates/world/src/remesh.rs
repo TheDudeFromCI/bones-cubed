@@ -3,7 +3,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::utils::Parallel;
 use bones_cubed_block::asset::Block;
-use bones_cubed_block::models::culling::{Culling, FaceOcclusionShape};
+use bones_cubed_block::models::culling::Culling;
 use bones_cubed_common::mesh::TerrainMesh;
 use bones_cubed_tileset::material::{Tileset, UseTileset};
 
@@ -119,9 +119,6 @@ pub(super) fn find_dirty_chunks(
 /// System that remeshes all chunks marked with [`NeedsRemesh`].
 pub(super) fn remesh_chunks(
     blocks: Res<Assets<Block>>,
-    // Optional so the mesher also runs in apps without the tileset plugin;
-    // then no composite part hides another.
-    tilesets: Option<Res<Assets<Tileset>>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut chunks: Query<
         (
@@ -201,29 +198,16 @@ pub(super) fn remesh_chunks(
                             }
 
                             if block.is_composite() {
-                                // Each part shares the cell's culling, and also
-                                // hides its faces behind the other, opaque
-                                // parts.
-                                let parts: Vec<Part> = chunk
+                                let parts: Vec<_> = chunk
                                     .composition(state)
                                     .unwrap_or_default()
                                     .iter()
-                                    .filter_map(|(part, state)| {
-                                        let block = blocks.get(part)?;
-                                        let opaque = block
-                                            .model()
-                                            .tileset()
-                                            .and_then(|tileset| tilesets.as_ref()?.get(tileset))
-                                            .is_some_and(Tileset::is_opaque);
-                                        Some((block, *state, opaque))
-                                    })
+                                    .filter_map(|(part, state)| Some((blocks.get(part)?, *state)))
                                     .collect();
-                                for (index, &(part, part_state, _)) in parts.iter().enumerate() {
-                                    if let Some(tileset) = part.model().tileset() {
-                                        let culling = culling | part_culling(&parts, index);
-                                        let mesh = meshes.get(tileset);
-                                        part.append_mesh(part_state, culling, pos.as_vec3(), mesh);
-                                    }
+                                for (tileset, part) in
+                                    mesh_composite(&parts, culling, pos.as_vec3())
+                                {
+                                    meshes.get(tileset).append(&part, Transform::IDENTITY);
                                 }
                                 continue;
                             }
@@ -306,38 +290,34 @@ impl TilesetMeshesMap {
     }
 }
 
-/// One part of a composite cell: its block, its state, and whether its
-/// tileset is opaque.
-type Part<'a> = (&'a Block, u16, bool);
-
-/// The faces of one part of a composite cell that the other parts hide. A
-/// part's faces on a cell face are hidden when another, opaque part covers
-/// that whole cell face; see-through parts such as glass hide nothing. When
-/// several opaque parts cover it, the first of them keeps its face, so
-/// coplanar faces are drawn once.
-fn part_culling(parts: &[Part], index: usize) -> Culling {
-    const FACES: [(IVec3, Culling); 6] = [
-        (IVec3::X, Culling::POS_X),
-        (IVec3::NEG_X, Culling::NEG_X),
-        (IVec3::Y, Culling::POS_Y),
-        (IVec3::NEG_Y, Culling::NEG_Y),
-        (IVec3::Z, Culling::POS_Z),
-        (IVec3::NEG_Z, Culling::NEG_Z),
-    ];
-    let covers = |&(block, state, opaque): &Part, direction| {
-        opaque && block.occludes(state, direction) == FaceOcclusionShape::Full
-    };
-    let mut culling = Culling::empty();
-    for (direction, flag) in FACES {
-        let covered = covers(&parts[index], direction);
-        let hidden = parts.iter().enumerate().any(|(other, part)| {
-            other != index && covers(part, direction) && (!covered || other < index)
-        });
-        if hidden {
-            culling |= flag;
+/// Meshes the parts of a composite cell at `origin`, each with the cell's
+/// culling, and returns each part's mesh with its tileset. Parts listed later
+/// are drawn over earlier ones: where a later part has a face in the same
+/// plane as an earlier part's face, facing the same way, the earlier part's
+/// face is cut away under it, so the two never fight over which is in front.
+/// Parts without a tileset are left out.
+fn mesh_composite<'a>(
+    parts: &[(&'a Block, u16)],
+    culling: Culling,
+    origin: Vec3,
+) -> Vec<(&'a Handle<Tileset>, TerrainMesh)> {
+    let mut meshes: Vec<_> = parts
+        .iter()
+        .filter_map(|&(block, state)| {
+            let tileset = block.model().tileset()?;
+            let mut mesh = TerrainMesh::default();
+            block.append_mesh(state, culling, origin, &mut mesh);
+            Some((tileset, mesh))
+        })
+        .collect();
+    for later in 1 .. meshes.len() {
+        let (earlier, rest) = meshes.split_at_mut(later);
+        let cover = &rest[0].1;
+        for (_, mesh) in earlier {
+            mesh.slice_under(cover);
         }
     }
-    culling
+    meshes
 }
 
 #[cfg(test)]
@@ -425,8 +405,19 @@ mod tests {
             .get_culling(pos)
     }
 
+    /// The area of a mesh's faces that point along `direction`.
+    fn area_facing(mesh: &TerrainMesh, direction: Vec3) -> f32 {
+        mesh.indices()
+            .chunks_exact(3)
+            .map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from(mesh.positions()[i as usize])))
+            .map(|[a, b, c]| (b - a).cross(c - a) / 2.0)
+            .filter(|area| area.normalize_or_zero().dot(direction) > 0.999)
+            .map(|area| area.length())
+            .sum()
+    }
+
     #[test]
-    fn composite_parts_hide_faces_another_part_covers() {
+    fn later_composite_parts_are_drawn_over_earlier_ones() {
         use bones_cubed_block::models::BlockModel;
         use bones_cubed_block::rotation::BlockRotation;
         use bones_cubed_block::shape::{ShapeKind, ShapeProperties, Slab};
@@ -437,26 +428,48 @@ mod tests {
         let slab = Block::new("Slab", BlockModel::Shape(ShapeKind::Slab, cube))
             .with_rotation(BlockRotation::Full);
         let floor = ShapeProperties::Slab(Slab::default()).apply(0);
-        // A wall standing against the south face of the cell.
+        // A wall a quarter thick, standing against the south face.
         let wall = ShapeProperties::Slab(Slab {
             height: 1,
             centered: false,
         })
         .apply(0);
         let wall = slab.facing(wall, IVec3::Z);
-        let parts = [(&slab, floor, true), (&slab, wall, true)];
-        // The floor's south edge lies in the wall's outer face, and the
-        // wall's foot lies in the floor's bottom face.
-        assert_eq!(part_culling(&parts, 0), Culling::NEG_Z);
-        assert_eq!(part_culling(&parts, 1), Culling::NEG_Y);
-        // Of two parts covering the same face, the first keeps it.
-        let twice = [(&slab, floor, true), (&slab, floor, true)];
-        assert_eq!(part_culling(&twice, 0), Culling::empty());
-        assert_eq!(part_culling(&twice, 1), Culling::NEG_Y);
-        // A see-through part, like a glass pane, hides nothing.
-        let glass = [(&slab, floor, true), (&slab, wall, false)];
-        assert_eq!(part_culling(&glass, 0), Culling::empty());
-        assert_eq!(part_culling(&glass, 1), Culling::NEG_Y);
+        let mesh = |parts: &[(&Block, u16)]| -> Vec<TerrainMesh> {
+            mesh_composite(parts, Culling::empty(), Vec3::ZERO)
+                .into_iter()
+                .map(|(_, mesh)| mesh)
+                .collect()
+        };
+        let eps = 1e-4;
+
+        // The wall goes over the floor: the floor's south edge, which lies in
+        // the wall's outer face, is cut away, and so is the strip of the
+        // floor's bottom under the wall's foot. The wall is whole.
+        let [floor_mesh, wall_mesh] = &mesh(&[(&slab, floor), (&slab, wall)])[..] else {
+            unreachable!()
+        };
+        assert!(area_facing(floor_mesh, Vec3::NEG_Z) < eps);
+        assert!((area_facing(floor_mesh, Vec3::NEG_Y) - 0.75).abs() < eps);
+        assert!((area_facing(wall_mesh, Vec3::NEG_Z) - 1.0).abs() < eps);
+        assert!((area_facing(wall_mesh, Vec3::NEG_Y) - 0.25).abs() < eps);
+
+        // The other way round, the floor goes over the wall: the wall's foot
+        // is cut away, and its outer face loses the floor's edge.
+        let [wall_mesh, floor_mesh] = &mesh(&[(&slab, wall), (&slab, floor)])[..] else {
+            unreachable!()
+        };
+        assert!(area_facing(wall_mesh, Vec3::NEG_Y) < eps);
+        assert!((area_facing(wall_mesh, Vec3::NEG_Z) - 0.875).abs() < eps);
+        assert!((area_facing(floor_mesh, Vec3::NEG_Y) - 1.0).abs() < eps);
+        assert!((area_facing(floor_mesh, Vec3::NEG_Z) - 0.125).abs() < eps);
+
+        // Of two identical parts, only the last is drawn.
+        let [first, second] = &mesh(&[(&slab, floor), (&slab, floor)])[..] else {
+            unreachable!()
+        };
+        assert_eq!(first.tri_count(), 0);
+        assert_eq!(second.tri_count(), 12);
     }
 
     #[test]

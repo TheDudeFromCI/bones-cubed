@@ -119,14 +119,6 @@ impl Tileset {
     pub fn alpha_mode(&self) -> AlphaMode {
         self.alpha_mode
     }
-
-    /// Whether the tileset's faces are solid, so that nothing behind them
-    /// shows through. Only [`AlphaMode::Opaque`] is; masked and blended
-    /// tilesets can have holes or be see-through.
-    #[cfg(feature = "render")]
-    pub fn is_opaque(&self) -> bool {
-        self.alpha_mode == AlphaMode::Opaque
-    }
 }
 
 impl fmt::Display for Tileset {

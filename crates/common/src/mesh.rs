@@ -7,6 +7,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexFormat};
 use bevy::prelude::*;
 
+mod slice;
+
 /// A vertex attribute that stores the texture index to use for that face.
 pub const ATTRIBUTE_UV_LAYER: MeshVertexAttribute =
     MeshVertexAttribute::new("UvLayer", 4039395644538880, VertexFormat::Uint32);
@@ -122,6 +124,21 @@ impl TerrainMesh {
             self.indices
                 .extend(other.indices.iter().map(|i| i + offset));
         }
+    }
+
+    /// Cuts away the parts of this mesh that `cover` lies on: wherever a
+    /// triangle of `cover` is in the same plane as a triangle of this mesh
+    /// and faces the same way, the covered part of this mesh's triangle is
+    /// removed. Partly covered triangles are split along the edges of the
+    /// covering triangles, and their new corners blend the texture
+    /// coordinates, normals and colors of the corners they were cut from.
+    ///
+    /// Drawing both meshes then shows `cover` on top, without the two
+    /// fighting over which is in front. Faces count as in the same plane
+    /// when they are within a thousandth of a unit of it. If anything is cut,
+    /// triangles without area are dropped too.
+    pub fn slice_under(&mut self, cover: &Self) {
+        slice::slice(self, cover);
     }
 
     /// Appends a triangle to the mesh.

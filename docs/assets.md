@@ -65,7 +65,7 @@ Tileset(
 | ------------ | -------- | ----------- |
 | `name`       | yes      | Display name. |
 | `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
-| `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. `Tileset::alpha_mode()` and `Tileset::is_opaque()` read it back. Inside a composite block, only parts with an opaque tileset hide the faces of other parts. |
+| `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. `Tileset::alpha_mode()` reads it back. |
 | `material`   | no       | Name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
 | `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` content ID. Every texture must be square and `size` × `size`. |
 

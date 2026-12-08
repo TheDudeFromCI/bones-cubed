@@ -174,7 +174,7 @@ on one cell and keep or set its state:
 | ---- | ---- |
 | `SetBlock { pos, block, state }` | Sets one block with a state, such as a [shape](assets.md#shapes) with its size and orientation. |
 | `RotateBlock { pos, axis }` | Turns the block 90 degrees around a chunk axis (`RotationAxis::X`, `Y` or `Z`) within its rotation mode. A composite block turns every part. |
-| `AddToComposite { pos, block, state }` | Adds a block to the cell and keeps what is there: the cell becomes a [composite block](worlds-and-chunks.md#composite-blocks) of its old blocks and the new one. Adding to air places the block. |
+| `AddToComposite { pos, block, state }` | Adds a block to the cell and keeps what is there: the cell becomes a [composite block](worlds-and-chunks.md#composite-blocks) of its old blocks and the new one, last in the list, so it is drawn over the others. Adding to air places the block. |
 
 Like region edits, they leave cells held by fixed actors alone.
 

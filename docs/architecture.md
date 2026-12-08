@@ -102,9 +102,11 @@ With `render` enabled, a block edit follows this path.
 3. `remesh_chunks` rebuilds marked chunks in parallel. Each block appends
    geometry at its state's orientation to the `TerrainMesh` of its tileset.
    Shapes build their boxes or ramp from the state's property bits. A
-   composite cell appends every part of its composition, each with its own
-   state and the cell's culling, plus the cell faces another opaque part
-   covers (`Tileset::is_opaque`).
+   composite cell meshes every part of its composition, each with its own
+   state and the cell's culling, into a mesh of its own. Each later part
+   then cuts the faces it covers in the same plane out of the earlier parts
+   (`TerrainMesh::slice_under`), and the parts are appended to their
+   tilesets' meshes.
    Each tileset's mesh goes on a `ChunkSubMesh` child entity with
    `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
    geometry in the chunk.

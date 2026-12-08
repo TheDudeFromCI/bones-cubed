@@ -5,7 +5,9 @@
 //! door is the placement pack's door fixed actor.
 //!
 //! Cells that hold more than one piece, such as wall corners, wall bases with
-//! carpet and the windows, are composite blocks.
+//! carpet and the windows, are composite blocks. A composite block draws its
+//! later pieces over earlier ones where their faces meet in the same plane,
+//! so the order the pieces go in matters.
 //!
 //! Controls: Left and Right orbit the camera, Up and Down raise and lower it,
 //! and Space takes the roof off or puts it back.
@@ -390,7 +392,9 @@ impl House<'_> {
     }
 
     /// A window: a thin glass pane on the outside face of the cell, crossed
-    /// by a horizontal and a vertical wooden beam as thick as the wall.
+    /// by a horizontal and a vertical wooden beam as thick as the wall. The
+    /// pane goes into the cell first, so the beams are drawn over it where
+    /// their faces share the outside face of the wall.
     ///
     /// An edge runs along its local X axis. Without `face` it lies against
     /// the cell's local −Z face, so local +Z points into the house; `center`
@@ -429,13 +433,8 @@ impl House<'_> {
         });
         let north = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::Z);
         let south = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::NEG_Z);
-        for z in -1 ..= DEPTH {
-            let level = roof_level(z);
-            let state = if z < DEPTH / 2 { north } else { south };
-            for x in -1 ..= WIDTH {
-                self.put(IVec3::new(x, level, z), &blocks.roof, state);
-            }
-        }
+        // The gables go in first, so that the roof's wooden edge, which lies
+        // in the same plane as the gable's brick, is drawn over it.
         for z in 0 .. DEPTH {
             for y in WALL_HEIGHT .. roof_level(z) {
                 self.wall(IVec3::new(0, y, z), IVec3::X);
@@ -448,6 +447,13 @@ impl House<'_> {
             };
             self.gable(IVec3::new(0, roof_level(z), z), front, IVec3::X);
             self.gable(IVec3::new(WIDTH - 1, roof_level(z), z), front, IVec3::NEG_X);
+        }
+        for z in -1 ..= DEPTH {
+            let level = roof_level(z);
+            let state = if z < DEPTH / 2 { north } else { south };
+            for x in -1 ..= WIDTH {
+                self.put(IVec3::new(x, level, z), &blocks.roof, state);
+            }
         }
     }
 
