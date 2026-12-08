@@ -43,8 +43,8 @@ world's manifest does not list, it asks before opening, because saving
 content from them adds them to the manifest. Packs or content the world
 needs but the editor lacks are an error.
 
-The world view uses directional lighting and shadow maps for terrain. Palette
-icons are rendered with their own lighting.
+The world view uses directional lighting and shadow maps for terrain. Shadows
+block half of the directional light. Palette icons have their own lighting.
 
 **Recent files** lists the last 10 worlds and schematics opened, newest
 first. Click one to open it. Files that no longer exist are not listed. The

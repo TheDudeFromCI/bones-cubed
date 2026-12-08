@@ -143,14 +143,18 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
             B3Camera,
         ))
         .id();
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 11_000.0,
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    // Split the light so a shadow blocks only half of its direct illumination.
+    let light_transform = Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y);
+    for shadow_maps_enabled in [true, false] {
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 5_500.0,
+                shadow_maps_enabled,
+                ..default()
+            },
+            light_transform,
+        ));
+    }
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
     commands.insert_resource(schematic_doc::MarkerBlocks::load(&assets));
 
