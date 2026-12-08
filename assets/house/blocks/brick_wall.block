@@ -1,0 +1,14 @@
+Block(
+    name: "Brick wall",
+    allow_rotation: full,
+    model: Slab(
+        tileset: "<tileset:house:interior/interior>",
+
+        top: (tile: "wallpaper"),
+        bottom: (tile: "brick"),
+        north: (tile: "brick"),
+        east: (tile: "brick"),
+        south: (tile: "brick"),
+        west: (tile: "brick"),
+    ),
+)

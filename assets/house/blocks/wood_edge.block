@@ -1,0 +1,14 @@
+Block(
+    name: "Wood beam",
+    allow_rotation: full,
+    model: Edge(
+        tileset: "<tileset:house:interior/interior>",
+
+        top: (tile: "wood"),
+        bottom: (tile: "wood"),
+        north: (tile: "wood"),
+        east: (tile: "wood"),
+        south: (tile: "wood"),
+        west: (tile: "wood"),
+    ),
+)

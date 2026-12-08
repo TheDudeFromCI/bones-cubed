@@ -3,7 +3,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::utils::Parallel;
 use bones_cubed_block::asset::Block;
-use bones_cubed_block::models::culling::Culling;
+use bones_cubed_block::models::culling::{Culling, FaceOcclusionShape};
 use bones_cubed_common::mesh::TerrainMesh;
 use bones_cubed_tileset::material::{Tileset, UseTileset};
 
@@ -198,15 +198,19 @@ pub(super) fn remesh_chunks(
                             }
 
                             if block.is_composite() {
-                                // Each part shares the cell's culling.
-                                let parts = chunk.composition(state).unwrap_or_default();
-                                for (part, part_state) in parts {
-                                    let Some(part) = blocks.get(part) else {
-                                        continue;
-                                    };
+                                // Each part shares the cell's culling, and also
+                                // hides its faces behind the other parts.
+                                let parts: Vec<(&Block, u16)> = chunk
+                                    .composition(state)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .filter_map(|(part, state)| Some((blocks.get(part)?, *state)))
+                                    .collect();
+                                for (index, &(part, part_state)) in parts.iter().enumerate() {
                                     if let Some(tileset) = part.model().tileset() {
+                                        let culling = culling | part_culling(&parts, index);
                                         let mesh = meshes.get(tileset);
-                                        part.append_mesh(*part_state, culling, pos.as_vec3(), mesh);
+                                        part.append_mesh(part_state, culling, pos.as_vec3(), mesh);
                                     }
                                 }
                                 continue;
@@ -288,6 +292,35 @@ impl TilesetMeshesMap {
             .get_mut(tileset)
             .expect("tileset mesh must exist after insertion")
     }
+}
+
+/// The faces of one part of a composite cell that the other parts hide. A
+/// part's faces on a cell face are hidden when another part covers that
+/// whole cell face. When several parts cover it, the first of them keeps
+/// its face, so coplanar faces are drawn once.
+fn part_culling(parts: &[(&Block, u16)], index: usize) -> Culling {
+    const FACES: [(IVec3, Culling); 6] = [
+        (IVec3::X, Culling::POS_X),
+        (IVec3::NEG_X, Culling::NEG_X),
+        (IVec3::Y, Culling::POS_Y),
+        (IVec3::NEG_Y, Culling::NEG_Y),
+        (IVec3::Z, Culling::POS_Z),
+        (IVec3::NEG_Z, Culling::NEG_Z),
+    ];
+    let covers = |(block, state): &(&Block, u16), direction| {
+        block.occludes(*state, direction) == FaceOcclusionShape::Full
+    };
+    let mut culling = Culling::empty();
+    for (direction, flag) in FACES {
+        let covered = covers(&parts[index], direction);
+        let hidden = parts.iter().enumerate().any(|(other, part)| {
+            other != index && covers(part, direction) && (!covered || other < index)
+        });
+        if hidden {
+            culling |= flag;
+        }
+    }
+    culling
 }
 
 #[cfg(test)]
@@ -372,6 +405,36 @@ mod tests {
             .get::<BChunkCulling>(chunk)
             .unwrap()
             .get_culling(pos)
+    }
+
+    #[test]
+    fn composite_parts_hide_faces_another_part_covers() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::BlockRotation;
+        use bones_cubed_block::shape::{ShapeKind, ShapeProperties, Slab};
+
+        let BlockModel::Cube(cube) = cube_model() else {
+            unreachable!()
+        };
+        let slab = Block::new("Slab", BlockModel::Shape(ShapeKind::Slab, cube))
+            .with_rotation(BlockRotation::Full);
+        let floor = ShapeProperties::Slab(Slab::default()).apply(0);
+        // A wall standing against the south face of the cell.
+        let wall = ShapeProperties::Slab(Slab {
+            height: 1,
+            centered: false,
+        })
+        .apply(0);
+        let wall = slab.facing(wall, IVec3::Z);
+        let parts = [(&slab, floor), (&slab, wall)];
+        // The floor's south edge lies in the wall's outer face, and the
+        // wall's foot lies in the floor's bottom face.
+        assert_eq!(part_culling(&parts, 0), Culling::NEG_Z);
+        assert_eq!(part_culling(&parts, 1), Culling::NEG_Y);
+        // Of two parts covering the same face, the first keeps it.
+        let twice = [(&slab, floor), (&slab, floor)];
+        assert_eq!(part_culling(&twice, 0), Culling::empty());
+        assert_eq!(part_culling(&twice, 1), Culling::NEG_Y);
     }
 
     #[test]

@@ -1,0 +1,27 @@
+Tileset(
+    name: "House interior",
+    size: 16,
+
+    tiles: [
+        (
+            name: "carpet",
+            texture: "<texture:house:interior/carpet>"
+        ),
+        (
+            name: "wallpaper",
+            texture: "<texture:house:interior/wallpaper>"
+        ),
+        (
+            name: "brick",
+            texture: "<texture:house:interior/brick>"
+        ),
+        (
+            name: "roofing",
+            texture: "<texture:house:interior/roofing>"
+        ),
+        (
+            name: "wood",
+            texture: "<texture:house:interior/wood>"
+        ),
+    ]
+)

@@ -1,0 +1,14 @@
+Block(
+    name: "Glass pane",
+    allow_rotation: full,
+    model: Slab(
+        tileset: "<tileset:house:glass/glass>",
+
+        top: (tile: "glass"),
+        bottom: (tile: "glass"),
+        north: (tile: "glass"),
+        east: (tile: "glass"),
+        south: (tile: "glass"),
+        west: (tile: "glass"),
+    ),
+)
