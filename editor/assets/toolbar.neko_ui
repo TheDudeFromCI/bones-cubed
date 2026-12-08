@@ -132,6 +132,13 @@ style button +icon-button +active { background-color: #344f90; }
 style button +icon-button +active +hover { background-color: #4165ab; }
 style img +icon { width: 24px; height: 24px; }
 style img +icon-off { tint: #ffffff4d; }
+// The editor uses layer 100 to identify tooltip nodes for edge adjustment.
+style div +neko-tooltip {
+  max-width: "100vw";
+  global-z-index: 100;
+}
+style p +neko-tooltip-text { line-break: word-or-char; }
+
 // Tooltips of the tool rail open to its right.
 style div +neko-tooltip +tip-right {
   bottom: auto;
@@ -387,7 +394,6 @@ style div +swatch-any_non_solid { background-color: #3cc8ff; }
 style div +swatch-any_non_air { background-color: #e646dc; }
 style div +palette-tooltip {
   position: absolute;
-  max-width: 220px;
   padding: 4px;
   padding-left: 8px;
   padding-right: 8px;
@@ -1217,9 +1223,10 @@ layout div {
 
   with div if $world-open && $dialog == "" && $palette-tooltip != null {
     class palette-tooltip;
+    max-width: $palette-tooltip["max-width"];
     right: $palette-tooltip["right"];
     bottom: $palette-tooltip["bottom"];
-    with p { text: $palette-tooltip["label"]; }
+    with p { line-break: word-or-char; text: $palette-tooltip["label"]; }
   }
 
   // Lining up a paste: the schematic shows as a second world.
