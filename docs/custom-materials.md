@@ -1,7 +1,11 @@
 # Custom Tileset Materials
 
 By default every tileset renders with `DefaultTilesetMaterial`, which samples
-the tile's layer of the texture array and multiplies it by the vertex colour.
+the tile's layer of the texture array and multiplies it by the vertex colour
+before applying Bevy's forward PBR lighting. Terrain responds to ambient,
+directional, point and spot lights. It casts and receives shadows from lights
+with `shadow_maps_enabled`. Tilesets with `alpha_mode: Mask`
+use the same alpha cutoff for visible surfaces and shadow maps.
 To use your own shader, write a material and name it in the tileset file.
 
 A complete working version is in `examples/rainbow_shader.rs` and
@@ -45,8 +49,8 @@ impl TilesetMaterial for RainbowMaterial {
 
 Terrain meshes use an extra vertex attribute, `ATTRIBUTE_UV_LAYER`, which holds
 the texture array layer. Bevy's default vertex layout leaves it out, so you
-**must** override `specialize`. Unless your shader moves vertices, reuse the
-built-in prepass shaders as well:
+**must** override `specialize`. For a material with static vertices and no
+alpha cutoff, reuse the built-in prepass shaders:
 
 ```rust
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, DefaultTilesetMaterial};
@@ -97,6 +101,13 @@ Bind the tileset texture as `texture_2d_array<f32>` at binding 0 and its
 sampler at binding 1 of `MATERIAL_BIND_GROUP`. Sample it with
 `textureSample(texture, texture_sampler, uv, layer)`. Pass `layer` to the
 fragment stage with `@interpolate(flat)`.
+
+For lighting in a custom fragment shader, pass the world position, world
+normal and mesh instance index from your vertex shader. The built-in shader in
+`crates/tileset/src/shader.wesl` shows how to use these values with Bevy's
+`apply_pbr_lighting` and `main_pass_post_lighting_processing` functions. A
+custom material that uses an alpha cutoff should also apply that cutoff in its
+prepass fragment shader so its shadow matches the visible surface.
 
 ## 4. Register before the plugin
 
