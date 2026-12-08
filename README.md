@@ -113,6 +113,12 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       on `SqliteWorld::load` and `unload`, with a hook for generating chunks
       that are not in the world file yet.
 - [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
+- [ ] **Mid:** Smart composite caching: keep the composite recipes that are
+      used most often, not the latest or the most complex. A chunk of complex
+      composite blocks that remeshes every ten minutes matters less than a
+      chunk with a few that remeshes every few seconds, so the busy chunk's
+      recipes should stay cached. See
+      [Composite cache](docs/worlds-and-chunks.md#composite-cache).
 
 **Content without code changes**
 
