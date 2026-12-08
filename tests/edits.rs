@@ -24,7 +24,7 @@ use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue, EditSummary, Histor
 use bones_cubed::edit::shape::{BlockBox, Cuboid, Sphere};
 use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::chunk::BChunk;
-use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
+use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::pos::{BlockPos, ChunkPos};
 use bones_cubed::world::world::BWorld;
@@ -446,10 +446,13 @@ fn fixed_actors_are_placed_removed_and_restored_across_chunks() {
     let (door, dirt, air) = (door(&mut app), block(&app, "dirt"), air(&app));
     // The door's top cell is in the chunk above.
     let (bottom, top) = (BlockPos::new(4, 15, 4), BlockPos::new(4, 16, 4));
-    let id = queue(&mut app, world).push(PlaceFixedActor {
-        anchor: bottom,
-        block: door.clone(),
-    });
+    let id = queue(&mut app, world).push(
+        PlaceFixedActor {
+            anchor: bottom,
+            block: door.clone(),
+        }
+        .with_rotation(FixedActorRotation::Left),
+    );
     assert_eq!(applied(&mut app, world, id).changed, 1);
     app.update();
     let actor = actor_at(&app, world, top).expect("door occupies its top cell");
@@ -490,6 +493,12 @@ fn fixed_actors_are_placed_removed_and_restored_across_chunks() {
     let restored = actor_at(&app, world, bottom).unwrap();
     assert_eq!(actor_at(&app, world, top), Some(restored));
     assert_eq!(*app.world().get::<ActorUuid>(restored).unwrap(), uuid);
+    assert_eq!(
+        app.world().get::<FixedActor>(restored).unwrap().rotation(),
+        FixedActorRotation::Left
+    );
+    let rotation = app.world().get::<Transform>(restored).unwrap().rotation;
+    assert!((rotation * Vec3::X).abs_diff_eq(Vec3::Z, 0.0001));
 
     // Undoing the placement removes it again.
     queue(&mut app, world).undo();

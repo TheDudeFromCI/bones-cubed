@@ -15,7 +15,7 @@ use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue};
 use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
-use bones_cubed::world::fixed_actor::FixedActor;
+use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::picking::{HoveredBlock, PickableChunk, PickableWorld};
 use bones_cubed::world::pos::BlockPos;
 use bones_cubed::world::world::BWorld;
@@ -140,6 +140,7 @@ pub(crate) struct Tools {
     pub mode: ShapeMode,
     /// How many blocks thick the line tool draws.
     pub thickness: u32,
+    actor_rotation: FixedActorRotation,
 }
 
 impl Default for Tools {
@@ -148,6 +149,7 @@ impl Default for Tools {
             tool: Tool::Place,
             mode: ShapeMode::Fill,
             thickness: 1,
+            actor_rotation: FixedActorRotation::None,
         }
     }
 }
@@ -176,6 +178,14 @@ impl Tools {
                     self.mode = mode;
                 }
             }
+            "actor-rotation" => {
+                let turn = match value.as_str() {
+                    Some("left") => FixedActorRotation::Left,
+                    Some("right") => FixedActorRotation::Right,
+                    _ => return false,
+                };
+                self.actor_rotation = self.actor_rotation.then(turn);
+            }
             _ => return false,
         }
         true
@@ -184,6 +194,10 @@ impl Tools {
     fn show(&self, tree: &mut NekoUITree) {
         tree.set_var("tool", self.tool.name());
         tree.set_var("shape-mode", self.mode.name());
+        tree.set_var(
+            "actor-angle",
+            format!("{}°", u16::from(self.actor_rotation.turns()) * 90),
+        );
     }
 }
 
@@ -242,12 +256,15 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
 }
 
 /// The edit that places a palette entry at a cell.
-pub(crate) fn place_edit(entry: &PaletteEntry, pos: BlockPos) -> Box<dyn Edit> {
+fn place_edit(entry: &PaletteEntry, pos: BlockPos, rotation: FixedActorRotation) -> Box<dyn Edit> {
     if entry.fixed {
-        Box::new(PlaceFixedActor {
-            anchor: pos,
-            block: entry.block.clone(),
-        })
+        Box::new(
+            PlaceFixedActor {
+                anchor: pos,
+                block: entry.block.clone(),
+            }
+            .with_rotation(rotation),
+        )
     } else {
         Box::new(RegionModify::single(pos, entry.block.clone()))
     }
@@ -555,7 +572,12 @@ pub(crate) fn use_tools(
     mut buttons: MessageReader<NekoEvent>,
     mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
     (chunks, fixed_actors): (Query<&BChunk>, Query<(&FixedActor, &ChildOf)>),
-    (builtin, blocks, time): (Res<BuiltinContent>, Res<Assets<Block>>, Res<Time>),
+    (builtin, blocks, fixed_types, time): (
+        Res<BuiltinContent>,
+        Res<Assets<Block>>,
+        Res<FixedActorTypes>,
+        Res<Time>,
+    ),
 ) {
     let root = editor.edit_world().filter(|_| !editor.is_busy());
     // In a schematic's markers layer, a hit on a block marks its own cell.
@@ -643,13 +665,19 @@ pub(crate) fn use_tools(
         if keys.just_pressed(KeyCode::Escape) {
             state.drag = None;
         }
-        // `[` and `]` make lines thinner and thicker.
+        let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
+            - i32::from(keys.just_pressed(KeyCode::BracketLeft));
+        // Brackets resize lines or turn the actor selected for placement.
         if tools.tool == Tool::Line {
-            let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
-                - i32::from(keys.just_pressed(KeyCode::BracketLeft));
             if steps != 0 && tools.thicken(steps) && state.drag.is_none() {
                 editor.status = format!("Lines are {} blocks thick", tools.thickness);
             }
+        } else if steps != 0
+            && tools.tool == Tool::Place
+            && !clipboard.is_pasting()
+            && palette.selected().is_some_and(|entry| entry.fixed)
+        {
+            tools.actor_rotation = tools.actor_rotation.then(FixedActorRotation::new(-steps));
         }
     }
 
@@ -683,7 +711,16 @@ pub(crate) fn use_tools(
     let editing = !matches!(tools.tool, Tool::Pick | Tool::Select);
     let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
     let hover_target = hovered.map(|hovered| target(hovered, erase || tools.tool == Tool::Flood));
-    let hover_invalid = editing && hover_target.is_some_and(|pos| outside_slice(pos.y));
+    let placement_size = palette
+        .selected()
+        .filter(|entry| tools.tool == Tool::Place && !erase && entry.fixed)
+        .and_then(|entry| fixed_types.size(&entry.block))
+        .map_or(UVec3::ONE, |size| tools.actor_rotation.size(size));
+    let placement_bounds = |pos: BlockPos| {
+        BlockBox::from_corners(pos, BlockPos(*pos + placement_size.as_ivec3() - IVec3::ONE))
+    };
+    let hover_invalid =
+        editing && hover_target.is_some_and(|pos| outside_slice(placement_bounds(pos).max().y));
     let mut rejected_drag = None;
 
     // The wheel raises and lowers a dragged shape.
@@ -839,7 +876,11 @@ pub(crate) fn use_tools(
             }
             _ => match palette.selected() {
                 Some(entry) => {
-                    queue.push_boxed(place_edit(entry, target(hovered, false)));
+                    queue.push_boxed(place_edit(
+                        entry,
+                        target(hovered, false),
+                        tools.actor_rotation,
+                    ));
                 }
                 None => editor.status = "Select a block in the palette first".into(),
             },
@@ -879,7 +920,7 @@ pub(crate) fn use_tools(
             let shape: Arc<dyn Shape> = match (tools.tool, continuation) {
                 (Tool::Line, Some(line)) => Arc::new(line.segment(pos, tools.thickness)),
                 (Tool::Line, None) => Arc::new(Line::new(pos, pos, tools.thickness)),
-                _ => Arc::new(Cuboid(BlockBox::single(pos))),
+                _ => Arc::new(Cuboid(placement_bounds(pos))),
             };
             (shape, erase)
         }),
@@ -1082,8 +1123,14 @@ mod tests {
                 tool: Tool::Sphere,
                 mode: ShapeMode::Walls,
                 thickness: 1,
+                actor_rotation: FixedActorRotation::None,
             }
         );
+        assert!(tools.apply("actor-rotation", &Value::from("right")));
+        assert_eq!(tools.actor_rotation, FixedActorRotation::Right);
+        assert!(tools.apply("actor-rotation", &Value::from("left")));
+        assert_eq!(tools.actor_rotation, FixedActorRotation::None);
+
         // Lines are 1 to 16 blocks thick.
         assert!(tools.thicken(2));
         assert_eq!(tools.thickness, 3);

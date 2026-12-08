@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bones_cubed_actor::ActorUuid;
 use bones_cubed_block::asset::Block;
 use bones_cubed_world::deletion::MarkedForDeletion;
-use bones_cubed_world::fixed_actor::{FixedActor, FixedActorTypes};
+use bones_cubed_world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed_world::param::BChunkWriter;
 use bones_cubed_world::pos::BlockPos;
 use bones_cubed_world::world::BWorld;
@@ -184,7 +184,17 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// the limit. Returns the new actor entity, which spawns when commands
     /// apply.
     pub fn place_fixed_actor(&mut self, anchor: BlockPos, block: &Handle<Block>) -> Option<Entity> {
-        self.place(anchor, block, ActorUuid::default())
+        self.place_rotated_fixed_actor(anchor, block, FixedActorRotation::None)
+    }
+
+    /// Places an actor at the minimum corner of its rotated footprint.
+    pub fn place_rotated_fixed_actor(
+        &mut self,
+        anchor: BlockPos,
+        block: &Handle<Block>,
+        rotation: FixedActorRotation,
+    ) -> Option<Entity> {
+        self.place(anchor, block, ActorUuid::default(), rotation)
     }
 
     fn place(
@@ -192,13 +202,15 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         anchor: BlockPos,
         block: &Handle<Block>,
         uuid: ActorUuid,
+        rotation: FixedActorRotation,
     ) -> Option<Entity> {
-        let size = self.params.fixed_types.size(block)?;
+        let size = rotation.size(self.params.fixed_types.size(block)?);
         let record = FixedActorRecord {
             anchor,
             block: block.clone(),
             size,
             uuid,
+            rotation,
         };
         let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
         if record
@@ -214,7 +226,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         let entity = self
             .params
             .chunks
-            .try_place_fixed_actor(self.world, anchor, block, self.air, uuid)?;
+            .try_place_rotated_fixed_actor(self.world, anchor, block, self.air, uuid, rotation)?;
         self.recorder.actor(ActorChange::Placed(record));
         self.changed += 1;
         Some(entity)
@@ -231,6 +243,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             return false;
         };
         let size = fixed.size();
+        let rotation = fixed.rotation();
         let replacement = fixed.replacement_block().unwrap_or(self.air).clone();
         // The anchor is the minimum corner of the cells the actor occupies.
         let mut anchor = pos;
@@ -247,6 +260,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             block,
             size,
             uuid,
+            rotation,
         };
         let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
         for cell in BlockBox::from_corners(anchor, max).blocks() {
@@ -308,7 +322,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             }
         }
         for record in put {
-            self.place(record.anchor, &record.block, record.uuid);
+            self.place(record.anchor, &record.block, record.uuid, record.rotation);
         }
     }
 

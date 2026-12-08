@@ -25,8 +25,8 @@ use crate::schematic::Schematic;
 ///    block is written. Removing an actor clears its whole footprint, cells
 ///    kept by a marker included.
 ///
-/// Then the schematic's fixed actors are placed, each with the size and
-/// marker block it is registered with in
+/// Then the schematic's fixed actors are placed, each with its rotation and
+/// the base size and marker block it is registered with in
 /// [`FixedActorTypes`](bones_cubed_world::fixed_actor::FixedActorTypes).
 /// An actor that is not registered is skipped with a warning, and one whose
 /// footprint is not all air is skipped.
@@ -88,7 +88,7 @@ impl Edit for PasteSchematic {
                 .fixed_types
                 .marker(&actor.actor)
                 .and_then(|block| context.fixed_types.size(block))
-                .unwrap_or(actor.size);
+                .map_or(actor.size, |size| actor.rotation.size(size));
             let min = BlockPos(*self.origin + actor.anchor.as_ivec3());
             let max = BlockPos(*min + size.as_ivec3() - IVec3::ONE);
             chunks.extend(BlockBox::from_corners(min, max).chunks());
@@ -126,7 +126,7 @@ impl Edit for PasteSchematic {
                 continue;
             };
             let anchor = BlockPos(*self.origin + actor.anchor.as_ivec3());
-            writer.place_fixed_actor(anchor, &block);
+            writer.place_rotated_fixed_actor(anchor, &block, actor.rotation);
         }
     }
 }

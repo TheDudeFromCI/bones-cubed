@@ -1,5 +1,7 @@
 //! Actor instances anchored to the voxel grid.
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed_actor::ActorUuid;
@@ -13,6 +15,57 @@ use crate::deletion::MarkedForDeletion;
 use crate::param::BChunkWriter;
 use crate::pos::LocalPos;
 
+/// A horizontal orientation in quarter turns. A positive turn takes +X to +Z.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
+#[repr(u8)]
+pub enum FixedActorRotation {
+    #[default]
+    None,
+    Left,
+    Half,
+    Right,
+}
+
+impl FixedActorRotation {
+    /// Wraps any whole number of quarter turns into a grid orientation.
+    pub const fn new(turns: i32) -> Self {
+        match turns.rem_euclid(4) {
+            1 => Self::Left,
+            2 => Self::Half,
+            3 => Self::Right,
+            _ => Self::None,
+        }
+    }
+
+    /// The number of positive turns, from zero to three.
+    pub const fn turns(self) -> u8 {
+        self as u8
+    }
+
+    /// Composes this orientation with another turn.
+    pub const fn then(self, turn: Self) -> Self {
+        Self::new(self as i32 + turn as i32)
+    }
+
+    /// Rotates dimensions while keeping their minimum corner as the anchor.
+    pub fn size(self, size: UVec3) -> UVec3 {
+        match self {
+            Self::Left | Self::Right => UVec3::new(size.z, size.y, size.x),
+            _ => size,
+        }
+    }
+
+    /// Gets the equivalent rotation for a Bevy transform.
+    pub fn quaternion(self) -> Quat {
+        match self {
+            Self::None => Quat::IDENTITY,
+            Self::Left => Quat::from_rotation_y(-FRAC_PI_2),
+            Self::Half => Quat::from_xyzw(0.0, 1.0, 0.0, 0.0),
+            Self::Right => Quat::from_rotation_y(FRAC_PI_2),
+        }
+    }
+}
+
 /// Identifies the anchor and size of an actor on the voxel grid. The entity
 /// is a child of the anchor chunk, at the bottom center of its footprint.
 /// Gameplay components on the entity hold per-instance state.
@@ -21,6 +74,7 @@ use crate::pos::LocalPos;
 pub struct FixedActor {
     pos: LocalPos,
     size: UVec3,
+    rotation: FixedActorRotation,
     #[reflect(ignore)]
     footprint: Option<Footprint>,
 }
@@ -34,6 +88,11 @@ impl FixedActor {
     /// Gets the occupied dimensions along X, Y and Z.
     pub fn size(&self) -> UVec3 {
         self.size
+    }
+
+    /// Gets the orientation used when the footprint was reserved.
+    pub fn rotation(&self) -> FixedActorRotation {
+        self.rotation
     }
 
     /// The block replaced by an explicitly reserved footprint.
@@ -69,7 +128,7 @@ pub(crate) fn spawn_fixed_actor(
     chunk: Entity,
     pos: LocalPos,
     actor: &Handle<Actor>,
-    size: UVec3,
+    (size, rotation): (UVec3, FixedActorRotation),
     footprint: Option<Footprint>,
     uuid: ActorUuid,
 ) -> Entity {
@@ -80,11 +139,13 @@ pub(crate) fn spawn_fixed_actor(
             FixedActor {
                 pos,
                 size,
+                rotation,
                 footprint,
             },
             ActorInstance(actor.clone()),
             uuid,
-            Transform::from_translation(pos.as_vec3() + center),
+            Transform::from_translation(pos.as_vec3() + center)
+                .with_rotation(rotation.quaternion()),
         ))
         .id()
 }
@@ -209,7 +270,7 @@ pub(super) fn sync_fixed_actors(
                     chunk_entity,
                     pos,
                     actor,
-                    UVec3::ONE,
+                    (UVec3::ONE, FixedActorRotation::None),
                     None,
                     ActorUuid::default(),
                 );

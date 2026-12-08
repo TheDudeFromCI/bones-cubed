@@ -54,6 +54,8 @@ var world-open = false;
 // The tools, set by the editor.
 var tool = "place";
 var shape-mode = "fill";
+var actor-angle = "0°";
+var palette-fixed = false;
 
 // The palette: `[{ name, items: [{ index, label, fixed, icon, swatch }] }]`.
 var palette-groups = [];
@@ -621,6 +623,25 @@ layout div {
       tip-right: true;
       active: $tool == "cone";
       on click { emit { name: "tool", value: "cone" }; }
+    }
+    with div if $tool == "place" && $palette-fixed && !$pasting {
+      flex-direction: column;
+      row-gap: 2px;
+      with div { class rail-divider; }
+      with icon-button {
+        icon: "rotate";
+        tip: "Turn actor left ([)";
+        tip-right: true;
+        flip: true;
+        on click { emit { name: "actor-rotation", value: "left" }; }
+      }
+      with p { class hint; text: $actor-angle; }
+      with icon-button {
+        icon: "rotate";
+        tip: "Turn actor right (])";
+        tip-right: true;
+        on click { emit { name: "actor-rotation", value: "right" }; }
+      }
     }
     with div if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
       flex-direction: column;
