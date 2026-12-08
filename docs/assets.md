@@ -65,7 +65,7 @@ Tileset(
 | ------------ | -------- | ----------- |
 | `name`       | yes      | Display name. |
 | `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
-| `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. |
+| `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. `Tileset::alpha_mode()` reads it back. |
 | `material`   | no       | Name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
 | `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` content ID. Every texture must be square and `size` × `size`. |
 
@@ -109,7 +109,7 @@ Block(
 | ----- | -------- | ----------- |
 | `name` | yes | Display name. |
 | `model` | yes | Model used for rendering and face culling. |
-| `solid` | no | Boolean solidity override. Defaults to `true` for `Cube` and `Custom` and `false` for `Empty`. |
+| `solid` | no | Boolean solidity override. Defaults to `false` for `Empty` and `true` for every other model. |
 | `allow_rotation` | no | One of `false`, `axis`, `y`, or `full`. Defaults to `false`. |
 | `properties` | no | Map of custom string keys to string values. Defaults to an empty map. |
 
@@ -123,6 +123,11 @@ Rendering and face culling follow the model.
 
 Set `allow_rotation` on the block asset to choose how each instance can turn
 around the center of its cell. State `0` uses the model's original orientation.
+The orientation uses the low 6 bits of the state
+(`bones_cubed::block::shape::ROTATION_BITS`): a rotation index in bits 0–4
+and the mirror flag (`bones_cubed::block::rotation::MIRRORED`) in bit 5.
+Rotation keeps the mirror flag and the other 10 bits, which hold
+[shape](#shapes) properties.
 
 | Value | Orientations |
 | ----- | ------------ |
@@ -136,6 +141,29 @@ around the center of its cell. State `0` uses the model's original orientation.
 specific chunk axis within the asset's rotation mode. See
 [Editing blocks](worlds-and-chunks.md#editing-blocks) to apply the state.
 
+#### Mirroring
+
+A mirrored state reflects the block across its local X axis, so east and
+west swap, and then applies the rotation index. Its geometry and textures
+are a mirror image of the unmirrored block. Together, the 24 rotations and
+their 24 mirror images cover every way to reflect and turn a block.
+
+`Block::mirror(state, normal)` reflects a state across the chunk plane that
+the `RotationAxis` `normal` is perpendicular to: `RotationAxis::X` swaps east
+and west. It keeps the shape properties. Mirroring twice across the same
+plane gives the original state. The rotation mode limits which mirror images
+a block has:
+
+| `allow_rotation` | Mirroring |
+| ---------------- | --------- |
+| `false` | Never mirrors. `Block::mirror` returns the state unchanged. |
+| `axis` | Mirrors only where one of its three orientations matches the reflected one. |
+| `y` | Mirrors across X and Z, but not across Y, since it cannot turn upside down. |
+| `full` | Mirrors across every axis. |
+
+`Block::basis(state)` returns the chunk directions of the block's local X, Y
+and Z axes. In a mirrored state, local X points the other way.
+
 ### Models
 
 | Model    | Description |
@@ -143,6 +171,8 @@ specific chunk axis within the asset's rotation mode. See
 | `Empty`  | No geometry. Use it for air. Never culls neighbouring faces. |
 | `Cube(...)` | A full unit cube with one tile per face. Fully occludes neighbouring faces. |
 | `Custom(...)` | A static Blockbench shape baked into its tileset's chunk mesh. Its faces remain visible to the mesher regardless of neighboring blocks, and it leaves neighboring faces intact. |
+| `Slab(...)`, `Ramp(...)`, `Edge(...)`, `Corner(...)`, `Stairs(...)` | A [shape](#shapes) sized by each instance's state. Takes the same fields as `Cube`. Occludes a neighbouring face only where the shape covers that whole face. |
+| `Composite` | Several blocks in one cell. Only the built-in `<block:bones3:composite>` needs it. See [Composite blocks](worlds-and-chunks.md#composite-blocks). |
 
 ### Cube faces
 
@@ -157,6 +187,58 @@ Each of `top`, `bottom`, `north`, `south`, `east` and `west` takes:
 
 Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 **top = +Y**, **bottom = −Y**.
+
+### Shapes
+
+A shape model is textured like a cube: it takes `tileset` and the six face
+fields. Each face of the shape shows the part of the matching cube face's
+tile that a full cube would show at the same spot. A ramp's slope uses the
+`top` tile.
+
+```ron
+Block(
+    name: "Dirt Slab",
+    allow_rotation: full,
+    model: Slab(
+        tileset: "<tileset:terrain:overworld/overworld>",
+        top: (tile: "dirt"),
+        bottom: (tile: "dirt"),
+        north: (tile: "dirt"),
+        east: (tile: "dirt"),
+        south: (tile: "dirt"),
+        west: (tile: "dirt"),
+    ),
+)
+```
+
+The size of each placed shape comes from bits 6 to 15 of its block state.
+Bit 0 below is the lowest property bit, bit 6 of the state. Build states
+with the structs in `bones_cubed::block::shape` rather than by hand:
+`ShapeProperties::Slab(Slab { height: 3, centered: false }).apply(state)`
+writes the properties and keeps the orientation in `state`.
+`Block::shape(state)` reads them back. In state `0` every property is `0`,
+which is the smallest shape; for a ramp, that is a panel an eighth thick that
+rises an eighth across the cell. `Ramp::default()` is a solid wedge that
+climbs the whole cell instead.
+
+Shapes are described in the block's local space, before rotation. Use
+`allow_rotation: full` to let them face any way.
+
+| Model | Property bits | Shape |
+| ----- | ------------- | ----- |
+| `Slab` | 0–2 `height`, 3 `centered` | A layer `(height + 1) / 8` thick on the bottom face. `centered` moves it to the middle of the cell. |
+| `Ramp` | 0–2 `start`, 3–5 `end`, 6 profile, 7–9 size | A slope from `start / 8` high at the south face to `end / 8` high at the north face. `start` goes from `0` to `7` and `end` from `1` to `8` (stored as `end - 1`), so a row of ramps from `0` to `8` climbs one block per cell with no steps between them. The `profile` is a `RampProfile`: `Thickness(n)` is the full width of the cell and reaches `n / 8` below the slope, down to the bottom face; `Width(n)` reaches from the slope to the bottom face and is `n / 8` wide, against the west face. `n` goes from `1` to `8` (stored as `n - 1`). |
+| `Edge` | 0–3 `thickness`, 4 `face`, 5 `center` | A square bar `(thickness + 1) / 16` thick along the bottom south edge, the full width of the cell along X. `face` centers it along Z, on the middle of the bottom face. `center` centers it along Y. With both, it runs through the middle of the cell. |
+| `Corner` | 0–3 `thickness`, 4 `edge`, 5 `face`, 6 `center` | A cube `(thickness + 1) / 16` wide in the bottom south-west corner. `edge` centers it along X, `face` along Z and `center` along Y. With all three, it sits in the middle of the cell. |
+| `Stairs` | 0–1 `steps`, 2 `inner`, 3 `outer` | Steps that climb towards the north face. `steps` `0`, `1`, `2` and `3` give 2, 3, 4 and 6 steps. `inner` adds a flight that climbs towards the east face, for an inside corner. `outer` keeps only the part both flights share, for an outside corner. If both are set, `inner` is used. |
+
+A thin ramp makes a roof panel, and a narrow one fills the triangle of a
+gable wall. A narrow ramp always stands against its local west face: to put
+it against the east face, mirror it with `Block::mirror(state,
+RotationAxis::X)`, as the `house` example does.
+
+The terrain sample pack has `dirt_slab`, `dirt_ramp`, `dirt_edge`,
+`dirt_corner` and `dirt_stairs`.
 
 ### Custom shapes
 

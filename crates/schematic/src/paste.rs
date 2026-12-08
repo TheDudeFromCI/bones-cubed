@@ -114,7 +114,12 @@ impl Edit for PasteSchematic {
             writer.remove_fixed_actor(pos);
         }
         for (pos, block, state) in writes {
-            writer.set_block_with_state(pos, block, state);
+            if block == writer.composite() {
+                let parts = schematic.composition(state).unwrap_or_default().to_vec();
+                writer.set_composite(pos, parts);
+            } else {
+                writer.set_block_with_state(pos, block, state);
+            }
         }
 
         for actor in schematic.actors() {

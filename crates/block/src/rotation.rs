@@ -1,7 +1,34 @@
-//! The quarter-turn orientations available to block instances.
+//! The quarter-turn orientations available to block instances, and their
+//! mirror images.
+//!
+//! The orientation of a block state is a rotation index in bits 0–4 and a
+//! mirror flag, [`MIRRORED`], in bit 5. A mirrored block is reflected across
+//! its local X axis (east and west swap) and then rotated, so its geometry
+//! and textures are a mirror image of the unmirrored block. Every mirror
+//! image of a block, across any plane, is one of these: the 24 rotations
+//! and the 24 mirrored rotations.
 
 use bevy::math::IVec3;
 use serde::Deserialize;
+
+/// The flag of a block state that marks a mirrored orientation.
+pub const MIRRORED: u16 = 1 << 5;
+
+/// The bits of a block state that hold the rotation index.
+const INDEX_MASK: u16 = MIRRORED - 1;
+
+/// Whether a state's orientation is mirrored.
+pub const fn is_mirrored(state: u16) -> bool {
+    state & MIRRORED != 0
+}
+
+fn index(state: u16) -> u16 {
+    state & INDEX_MASK
+}
+
+fn with_index(state: u16, index: u16) -> u16 {
+    (state & !INDEX_MASK) | (index & INDEX_MASK)
+}
 
 /// The orientations a block asset allows.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -17,6 +44,18 @@ pub enum BlockRotation {
     Y,
     /// The block may use any of the 24 cube orientations.
     Full,
+}
+
+impl BlockRotation {
+    /// How many rotations the mode has, before mirroring.
+    pub(crate) fn count(self) -> u16 {
+        match self {
+            Self::Fixed => 1,
+            Self::Axis => 3,
+            Self::Y => 4,
+            Self::Full => 24,
+        }
+    }
 }
 
 /// An axis of the chunk used for a positive 90-degree turn.
@@ -50,14 +89,22 @@ const FULL_BASES: [(IVec3, IVec3); 6] = [
 ];
 
 impl BlockRotation {
+    /// Only the low [`ROTATION_BITS`](crate::shape::ROTATION_BITS) of a state
+    /// hold the orientation. These methods keep the other bits, and turning
+    /// keeps the mirror flag.
     pub(crate) fn next(self, state: u16) -> u16 {
-        let count = match self {
-            Self::Fixed => return state,
-            Self::Axis => 3,
-            Self::Y => 4,
-            Self::Full => 24,
-        };
-        if state < count - 1 { state + 1 } else { 0 }
+        if self == Self::Fixed {
+            return state;
+        }
+        let rotation = index(state);
+        with_index(
+            state,
+            if rotation < self.count() - 1 {
+                rotation + 1
+            } else {
+                0
+            },
+        )
     }
 
     pub(crate) fn around(self, state: u16, axis: RotationAxis) -> u16 {
@@ -69,24 +116,52 @@ impl BlockRotation {
             Self::Fixed => state,
             Self::Y if axis == RotationAxis::Y => self.next(state),
             Self::Y => state,
-            Self::Axis => match up.abs() {
-                IVec3::Z => 1,
-                IVec3::X => 2,
-                _ => 0,
-            },
+            Self::Axis => with_index(
+                state,
+                match up.abs() {
+                    IVec3::Z => 1,
+                    IVec3::X => 2,
+                    _ => 0,
+                },
+            ),
             Self::Full => {
                 let front = turn(front);
-                (0 .. 24)
+                let rotation = (0 .. 24)
                     .find(|&candidate| {
                         let [_, candidate_up, candidate_front] = self.basis(candidate);
                         candidate_up == up && candidate_front == front
                     })
-                    .expect("a quarter turn produces one of the 24 cube orientations")
+                    .expect("a quarter turn produces one of the 24 cube orientations");
+                with_index(state, rotation)
             }
         }
     }
 
+    /// Reflects the orientation across the chunk plane that `normal` is
+    /// perpendicular to, keeping the other bits. Returns `state` unchanged
+    /// if the mode has no orientation for the mirror image: fixed blocks
+    /// never mirror, and blocks that turn only around Y cannot be mirrored
+    /// top to bottom.
+    pub(crate) fn mirror(self, state: u16, normal: RotationAxis) -> u16 {
+        if self == Self::Fixed {
+            return state;
+        }
+        let normal = normal.direction();
+        let reflect = |vector: IVec3| vector - 2 * normal * normal.dot(vector);
+        let target = self.basis(state).map(reflect);
+        let flipped = (state & !MIRRORED) | (!state & MIRRORED);
+        (0 .. self.count())
+            .map(|rotation| with_index(flipped, rotation))
+            .find(|&candidate| self.basis(candidate) == target)
+            .unwrap_or(state)
+    }
+
+    /// The chunk directions of the local X, Y and Z axes: right, up and
+    /// front. A mirrored orientation's right points the other way, so the
+    /// three no longer turn the same way as X, Y and Z.
     pub(crate) fn basis(self, state: u16) -> [IVec3; 3] {
+        let mirrored = is_mirrored(state) && self != Self::Fixed;
+        let state = index(state);
         let (up, front) = match (self, state) {
             (Self::Axis, 1) => (IVec3::Z, IVec3::NEG_Y),
             (Self::Axis, 2) => (IVec3::NEG_X, IVec3::Z),
@@ -99,7 +174,8 @@ impl BlockRotation {
             }
             _ => (IVec3::Y, IVec3::Z),
         };
-        [up.cross(front), up, front]
+        let right = up.cross(front);
+        [if mirrored { -right } else { right }, up, front]
     }
 }
 
@@ -149,8 +225,75 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_orientations_are_the_other_24() {
+        let rotation = BlockRotation::Full;
+        let all: HashSet<_> = (0 .. 24)
+            .flat_map(|index| [index, index | MIRRORED])
+            .map(|state| rotation.basis(state))
+            .collect();
+        assert_eq!(all.len(), 48);
+        // A mirrored basis turns the other way: right is not up × front.
+        let [right, up, front] = rotation.basis(MIRRORED);
+        assert_eq!(right, -up.cross(front));
+    }
+
+    #[test]
+    fn mirroring_reflects_the_basis_and_undoes_itself() {
+        let rotation = BlockRotation::Full;
+        let axes = [RotationAxis::X, RotationAxis::Y, RotationAxis::Z];
+        let shaped = 0b11 << crate::shape::ROTATION_BITS;
+        for index in 0 .. 24 {
+            for state in [shaped | index, shaped | index | MIRRORED] {
+                for axis in axes {
+                    let mirrored = rotation.mirror(state, axis);
+                    assert_ne!(is_mirrored(mirrored), is_mirrored(state));
+                    assert_eq!(mirrored & !crate::shape::ROTATION_MASK, shaped);
+                    let normal = axis.direction();
+                    let reflected = rotation
+                        .basis(state)
+                        .map(|vector| vector - 2 * normal * normal.dot(vector));
+                    assert_eq!(rotation.basis(mirrored), reflected);
+                    assert_eq!(rotation.mirror(mirrored, axis), state);
+                }
+                // Turning keeps the mirror flag.
+                for axis in axes {
+                    assert_eq!(
+                        is_mirrored(rotation.around(state, axis)),
+                        is_mirrored(state)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn limited_modes_mirror_where_they_can() {
+        assert_eq!(BlockRotation::Fixed.mirror(0, RotationAxis::X), 0);
+        let y = BlockRotation::Y;
+        for state in 0 .. 4 {
+            for axis in [RotationAxis::X, RotationAxis::Z] {
+                let mirrored = y.mirror(state, axis);
+                assert!(is_mirrored(mirrored));
+                assert_eq!(y.basis(mirrored)[1], IVec3::Y);
+                assert_eq!(y.mirror(mirrored, axis), state);
+            }
+            // Y blocks cannot turn upside down, so they cannot be mirrored
+            // top to bottom either.
+            assert_eq!(y.mirror(state, RotationAxis::Y), state);
+            assert_eq!(y.next(state | MIRRORED), y.next(state) | MIRRORED);
+        }
+    }
+
+    #[test]
     fn constrained_modes_cycle_and_keep_the_expected_axes() {
         assert_eq!(BlockRotation::Fixed.next(u16::MAX), u16::MAX);
+        // Shape properties above the orientation survive rotation.
+        let shaped = 0b101 << crate::shape::ROTATION_BITS;
+        assert_eq!(BlockRotation::Y.next(shaped | 3), shaped);
+        assert_eq!(
+            BlockRotation::Full.around(shaped, RotationAxis::Y) & !crate::shape::ROTATION_MASK,
+            shaped
+        );
         let axis = BlockRotation::Axis;
         assert_eq!([axis.next(0), axis.next(1), axis.next(2)], [1, 2, 0]);
         assert_eq!(axis.basis(1), [IVec3::X, IVec3::Z, IVec3::NEG_Y]);

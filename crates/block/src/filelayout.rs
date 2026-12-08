@@ -6,6 +6,7 @@ use serde::Deserialize;
 #[cfg(feature = "render")]
 use crate::models::face::TextureRotation;
 use crate::rotation::BlockRotation;
+use crate::shape::ShapeKind;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename = "Block")]
@@ -39,6 +40,38 @@ pub enum BlockModelLayout {
 
     /// A custom block with user-defined geometry.
     Custom(CustomPropertiesLayout),
+
+    /// A slab, textured like a cube.
+    Slab(CubePropertiesLayout),
+
+    /// A ramp, textured like a cube.
+    Ramp(CubePropertiesLayout),
+
+    /// An edge bar, textured like a cube.
+    Edge(CubePropertiesLayout),
+
+    /// A corner cube, textured like a cube.
+    Corner(CubePropertiesLayout),
+
+    /// A staircase, textured like a cube.
+    Stairs(CubePropertiesLayout),
+
+    /// Several blocks in one cell, listed in the chunk.
+    Composite,
+}
+
+impl BlockModelLayout {
+    /// The shape of a shape model, with its cube textures.
+    pub fn into_shape(self) -> Result<(ShapeKind, CubePropertiesLayout), Self> {
+        match self {
+            Self::Slab(cube) => Ok((ShapeKind::Slab, cube)),
+            Self::Ramp(cube) => Ok((ShapeKind::Ramp, cube)),
+            Self::Edge(cube) => Ok((ShapeKind::Edge, cube)),
+            Self::Corner(cube) => Ok((ShapeKind::Corner, cube)),
+            Self::Stairs(cube) => Ok((ShapeKind::Stairs, cube)),
+            other => Err(other),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,5 +197,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn block_file_parses_shapes() {
+        let face = |name: &str| format!("{name}: (tile: \"t\")");
+        let faces = ["top", "bottom", "north", "south", "east", "west"]
+            .map(face)
+            .join(", ");
+        for (model, kind) in [
+            ("Slab", ShapeKind::Slab),
+            ("Ramp", ShapeKind::Ramp),
+            ("Edge", ShapeKind::Edge),
+            ("Corner", ShapeKind::Corner),
+            ("Stairs", ShapeKind::Stairs),
+        ] {
+            let layout: BlockFileLayout = ron::from_str(&format!(
+                r#"Block(name: "Test", model: {model}((tileset: "<tileset:a:b>", {faces})))"#
+            ))
+            .unwrap();
+            assert_eq!(layout.model.into_shape().unwrap().0, kind);
+        }
+        let layout: BlockFileLayout =
+            ron::from_str(r#"Block(name: "Test", model: Composite)"#).unwrap();
+        assert!(matches!(layout.model, BlockModelLayout::Composite));
     }
 }

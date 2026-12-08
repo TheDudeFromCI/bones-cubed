@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use bones_cubed_block::asset::Block;
+use bones_cubed_block::rotation::RotationAxis;
 use bones_cubed_world::fixed_actor::{FixedActorRotation, FixedActorTypes};
 use bones_cubed_world::pos::{BlockPos, ChunkPos};
 
@@ -142,5 +143,62 @@ impl Edit for RemoveFixedActor {
 
     fn apply(&self, writer: &mut EditWriter) {
         writer.remove_fixed_actor(self.0);
+    }
+}
+
+/// Sets one block with a state, such as an orientation or shape properties.
+pub struct SetBlock {
+    pub pos: BlockPos,
+    pub block: Handle<Block>,
+    pub state: u16,
+}
+
+impl Edit for SetBlock {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.set_block_with_state(self.pos, &self.block, self.state);
+    }
+}
+
+/// Adds a block to a cell, keeping what is already there: the cell becomes
+/// a composite block of its old blocks and the new one. Adding to air just
+/// places the block. See [`EditWriter::set_composite`].
+pub struct AddToComposite {
+    pub pos: BlockPos,
+    pub block: Handle<Block>,
+    pub state: u16,
+}
+
+impl Edit for AddToComposite {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        let Some(mut parts) = writer.parts_at(self.pos) else {
+            return;
+        };
+        parts.push((self.block.clone(), self.state));
+        writer.set_composite(self.pos, parts);
+    }
+}
+
+/// Turns the block in a cell 90 degrees around a chunk axis. A composite
+/// block turns all its parts. See [`EditWriter::rotate`].
+pub struct RotateBlock {
+    pub pos: BlockPos,
+    pub axis: RotationAxis,
+}
+
+impl Edit for RotateBlock {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.rotate(self.pos, self.axis);
     }
 }

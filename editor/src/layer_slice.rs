@@ -160,6 +160,8 @@ impl SliceWorld {
         {
             copy.set_block_with_state_unchecked(local, block, state);
         }
+        // Composite cells point into the chunk's compositions.
+        copy.set_compositions_unchecked(chunk.compositions().to_vec());
         // Replacing the copy also invalidates the edges of its sliced
         // neighbours.
         if let Some(old) = self.copies.remove(&source) {

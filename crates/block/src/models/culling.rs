@@ -2,8 +2,6 @@
 use bevy::math::IVec3;
 use bitflags::bitflags;
 
-use crate::models::BlockModel;
-
 bitflags! {
     /// Defines which faces of a block should be culled.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,48 +51,40 @@ impl Culling {
     }
 
     #[inline(always)]
-    fn try_occlude(&mut self, a: FaceOcclusionShape, b: FaceOcclusionShape, face_flag: Culling) {
-        match a.is_occluded_by(b) {
+    fn try_occlude(&mut self, neighbour: FaceOcclusionShape, face_flag: Culling) {
+        match FaceOcclusionShape::None.is_occluded_by(neighbour) {
             OcclusionResult::Occluded => self.insert(face_flag),
             OcclusionResult::NotOccluded => {}
             OcclusionResult::Unknown => self.insert(Culling::UNKNOWN),
         }
     }
 
+    /// Calculates which faces of a block are hidden, from how each
+    /// neighbour's face towards the block occludes it. Use
+    /// [`FaceOcclusionShape::Unknown`] for a neighbour that is still loading.
     pub fn calculate_culling(
-        block: &BlockModel,
-        up: Option<&BlockModel>,
-        down: Option<&BlockModel>,
-        north: Option<&BlockModel>,
-        south: Option<&BlockModel>,
-        east: Option<&BlockModel>,
-        west: Option<&BlockModel>,
+        up: FaceOcclusionShape,
+        down: FaceOcclusionShape,
+        north: FaceOcclusionShape,
+        south: FaceOcclusionShape,
+        east: FaceOcclusionShape,
+        west: FaceOcclusionShape,
     ) -> Culling {
-        let up = up.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_down());
-        let down = down.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_up());
-        let north = north.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_south());
-        let south = south.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_north());
-        let east = east.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_west());
-        let west = west.map_or(FaceOcclusionShape::Unknown, |b| b.occludes_east());
-
-        if up == FaceOcclusionShape::Full
-            && down == FaceOcclusionShape::Full
-            && north == FaceOcclusionShape::Full
-            && south == FaceOcclusionShape::Full
-            && east == FaceOcclusionShape::Full
-            && west == FaceOcclusionShape::Full
+        if [up, down, north, south, east, west]
+            .iter()
+            .all(|face| *face == FaceOcclusionShape::Full)
         {
             // includes center
             return Culling::full();
         }
 
         let mut culling = Culling::empty();
-        culling.try_occlude(block.occludes_up(), up, Culling::POS_Y);
-        culling.try_occlude(block.occludes_down(), down, Culling::NEG_Y);
-        culling.try_occlude(block.occludes_north(), north, Culling::POS_Z);
-        culling.try_occlude(block.occludes_south(), south, Culling::NEG_Z);
-        culling.try_occlude(block.occludes_east(), east, Culling::POS_X);
-        culling.try_occlude(block.occludes_west(), west, Culling::NEG_X);
+        culling.try_occlude(up, Culling::POS_Y);
+        culling.try_occlude(down, Culling::NEG_Y);
+        culling.try_occlude(north, Culling::POS_Z);
+        culling.try_occlude(south, Culling::NEG_Z);
+        culling.try_occlude(east, Culling::POS_X);
+        culling.try_occlude(west, Culling::NEG_X);
         culling
     }
 }

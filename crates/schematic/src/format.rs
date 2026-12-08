@@ -22,7 +22,7 @@ pub const MAGIC: &[u8; 8] = b"B3SCHEM\0";
 
 /// The format version this version of Bones³ writes. It reads this version
 /// and older ones.
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
 
 /// The file extension of schematics, without the dot.
 pub const EXTENSION: &str = "b3schem";
@@ -100,6 +100,9 @@ pub struct SchematicFile {
     /// One optional marker per cell.
     pub markers: Vec<Option<SchematicMarker>>,
     pub actors: Vec<ActorConstructorData>,
+    /// The compositions composite cells point to: each is a list of palette
+    /// indices, one per part. Palette entries may exist only for parts.
+    pub compositions: Vec<Vec<u16>>,
 }
 
 impl SchematicFile {
@@ -121,6 +124,15 @@ impl SchematicFile {
             .any(|&cell| usize::from(cell) >= self.palette.len())
         {
             return Err(invalid("a cell points past the palette"));
+        }
+        if self.compositions.len() > MAX_PALETTE
+            || self
+                .compositions
+                .iter()
+                .flatten()
+                .any(|&part| usize::from(part) >= self.palette.len())
+        {
+            return Err(invalid("a composition points past the palette"));
         }
         for id in &self.palette {
             if id.kind() != ContentKind::Block {
@@ -195,6 +207,13 @@ impl SchematicFile {
             }
             put_str(&mut body, &actor.actor.to_string());
             body.push(actor.rotation.turns());
+        }
+        put_len(&mut body, self.compositions.len());
+        for parts in &self.compositions {
+            put_len(&mut body, parts.len());
+            for part in parts {
+                body.extend(part.to_le_bytes());
+            }
         }
 
         let mut file = Vec::with_capacity(body.len() / 4 + 16);
@@ -297,8 +316,31 @@ impl SchematicFile {
                 },
             });
         }
+        let mut compositions = Vec::new();
+        if version >= 4 {
+            let count = reader.u32()? as usize;
+            if count > MAX_PALETTE {
+                return Err(invalid("too many compositions"));
+            }
+            for _ in 0 .. count {
+                let parts = reader.u32()? as usize;
+                let bytes = reader.take(
+                    parts
+                        .checked_mul(2)
+                        .ok_or_else(|| invalid("too many parts"))?,
+                )?;
+                compositions.push(
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&pair| u16::from_le_bytes(pair))
+                        .collect(),
+                );
+            }
+        }
         if !reader.bytes.is_empty() {
-            return Err(invalid("unexpected data after the actors"));
+            return Err(invalid("unexpected data after the compositions"));
         }
         let file = Self {
             size,
@@ -308,6 +350,7 @@ impl SchematicFile {
             cells,
             markers,
             actors,
+            compositions,
         };
         file.validate()?;
         Ok(file)
@@ -407,6 +450,7 @@ mod tests {
                 actor: id("<actor:terrain:door>"),
                 rotation: FixedActorRotation::Right,
             }],
+            compositions: vec![vec![0, (palette - 1) as u16]],
         }
     }
 
@@ -446,12 +490,15 @@ mod tests {
     #[test]
     fn version_two_actors_load_with_default_rotation() {
         let mut file = sample(3);
+        file.compositions.clear();
         let bytes = file.encode().unwrap();
         let mut body = Vec::new();
         ZlibDecoder::new(&bytes[10 ..])
             .read_to_end(&mut body)
             .unwrap();
-        body.pop(); // Version 2 ends after the actor ID.
+        // Version 2 ends after the actor ID: drop the rotation and the
+        // composition count.
+        body.truncate(body.len() - 1 - 4);
 
         let mut header = MAGIC.to_vec();
         header.extend(2_u16.to_le_bytes());
@@ -519,8 +566,10 @@ mod tests {
         ZlibDecoder::new(&bytes[10 ..])
             .read_to_end(&mut body)
             .unwrap();
+        // The compositions: a count, then one with a count and two parts.
+        let compositions = 4 + 4 + 2 * 2;
         let actor_len = 6 * 4 + 4 + file.actors[0].actor.to_string().len() + 1;
-        let markers_start = body.len() - actor_len - 4 - file.cells.len();
+        let markers_start = body.len() - compositions - actor_len - 4 - file.cells.len();
         body[markers_start] = 9;
         let mut corrupt = bytes[.. 10].to_vec();
         let mut encoder = ZlibEncoder::new(&mut corrupt, Compression::default());

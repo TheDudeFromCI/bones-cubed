@@ -687,6 +687,7 @@ fn version_2_worlds_migrate() {
     db.execute_batch(
         "DROP TABLE world_settings;
          ALTER TABLE chunks DROP COLUMN block_states;
+         ALTER TABLE chunks DROP COLUMN compositions;
          ALTER TABLE actors DROP COLUMN fixed_turn;
          UPDATE meta SET format_version = 2;
          PRAGMA user_version = 2;",
@@ -710,7 +711,7 @@ fn version_2_worlds_migrate() {
     let meta: i64 = db
         .query_row("SELECT format_version FROM meta", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, meta), (5, 5));
+    assert_eq!((version, meta), (6, 6));
     drop(db);
     assert_eq!(
         db_settings(&path),

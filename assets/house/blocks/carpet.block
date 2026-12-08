@@ -1,0 +1,14 @@
+Block(
+    name: "Carpet",
+    allow_rotation: full,
+    model: Slab(
+        tileset: "<tileset:house:interior/interior>",
+
+        top: (tile: "carpet"),
+        bottom: (tile: "carpet"),
+        north: (tile: "carpet"),
+        east: (tile: "carpet"),
+        south: (tile: "carpet"),
+        west: (tile: "carpet"),
+    ),
+)

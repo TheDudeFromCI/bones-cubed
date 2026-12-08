@@ -60,6 +60,8 @@ cells also store a `u16` block state, initialized to `0`. The chunk keeps a
 count of each block type it contains. It uses this count to wait
 for every block asset to load before meshing. `unique_block_types()` lists the
 types, and `block_counts()` pairs each type with its number of cells.
+`referenced_block_types()` also lists the parts of the chunk's
+[compositions](#composite-blocks); meshing waits for those too.
 
 ### Rendering
 
@@ -86,7 +88,12 @@ frame. Use `RenderedChunk::not_dirty()` to delay meshing.
 ### Culling
 
 A neighbouring full cube hides the face it touches, including across chunk
-borders within the same `BWorld`. Faces next to missing chunks remain visible.
+borders within the same `BWorld`. A [shape](assets.md#shapes) hides a
+neighbour's face only when, at its current state and orientation, it covers
+that whole face; `Block::occludes(state, direction)` answers this per face.
+A composite cell hides a face when any of its parts does. Inside a composite
+cell, parts are drawn in [list order](#composite-blocks). A shape surrounded
+by neighbours that hide all six of its faces is not meshed. Faces next to missing chunks remain visible.
 Spawning or despawning a chunk invalidates culling along the shared borders
 and marks its rendered neighbours for remeshing. Border culling also refreshes
 when a neighbouring block asset needed for culling finishes loading.
@@ -146,7 +153,131 @@ state `0`.
 
 The [block asset](assets.md#block-rotation) sets the rotation mode. Call
 `Block::rotate(state)` on the loaded asset to get its next orientation.
-Run `cargo run --example block_rotation` to see rotated cubes and vases.
+`Block::facing(state, up)` gives the first orientation whose local up points
+along `up`, which places a shape against a clicked face. Run
+`cargo run --example block_rotation` to see rotated cubes and vases.
+
+The low 6 bits of a state hold the orientation: a rotation index and, in
+bit 5, the [mirror flag](assets.md#mirroring). The other 10 hold the
+properties of [shape blocks](assets.md#shapes). `Block::mirror(state,
+normal)` gives the mirror image of a state across a chunk plane. Use
+`ShapeProperties::apply(state)` and `Block::shape(state)` from
+`bones_cubed::block::shape` to write and read them.
+
+### Composite blocks
+
+A composite cell holds several blocks, for example two slabs or stairs with
+an edge. The cell's block is the built-in `<block:bones3:composite>`
+(`BuiltinContent::composite()`), and its state is an index into the chunk's
+list of compositions. Each composition is a list of `(Handle<Block>, u16)`
+parts, and each part keeps its own state.
+
+The order of the list matters: later parts are drawn over earlier ones.
+Where a later part has a face in the same plane as an earlier part's face,
+facing the same way, the mesher cuts the covered piece out of the earlier
+face, so the two faces do not flicker against each other. Triangles along
+the cut get vertices where the cut meets their edges, so no cracks open
+between the parts. A floor slab
+listed before a wall slab on the same edge loses its edge under the wall's
+face; listed after it, the floor's edge shows over the foot of the wall.
+List a glass pane before the window frame that crosses it, so the frame
+shows on top. Faces count as in the same plane when they are within a
+thousandth of a block of it. Parts are only cut against other parts of the
+same cell. The mesher caches the result; see
+[Composite cache](#composite-cache).
+
+| API | Description |
+| --- | ----------- |
+| `BChunk::compositions()` | The chunk's list, indexed by composite block states. |
+| `BChunk::composition(index)` | The parts of one composition. Also on the chunk reader and local writer. |
+| `BChunk::add_composition(parts)` | Adds a composition, or finds an equal one, and returns its index. `None` when the list has 65536 entries. Also on the local writer. |
+| `BChunk::set_compositions_unchecked(list)` | Replaces the whole list, in order, when restoring a saved chunk. |
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::world::builtin::BuiltinContent;
+use bones_cubed::world::param::BChunkWriter;
+use bones_cubed::world::pos::LocalPos;
+
+fn stack_two_slabs(
+    In((chunk, slab, top, bottom)): In<(Entity, Handle<Block>, u16, u16)>,
+    builtin: Res<BuiltinContent>,
+    mut writer: BChunkWriter,
+) {
+    let Ok(mut chunk) = writer.chunk_mut(chunk) else {
+        return;
+    };
+    let parts = vec![(slab.clone(), bottom), (slab, top)];
+    if let Some(index) = chunk.add_composition(parts) {
+        chunk.set_block_with_state(LocalPos::new(1, 2, 3), builtin.composite(), index);
+    }
+}
+```
+
+The list only grows while the chunk is loaded, so a composite state stays
+valid for undo. A composition's parts must not be composite blocks. Indices
+belong to one chunk: copy the parts, not the state, to move a composite
+block. `EditWriter::set_composite` and schematics do this for you (see
+[Editing](editing.md) and [Schematics](schematics.md)).
+
+### Composite cache
+
+Meshing a composite cell costs far more than meshing a plain block: every
+part is sliced against the parts after it, and the seams are closed. So the
+mesher keeps the meshes it builds in a cache, local to its system, and
+reuses them.
+
+A cached mesh is found by its **recipe**: the cell's parts, as block asset
+IDs and states, in order, and the cell's culling. Any cell with the same
+recipe, in any chunk, reuses the cached mesh, moved to the cell. The same
+parts against a wall and in the open are two recipes, because their culling
+differs. The cache holds asset IDs, not handles, so it keeps no block asset
+loaded.
+
+Each run of the mesher looks up every composite cell. A recipe met for the
+first time is meshed once and reused by the rest of that chunk. After the
+run, the new recipes join the cache and the cache is trimmed to its
+capacity. The cache forgets everything when a block asset changes or is
+removed, since the same ID may then mesh differently.
+
+The `CompositeCacheSettings` resource from `bones_cubed::world::remesh`
+sets the size of the cache and which recipes it keeps. With the `render`
+feature, `WorldPlugin` adds it with the defaults; change it like any
+resource:
+
+| Field | Default | Description |
+| ----- | ------- | ----------- |
+| `capacity` | `1024` | The most recipes to keep. `0` turns the cache off. |
+| `keep` | `CacheKeep::Latest` | Which recipes stay when there are more: `CacheKeep::Latest` keeps those used most recently, `CacheKeep::MostComplex` those whose meshes have the most triangles. Ties go to the recipes cached longest. |
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::world::remesh::{CacheKeep, CompositeCacheSettings};
+
+fn bigger_cache(mut settings: ResMut<CompositeCacheSettings>) {
+    settings.capacity = 4096;
+    settings.keep = CacheKeep::MostComplex;
+}
+```
+
+Size the cache for the distinct recipes in the chunks that remesh, counting
+each culling variant. While they all fit, remeshing a chunk of composites
+costs little more than appending the cached meshes. Once there are more
+recipes than the capacity, every remesh slices again the recipes that did
+not fit, so the time grows back towards the uncached cost in proportion to
+the recipes left out. A cache that holds a quarter of the recipes saves
+about a quarter of the work. `CacheKeep::MostComplex` spends the space on
+the recipes that are most expensive to slice, which helps most when a few
+recipes are much heavier than the rest. Each recipe keeps the meshes of its
+parts, so memory grows with the capacity and the size of the parts.
+
+Measure with the benchmark, which remeshes a chunk of 1024 random composite
+blocks every frame and prints the average frame rate and mesher time:
+
+```sh
+cargo run --release --example composite_stress -- --cache all-1024
+```
 
 ## Preloading blocks: `BlockList`
 
@@ -477,10 +608,10 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a world from versions 1 through 4 migrates it to
-version 5. Worlds from versions 1 through 3 load blocks with state `0`.
+initialize it. Opening a world from versions 1 through 5 migrates it to
+version 6. Worlds from versions 1 through 3 load blocks with state `0`.
 Fixed actors in versions 1 through 4 load with zero footprint quarter
-turns.
+turns. Chunks from versions 1 through 5 have no compositions.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose

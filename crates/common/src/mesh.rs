@@ -7,6 +7,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, MeshVertexAttribute, PrimitiveTopology, VertexFormat};
 use bevy::prelude::*;
 
+mod slice;
+
 /// A vertex attribute that stores the texture index to use for that face.
 pub const ATTRIBUTE_UV_LAYER: MeshVertexAttribute =
     MeshVertexAttribute::new("UvLayer", 4039395644538880, VertexFormat::Uint32);
@@ -108,8 +110,47 @@ impl TerrainMesh {
         self.layers.extend_from_slice(&other.layers);
         self.colors.extend_from_slice(&other.colors);
 
-        self.indices
-            .extend(other.indices.iter().map(|i| i + offset));
+        // A reflection turns triangles inside out: swap two corners of each
+        // so they face the way their normals point again.
+        if matrix.determinant() < 0.0 {
+            for triangle in other.indices.chunks_exact(3) {
+                self.indices.extend([
+                    triangle[0] + offset,
+                    triangle[2] + offset,
+                    triangle[1] + offset,
+                ]);
+            }
+        } else {
+            self.indices
+                .extend(other.indices.iter().map(|i| i + offset));
+        }
+    }
+
+    /// Cuts away the parts of this mesh that `cover` lies on: wherever a
+    /// triangle of `cover` is in the same plane as a triangle of this mesh
+    /// and faces the same way, the covered part of this mesh's triangle is
+    /// removed. Partly covered triangles are split along the edges of the
+    /// covering triangles, and their new corners blend the texture
+    /// coordinates, normals and colors of the corners they were cut from.
+    ///
+    /// Drawing both meshes then shows `cover` on top, without the two
+    /// fighting over which is in front. Faces count as in the same plane
+    /// when they are within a thousandth of a unit of it. If anything is cut,
+    /// triangles without area are dropped too. The cuts leave T-junctions;
+    /// close them with [`close_seams`](Self::close_seams).
+    pub fn slice_under(&mut self, cover: &Self) {
+        slice::slice(self, cover);
+    }
+
+    /// Closes the cracks where triangles of these meshes meet at
+    /// T-junctions: a corner of one triangle inside an edge of another, as
+    /// [`slice_under`](Self::slice_under) leaves along its cuts. Vertices a
+    /// ten-thousandth of a unit apart or closer are welded to one position,
+    /// and each triangle with a vertex inside one of its edges is split
+    /// there, fanning out from a new vertex at its center. New vertices
+    /// blend the attributes of the corners around them.
+    pub fn close_seams(meshes: &mut [&mut Self]) {
+        slice::close_seams(meshes);
     }
 
     /// Appends a triangle to the mesh.
@@ -263,11 +304,22 @@ impl Mul<Transform> for TerrainQuad {
 
     fn mul(self, rhs: Transform) -> Self::Output {
         let matrix = rhs.to_matrix();
-        TerrainQuad(
-            matrix * self.0,
-            matrix * self.1,
-            matrix * self.2,
-            matrix * self.3,
-        )
+        // A reflection reverses the winding, so the corners go the other way
+        // round to keep the quad facing along its normal.
+        if matrix.determinant() < 0.0 {
+            TerrainQuad(
+                matrix * self.0,
+                matrix * self.3,
+                matrix * self.2,
+                matrix * self.1,
+            )
+        } else {
+            TerrainQuad(
+                matrix * self.0,
+                matrix * self.1,
+                matrix * self.2,
+                matrix * self.3,
+            )
+        }
     }
 }

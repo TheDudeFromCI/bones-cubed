@@ -1,0 +1,12 @@
+Tileset(
+    name: "Glass",
+    size: 16,
+    alpha_mode: Blend,
+
+    tiles: [
+        (
+            name: "glass",
+            texture: "<texture:house:glass/glass>"
+        ),
+    ]
+)

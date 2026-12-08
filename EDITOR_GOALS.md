@@ -350,6 +350,14 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
 - [x] Use the closing API instead of the drop-then-despawn workaround.
 - [x] Docs: editor usage in its own guide, `docs/editor.md`, linked from
       the README. The README example list is complete.
+- [x] Block shapes: slab, ramp, edge, corner and stairs models whose sizes
+      live in the 10 state bits above the rotation, and composite blocks
+      whose parts are listed in the chunk (and schematic) header. Editor
+      tools for each shape and for composites, with R / Shift+R / Ctrl+R to
+      turn the block under the pointer.
+- [x] Mirror block states when a schematic or paste is mirrored: a mirror
+      flag beside the rotation index (6 bits in all) covers all 48
+      orientations, and textures are mirrored with the geometry.
 
 ## Tests to add
 

@@ -460,6 +460,7 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
             actor: "<actor:placement:door>".parse().unwrap(),
             rotation: FixedActorRotation::Right,
         }],
+        compositions: Vec::new(),
     };
     file.markers[2] = Some(SchematicMarker::AnyNonAir);
     let bytes = file.encode().unwrap();
@@ -548,6 +549,10 @@ fn rotated_and_mirrored_schematics_paste_turned() {
     let mut schematic = Schematic::new(UVec3::new(3, 1, 1), dirt.clone());
     schematic.set_block_with_state(UVec3::new(2, 0, 0), &debug, tilted);
     let rotated = schematic.rotated(1, blocks);
+    let mirrored_y = schematic.mirrored(Default::default(), blocks);
+    let mirrored_x = schematic.mirrored(bones_cubed::edit::shape::Axis::X, blocks);
+    let reflected = model.mirror(tilted, RotationAxis::X);
+    assert!(bones_cubed::block::rotation::is_mirrored(reflected));
     assert_eq!(
         rotated
             .rotated(-1, blocks)
@@ -563,21 +568,124 @@ fn rotated_and_mirrored_schematics_paste_turned() {
     );
     assert_eq!(get(&app, world, [5, 0, 4]), air);
 
-    paste(
-        &mut app,
-        world,
-        &schematic.mirrored(Default::default()),
-        [8, 0, 8],
-    );
+    paste(&mut app, world, &mirrored_y, [8, 0, 8]);
     assert_eq!(get(&app, world, [8, 0, 8]), dirt, "mirroring along Y");
-    paste(
-        &mut app,
-        world,
-        &schematic.mirrored(bones_cubed::edit::shape::Axis::X),
-        [8, 1, 8],
+    paste(&mut app, world, &mirrored_x, [8, 1, 8]);
+    assert_eq!(
+        chunk(&app, world).get_block_with_state(LocalPos::new(8, 1, 8)),
+        (&debug, reflected),
     );
-    assert_eq!(get(&app, world, [8, 1, 8]), debug);
     assert_eq!(get(&app, world, [10, 1, 8]), dirt);
+}
+
+#[test]
+fn composite_blocks_combine_turn_undo_and_copy_between_worlds() {
+    use bones_cubed::block::rotation::RotationAxis;
+    use bones_cubed::block::shape::{ShapeProperties, Slab};
+    use bones_cubed::edit::edit::{AddToComposite, RotateBlock};
+    use bones_cubed::world::builtin::BuiltinContent;
+
+    let mut app = application(&[]);
+    let source = world(&mut app);
+    let (slab, dirt) = (block(&app, "dirt_slab"), block(&app, "dirt"));
+    let composite = app.world().resource::<BuiltinContent>().composite().clone();
+    wait(&mut app, "slab", |app| {
+        app.world().resource::<Assets<Block>>().contains(&slab)
+    });
+    let half = ShapeProperties::Slab(Slab {
+        height: 3,
+        centered: false,
+    })
+    .apply(0);
+    let pos = BlockPos::new(2, 3, 4);
+    let state_at = |app: &App, world| {
+        let chunk = chunk(app, world);
+        let (block, state) = chunk.get_block_with_state(pos.local_pos());
+        (block.clone(), state)
+    };
+    let parts_at = |app: &App, world| {
+        let chunk = chunk(app, world);
+        let (_, state) = chunk.get_block_with_state(pos.local_pos());
+        chunk.composition(state).unwrap().to_vec()
+    };
+
+    // Adding to air places the block itself.
+    let add = |block: &Handle<Block>, state| AddToComposite {
+        pos,
+        block: block.clone(),
+        state,
+    };
+    let id = queue(&mut app, source).push(add(&slab, half));
+    applied(&mut app, source, id);
+    assert_eq!(state_at(&app, source), (slab.clone(), half));
+
+    // A second block makes the cell composite.
+    let upside_down = app
+        .world()
+        .resource::<Assets<Block>>()
+        .get(&slab)
+        .unwrap()
+        .facing(half, IVec3::NEG_Y);
+    let id = queue(&mut app, source).push(add(&slab, upside_down));
+    applied(&mut app, source, id);
+    assert_eq!(state_at(&app, source).0, composite);
+    assert_eq!(
+        parts_at(&app, source),
+        [(slab.clone(), half), (slab.clone(), upside_down)]
+    );
+
+    // Turning a composite block turns every part.
+    let id = queue(&mut app, source).push(RotateBlock {
+        pos,
+        axis: RotationAxis::X,
+    });
+    applied(&mut app, source, id);
+    let blocks = app.world().resource::<Assets<Block>>();
+    let asset = blocks.get(&slab).unwrap();
+    let turned = [half, upside_down].map(|state| asset.rotate_around(state, RotationAxis::X));
+    assert_eq!(
+        parts_at(&app, source),
+        [(slab.clone(), turned[0]), (slab.clone(), turned[1])]
+    );
+    assert_eq!(asset.basis(turned[0])[1], IVec3::Z);
+
+    // Undo returns to the composition before the turn.
+    let id = queue(&mut app, source).undo();
+    assert!(matches!(event(&mut app, source), EditEvent::Undone(undone, _) if undone == id));
+    assert_eq!(
+        parts_at(&app, source),
+        [(slab.clone(), half), (slab.clone(), upside_down)]
+    );
+
+    // Another world has its own composition list, so a copy brings the parts.
+    let target = world(&mut app);
+    set(&mut app, target, [0, 0, 0], &dirt);
+    let id = queue(&mut app, target).push(AddToComposite {
+        pos: BlockPos::new(0, 0, 0),
+        block: slab.clone(),
+        state: 0,
+    });
+    applied(&mut app, target, id);
+    let schematic = capture(&mut app, source, [2, 3, 4], [2, 3, 4]);
+    assert_eq!(schematic.compositions().len(), 1);
+    paste(&mut app, target, &schematic, [2, 3, 4]);
+    assert_eq!(state_at(&app, target).0, composite);
+    assert_eq!(
+        parts_at(&app, target),
+        [(slab.clone(), half), (slab.clone(), upside_down)]
+    );
+    assert_eq!(chunk(&app, target).compositions().len(), 2);
+
+    // Compositions survive the schematic file format.
+    let registry = app.world().resource::<ContentRegistry>();
+    let file = schematic.to_file(registry).unwrap();
+    let decoded = SchematicFile::decode(&file.encode().unwrap()).unwrap();
+    let back = Schematic::from_file(&decoded, registry).unwrap();
+    assert_eq!(back.compositions(), schematic.compositions());
+    assert_eq!(
+        back.block_with_state(UVec3::ZERO),
+        schematic.block_with_state(UVec3::ZERO)
+    );
 }
 
 #[test]

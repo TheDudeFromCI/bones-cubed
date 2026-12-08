@@ -1,0 +1,26 @@
+Pack(
+    name: "house",
+    version: "1.0.0",
+    description: "Slab, ramp and edge blocks for building a small house",
+    blocks: [
+        "<block:house:brick_gable>",
+        "<block:house:brick_wall>",
+        "<block:house:carpet>",
+        "<block:house:glass_pane>",
+        "<block:house:roof>",
+        "<block:house:wood_edge>",
+        "<block:house:wood_slab>",
+    ],
+    tilesets: [
+        "<tileset:house:glass/glass>",
+        "<tileset:house:interior/interior>",
+    ],
+    assets: [
+        "<texture:house:glass/glass>",
+        "<texture:house:interior/brick>",
+        "<texture:house:interior/carpet>",
+        "<texture:house:interior/roofing>",
+        "<texture:house:interior/wallpaper>",
+        "<texture:house:interior/wood>",
+    ],
+)
