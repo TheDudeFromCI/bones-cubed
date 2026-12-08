@@ -64,7 +64,7 @@ feedback & gizmos     ghost & move         Edit block tools    fly camera
 | ------------- | ----- |
 | `EDITOR_GOALS.md` is obsolete | 1 |
 | `World entity … does not have a BWorld component` spam | 1 |
-| Rainbow asset pack fails to load | 1 |
+| Rainbow asset pack fails to load (pack shaders must register automatically) | 1 |
 | Lighting doesn't work in editor | 1 |
 | Shaped block textures broken at some rotations/states | 1 |
 | Change default world extension to `.b3world` | 1 |

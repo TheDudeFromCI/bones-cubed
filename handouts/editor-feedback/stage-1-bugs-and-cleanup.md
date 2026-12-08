@@ -46,26 +46,79 @@ schematic; the console should not show the warning.
 
 ## 1.3 Rainbow asset pack fails to load in the editor
 
-`assets/rainbow/tilesets/rainbow/rainbow.tiles` uses `material: "rainbow"`.
-That material is only registered by `examples/rainbow_shader.rs`
-(`register_tileset_material::<RainbowMaterial>()`); the editor does not know
-it.
+**Intended behaviour (from the maintainer):** a shader shipped in a pack is
+registered by the library automatically. A pack that brings its own shader
+must work in any app using `BonesCubedPlugin`, including the editor, with no
+Rust code in that app.
 
-1. Reproduce: run the editor with the default packs folder and capture the
-   exact error.
-2. Decide on the fix and document it in the PR:
-   - An unknown material name must not make the whole pack fail. Fall back
-     to `DefaultTilesetMaterial` with a single `warn!` naming the tileset
-     and material. Look at how the tileset crate resolves `material` (see
-     `crates/tileset/src/` and `docs/custom-materials.md`).
-   - If the failure is something else (for example the `<shader:...>` asset
-     in `rainbow.pack`'s `assets` list has no loader in the editor), fix that
-     instead, the same way: warn and continue.
-3. Update `docs/custom-materials.md` / `docs/assets.md` to describe the
-   fallback, and remove any limitation it fixes from `docs/architecture.md`.
+**Why it fails today:** `assets/rainbow/tilesets/rainbow/rainbow.tiles` says
+`material: "rainbow"`. The tileset loader (`TilesetLoader::get` in
+`crates/tileset/src/asset.rs`) resolves that name against materials
+registered from Rust with `register_tileset_material::<M>()`
+(`crates/tileset/src/lib.rs`). Only `examples/rainbow_shader.rs` registers a
+`"rainbow"` material, so the editor has none. The pack does list
+`<shader:rainbow:rainbow>` in its `assets` (`rainbow.pack`), but that only
+loads the file. Nothing connects it to a material.
 
-Manual check: the editor loads all four sample packs; rainbow blocks render
-with the default material and one warning appears.
+First reproduce the failure in the editor and capture the exact error, to
+confirm this is the cause.
+
+**Fix: a built-in material that renders with a shader from a pack.**
+
+1. Let a tileset name a pack shader as its material, by content ID:
+   `material: "<shader:rainbow:rainbow>"`. Plain names (`"default"`, or a
+   Rust-registered name) keep working as now. Update `TilesetFileLayout`'s
+   doc comment and `docs/assets.md`.
+2. Add a built-in tileset material, for example `ShaderTilesetMaterial`,
+   registered by `TilesetPlugin` next to `DefaultTilesetMaterial`. Its
+   instances carry the shader handle the tileset names, which is resolved
+   and loaded through `LoadContext` the same way tile textures resolve their
+   `<texture:...>` IDs. Bevy's `Material::vertex_shader`/`fragment_shader`
+   are static, so pick the shader per instance in `specialize`. Carry the
+   shader's `AssetId` as the material's bind group data
+   (`#[bind_group_data(...)]` and `MaterialPipelineKey::bind_group_data`),
+   and set `descriptor.vertex.shader` / `descriptor.fragment.shader` from
+   it. Check this against the Bevy 0.20 source (`bevy_pbr` material,
+   `AsBindGroup` derive) before building on it. If 0.20 offers a better
+   hook, use that and explain it in the PR.
+3. Give pack shaders a fixed, documented binding contract, because they
+   cannot declare their own Rust-side uniforms. Start from what
+   `assets/rainbow/shaders/rainbow.wesl` already uses: `@binding(0)` tile
+   texture array, `@binding(1)` sampler, `@binding(2)` `time: f32`, updated
+   every frame by a library system (the job `update_time` does in the
+   example). Same vertex layout and the default tileset prepass shaders as
+   `DefaultTilesetMaterial`. Also pass alpha mode through, as other
+   materials do.
+4. Hot reload: if the shader asset changes, pipelines must re-specialize.
+   Bevy does this for handles used in a pipeline descriptor. Confirm it,
+   and don't claim hot reload in docs unless it works.
+5. A missing or failing shader must not break the whole pack. Fall back to
+   `DefaultTilesetMaterial` with one `warn!` naming the tileset and the
+   shader. An unknown plain material name gets the same fallback and
+   warning.
+6. Headless builds: `crates/world/src/pack.rs` has a headless loader for
+   `.wesl`. Make sure tilesets that name a shader still load headless,
+   using the default/headless material path as other materials do.
+7. Samples and docs:
+   - Change `rainbow.tiles` to `material: "<shader:rainbow:rainbow>"`.
+   - `examples/rainbow_shader.rs`: either simplify it to rely on the pack
+     (no Rust material), or keep it as the "custom Rust material" example
+     with its own tileset that still uses `material: "rainbow"`. Do not
+     leave both paths fighting over the same tileset. Explain the choice.
+   - `docs/custom-materials.md`: document both ways. Pack shaders (no Rust,
+     fixed bindings) come first; Rust `TilesetMaterial` is for custom
+     uniforms.
+   - `docs/assets.md`: the `material` field and the binding contract.
+   - Remove any limitation this fixes from `docs/architecture.md`.
+
+Tests: a tileset loader test that resolves a `<shader:...>` material to the
+new material type with the right shader handle; a test that an unknown
+material name falls back with no error; an integration test in `tests/`
+that loads the rainbow pack with only `BonesCubedPlugin` (headless is fine)
+and finds its tileset.
+
+Manual check: the editor loads all four sample packs, and rainbow blocks
+animate with the pack's shader with no Rust code in the editor.
 
 ## 1.4 Lighting in the editor
 
