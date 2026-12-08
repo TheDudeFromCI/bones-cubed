@@ -481,7 +481,12 @@ impl WorldCells<'_, '_> {
 }
 
 /// Writes cells of a preview world.
-struct SetCells(Vec<(BlockPos, Handle<Block>, u16)>);
+/// Composite cells point into the schematic's compositions, the second
+/// field.
+struct SetCells(
+    Vec<(BlockPos, Handle<Block>, u16)>,
+    Vec<Vec<(Handle<Block>, u16)>>,
+);
 
 impl Edit for SetCells {
     fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
@@ -493,7 +498,12 @@ impl Edit for SetCells {
 
     fn apply(&self, writer: &mut EditWriter) {
         for (pos, block, state) in &self.0 {
-            writer.set_block_with_state(*pos, block, *state);
+            if block == writer.composite() {
+                let parts = self.1.get(usize::from(*state)).cloned();
+                writer.set_composite(*pos, parts.unwrap_or_default());
+            } else {
+                writer.set_block_with_state(*pos, block, *state);
+            }
         }
     }
 }
@@ -529,6 +539,7 @@ fn resolve_markers(
                 (BlockPos(pos.as_ivec3()), shown.clone(), state)
             })
             .collect(),
+        paste.schematic.compositions().to_vec(),
     )
 }
 

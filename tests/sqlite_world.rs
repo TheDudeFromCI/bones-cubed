@@ -316,6 +316,7 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let border = LocalPos::new(1, 0, 2);
     let sample = LocalPos::new(15, 2, 7);
     let other_state = LocalPos::new(14, 2, 7);
+    let composite_cell = LocalPos::new(13, 2, 7);
 
     let mut app = application(true);
     app.register_actor_state::<Legacy>();
@@ -323,12 +324,21 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     let server = ecs.resource::<AssetServer>();
     let air: Handle<Block> = server.load("terrain/blocks/air.block");
     let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let slab: Handle<Block> = server.load("terrain/blocks/dirt_slab.block");
     let door = server.load("placement/actors/door.actor");
     let proto = server.load("placement/actors/proto.actor");
+    let composite = ecs.resource::<BuiltinContent>().composite().clone();
     let parent = ecs.spawn(BWorld::default()).id();
     let mut base = BChunk::new(lower, air.clone());
     base.set_block_with_state_unchecked(sample, &dirt, 17);
     base.set_block_with_state_unchecked(other_state, &dirt, 2);
+    // An unused composition first, so the cell's index is not 0.
+    base.add_composition(vec![(dirt.clone(), 5)]).unwrap();
+    let index = base
+        .add_composition(vec![(slab.clone(), 3), (dirt.clone(), 17)])
+        .unwrap();
+    assert_eq!(index, 1);
+    base.set_block_with_state_unchecked(composite_cell, &composite, index);
     let lower_chunk = ecs.spawn((ChildOf(parent), base)).id();
     ecs.spawn((ChildOf(parent), BChunk::new(upper, air.clone())));
     let marker = ecs.resource_scope(|ecs, mut types: Mut<FixedActorTypes>| {
@@ -474,6 +484,28 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     assert_eq!(
         base.get_block_with_state(other_state),
         (base.get_block(sample), 2)
+    );
+    // Compositions load in order, so composite states still match.
+    let (block, index) = base.get_block_with_state(composite_cell);
+    assert_eq!(block, ecs.resource::<BuiltinContent>().composite());
+    assert_eq!(base.compositions().len(), 2);
+    let parts: Vec<_> = base
+        .composition(index)
+        .unwrap()
+        .iter()
+        .map(|(block, state)| {
+            (
+                block.path().unwrap().path().to_str().unwrap().to_owned(),
+                *state,
+            )
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            ("terrain/blocks/dirt_slab.block".to_owned(), 3),
+            ("terrain/blocks/dirt.block".to_owned(), 17)
+        ]
     );
     let fixed = base.get_fixed_actor(anchor.local_pos()).unwrap();
     assert_eq!(
@@ -1591,6 +1623,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
          DROP TABLE pack_manifest;
          DROP TABLE world_settings;
          ALTER TABLE chunks DROP COLUMN block_states;
+         ALTER TABLE chunks DROP COLUMN compositions;
          ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
          UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
          PRAGMA user_version = 1;",
@@ -1609,7 +1642,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 4);
+    assert_eq!(migrated_version, 5);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",

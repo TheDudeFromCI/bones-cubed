@@ -60,6 +60,8 @@ cells also store a `u16` block state, initialized to `0`. The chunk keeps a
 count of each block type it contains. It uses this count to wait
 for every block asset to load before meshing. `unique_block_types()` lists the
 types, and `block_counts()` pairs each type with its number of cells.
+`referenced_block_types()` also lists the parts of the chunk's
+[compositions](#composite-blocks); meshing waits for those too.
 
 ### Rendering
 
@@ -86,7 +88,11 @@ frame. Use `RenderedChunk::not_dirty()` to delay meshing.
 ### Culling
 
 A neighbouring full cube hides the face it touches, including across chunk
-borders within the same `BWorld`. Faces next to missing chunks remain visible.
+borders within the same `BWorld`. A [shape](assets.md#shapes) hides a
+neighbour's face only when, at its current state and orientation, it covers
+that whole face; `Block::occludes(state, direction)` answers this per face.
+A composite cell hides a face when any of its parts does. A shape surrounded
+by neighbours that hide all six of its faces is not meshed. Faces next to missing chunks remain visible.
 Spawning or despawning a chunk invalidates culling along the shared borders
 and marks its rendered neighbours for remeshing. Border culling also refreshes
 when a neighbouring block asset needed for culling finishes loading.
@@ -146,7 +152,57 @@ state `0`.
 
 The [block asset](assets.md#block-rotation) sets the rotation mode. Call
 `Block::rotate(state)` on the loaded asset to get its next orientation.
-Run `cargo run --example block_rotation` to see rotated cubes and vases.
+`Block::facing(state, up)` gives the first orientation whose local up points
+along `up`, which places a shape against a clicked face. Run
+`cargo run --example block_rotation` to see rotated cubes and vases.
+
+The low 5 bits of a state hold the orientation, and the other 11 hold the
+properties of [shape blocks](assets.md#shapes). Use
+`ShapeProperties::apply(state)` and `Block::shape(state)` from
+`bones_cubed::block::shape` to write and read them.
+
+### Composite blocks
+
+A composite cell holds several blocks, for example two slabs or stairs with
+an edge. The cell's block is the built-in `<block:bones3:composite>`
+(`BuiltinContent::composite()`), and its state is an index into the chunk's
+list of compositions. Each composition is a list of `(Handle<Block>, u16)`
+parts, and each part keeps its own state.
+
+| API | Description |
+| --- | ----------- |
+| `BChunk::compositions()` | The chunk's list, indexed by composite block states. |
+| `BChunk::composition(index)` | The parts of one composition. Also on the chunk reader and local writer. |
+| `BChunk::add_composition(parts)` | Adds a composition, or finds an equal one, and returns its index. `None` when the list has 65536 entries. Also on the local writer. |
+| `BChunk::set_compositions_unchecked(list)` | Replaces the whole list, in order, when restoring a saved chunk. |
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::block::asset::Block;
+use bones_cubed::world::builtin::BuiltinContent;
+use bones_cubed::world::param::BChunkWriter;
+use bones_cubed::world::pos::LocalPos;
+
+fn stack_two_slabs(
+    In((chunk, slab, top, bottom)): In<(Entity, Handle<Block>, u16, u16)>,
+    builtin: Res<BuiltinContent>,
+    mut writer: BChunkWriter,
+) {
+    let Ok(mut chunk) = writer.chunk_mut(chunk) else {
+        return;
+    };
+    let parts = vec![(slab.clone(), bottom), (slab, top)];
+    if let Some(index) = chunk.add_composition(parts) {
+        chunk.set_block_with_state(LocalPos::new(1, 2, 3), builtin.composite(), index);
+    }
+}
+```
+
+The list only grows while the chunk is loaded, so a composite state stays
+valid for undo. A composition's parts must not be composite blocks. Indices
+belong to one chunk: copy the parts, not the state, to move a composite
+block. `EditWriter::set_composite` and schematics do this for you (see
+[Editing](editing.md) and [Schematics](schematics.md)).
 
 ## Preloading blocks: `BlockList`
 
@@ -471,8 +527,9 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a version 1, 2, or 3 world migrates it to version 4,
-with existing blocks starting in state `0`.
+initialize it. Opening a version 1, 2, 3 or 4 world migrates it to version
+5, with existing blocks starting in state `0` and chunks without
+compositions.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose

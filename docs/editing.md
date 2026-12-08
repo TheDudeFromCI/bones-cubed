@@ -162,6 +162,19 @@ components on the actor, such as its actor state, are not restored.
 The queue uses the built-in `<block:bones3:air>` as air. For worlds with
 another air block, use `EditQueue::default().with_air(air)`.
 
+## Block states, rotation and composites
+
+Region edits write state `0`. These edits in `bones_cubed::edit::edit` work
+on one cell and keep or set its state:
+
+| Edit | Does |
+| ---- | ---- |
+| `SetBlock { pos, block, state }` | Sets one block with a state, such as a [shape](assets.md#shapes) with its size and orientation. |
+| `RotateBlock { pos, axis }` | Turns the block 90 degrees around a chunk axis (`RotationAxis::X`, `Y` or `Z`) within its rotation mode. A composite block turns every part. |
+| `AddToComposite { pos, block, state }` | Adds a block to the cell and keeps what is there: the cell becomes a [composite block](worlds-and-chunks.md#composite-blocks) of its old blocks and the new one. Adding to air places the block. |
+
+Like region edits, they leave cells held by fixed actors alone.
+
 ## Undo and redo
 
 `EditQueue::undo` and `EditQueue::redo` queue like edits. Each one acts on
@@ -238,6 +251,11 @@ impl Edit for Pillar {
 | `set_block(pos, block)` | `modify` with a fixed block. |
 | `modify_with_state(pos, choose)` | Reads the block and state and writes the pair returned by `choose`. |
 | `set_block_with_state(pos, block, state)` | Writes the block and state as one change. |
+| `get_block_with_state(pos)` | The block and state at a position, or `None` if its chunk is not loaded. |
+| `parts_at(pos)` | The blocks in a cell: a composite block's parts, the cell's own block and state, or an empty list for air. |
+| `set_composite(pos, parts)` | Fills a cell with several blocks. It adds the composition to the cell's chunk and writes the composite block. No parts writes air and one part writes that block. Composite parts are replaced by their own parts and air is left out. |
+| `rotate(pos, axis)` | Like `RotateBlock`. |
+| `composite()` | The composite block, `<block:bones3:composite>`. |
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
 | `remove_fixed_actor(pos)` | Like `RemoveFixedActor`. |
 | `air()` | The queue's air block. |

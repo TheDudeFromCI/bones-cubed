@@ -3,6 +3,8 @@
 use bevy::math::IVec3;
 use serde::Deserialize;
 
+use crate::shape::{rotation_bits, with_rotation_bits};
+
 /// The orientations a block asset allows.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,6 +52,8 @@ const FULL_BASES: [(IVec3, IVec3); 6] = [
 ];
 
 impl BlockRotation {
+    /// Only the low [`ROTATION_BITS`](crate::shape::ROTATION_BITS) of a state
+    /// hold the orientation. These methods keep the other bits.
     pub(crate) fn next(self, state: u16) -> u16 {
         let count = match self {
             Self::Fixed => return state,
@@ -57,7 +61,15 @@ impl BlockRotation {
             Self::Y => 4,
             Self::Full => 24,
         };
-        if state < count - 1 { state + 1 } else { 0 }
+        let rotation = rotation_bits(state);
+        with_rotation_bits(
+            state,
+            if rotation < count - 1 {
+                rotation + 1
+            } else {
+                0
+            },
+        )
     }
 
     pub(crate) fn around(self, state: u16, axis: RotationAxis) -> u16 {
@@ -69,24 +81,31 @@ impl BlockRotation {
             Self::Fixed => state,
             Self::Y if axis == RotationAxis::Y => self.next(state),
             Self::Y => state,
-            Self::Axis => match up.abs() {
-                IVec3::Z => 1,
-                IVec3::X => 2,
-                _ => 0,
-            },
+            Self::Axis => with_rotation_bits(
+                state,
+                match up.abs() {
+                    IVec3::Z => 1,
+                    IVec3::X => 2,
+                    _ => 0,
+                },
+            ),
             Self::Full => {
                 let front = turn(front);
-                (0 .. 24)
+                let rotation = (0 .. 24)
                     .find(|&candidate| {
                         let [_, candidate_up, candidate_front] = self.basis(candidate);
                         candidate_up == up && candidate_front == front
                     })
-                    .expect("a quarter turn produces one of the 24 cube orientations")
+                    .expect("a quarter turn produces one of the 24 cube orientations");
+                with_rotation_bits(state, rotation)
             }
         }
     }
 
+    /// The chunk directions of the local X, Y and Z axes: right, up and
+    /// front.
     pub(crate) fn basis(self, state: u16) -> [IVec3; 3] {
+        let state = rotation_bits(state);
         let (up, front) = match (self, state) {
             (Self::Axis, 1) => (IVec3::Z, IVec3::NEG_Y),
             (Self::Axis, 2) => (IVec3::NEG_X, IVec3::Z),
@@ -151,6 +170,13 @@ mod tests {
     #[test]
     fn constrained_modes_cycle_and_keep_the_expected_axes() {
         assert_eq!(BlockRotation::Fixed.next(u16::MAX), u16::MAX);
+        // Shape properties above the orientation survive rotation.
+        let shaped = 0b101 << crate::shape::ROTATION_BITS;
+        assert_eq!(BlockRotation::Y.next(shaped | 3), shaped);
+        assert_eq!(
+            BlockRotation::Full.around(shaped, RotationAxis::Y) & !crate::shape::ROTATION_MASK,
+            shaped
+        );
         let axis = BlockRotation::Axis;
         assert_eq!([axis.next(0), axis.next(1), axis.next(2)], [1, 2, 0]);
         assert_eq!(axis.basis(1), [IVec3::X, IVec3::Z, IVec3::NEG_Y]);

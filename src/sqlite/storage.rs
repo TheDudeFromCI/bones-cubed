@@ -10,14 +10,14 @@ use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 4);
+    INSERT INTO meta VALUES (1, 5);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
@@ -25,6 +25,7 @@ const SCHEMA: &str = "
     CREATE TABLE chunks (
         x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
         palette BLOB NOT NULL, indices BLOB NOT NULL, block_states BLOB NOT NULL DEFAULT X'',
+        compositions BLOB NOT NULL DEFAULT X'',
         PRIMARY KEY (x, y, z)
     ) WITHOUT ROWID;
     CREATE TABLE actors (
@@ -113,6 +114,8 @@ pub(super) struct ChunkRow {
     pub pos: ChunkPos,
     pub palette: Vec<(ContentId, u16)>,
     pub cells: Vec<u16>,
+    /// The chunk's compositions, in order, as palette indices.
+    pub compositions: Vec<Vec<u16>>,
 }
 
 #[derive(Clone)]
@@ -179,6 +182,9 @@ impl Storage {
                 }
                 if version <= 3 {
                     migrate_block_states(&tx)?;
+                }
+                if version <= 4 {
+                    migrate_compositions(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -291,16 +297,18 @@ impl Storage {
         };
         let tx = self.0.transaction_with_behavior(behavior)?;
         let [x, y, z] = pos.to_array();
-        let (palette, data, states): (Vec<u8>, Vec<u8>, Vec<u8>) = tx
+        let (palette, data, states, compositions): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = tx
             .query_row(
-                "SELECT palette, indices, block_states FROM chunks WHERE x = ?1 AND y = ?2 AND z = ?3",
+                "SELECT palette, indices, block_states, compositions FROM chunks
+                 WHERE x = ?1 AND y = ?2 AND z = ?3",
                 [x, y, z],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?
             .ok_or(WorldFileError::MissingChunk(pos))?;
         let palette = read_palette(&tx, &palette, &states)?;
         let cells = read_cells(&data, palette.len())?;
+        let compositions = read_compositions(&compositions, palette.len())?;
         let mut actors = Vec::new();
         let mut deleted_actors = Vec::new();
         {
@@ -327,6 +335,7 @@ impl Storage {
                 pos,
                 palette,
                 cells,
+                compositions,
             },
             actors,
         })
@@ -409,7 +418,17 @@ fn migrate_block_states(tx: &Transaction<'_>) -> Result<()> {
         "ALTER TABLE chunks ADD COLUMN block_states BLOB NOT NULL DEFAULT X'';
          UPDATE meta SET format_version = 4;",
     )?;
-    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.pragma_update(None, "user_version", 4)?;
+    Ok(())
+}
+
+/// Version 5 adds each chunk's list of compositions.
+fn migrate_compositions(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE chunks ADD COLUMN compositions BLOB NOT NULL DEFAULT X'';
+         UPDATE meta SET format_version = 5;",
+    )?;
+    tx.pragma_update(None, "user_version", 5)?;
     Ok(())
 }
 
@@ -489,14 +508,58 @@ fn write_chunk(tx: &Transaction<'_>, chunk: &ChunkRow) -> Result<()> {
     };
     let [x, y, z] = chunk.pos.to_array();
     tx.execute(
-        "INSERT INTO chunks (x, y, z, palette, indices, block_states) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO chunks (x, y, z, palette, indices, block_states, compositions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(x, y, z) DO UPDATE SET
-             palette = excluded.palette, indices = excluded.indices, block_states = excluded.block_states
+             palette = excluded.palette, indices = excluded.indices,
+             block_states = excluded.block_states, compositions = excluded.compositions
          WHERE chunks.palette <> excluded.palette OR chunks.indices <> excluded.indices
-             OR chunks.block_states <> excluded.block_states",
-        params![x, y, z, palette, write_cells(&chunk.cells), states],
+             OR chunks.block_states <> excluded.block_states
+             OR chunks.compositions <> excluded.compositions",
+        params![
+            x,
+            y,
+            z,
+            palette,
+            write_cells(&chunk.cells),
+            states,
+            write_compositions(&chunk.compositions)
+        ],
     )?;
     Ok(())
+}
+
+/// Each composition is a `u16` part count, then one `u16` palette index per
+/// part, all little-endian.
+fn write_compositions(compositions: &[Vec<u16>]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for parts in compositions {
+        bytes.extend((parts.len() as u16).to_le_bytes());
+        for part in parts {
+            bytes.extend(part.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+fn read_compositions(bytes: &[u8], palette_len: usize) -> Result<Vec<Vec<u16>>> {
+    let invalid = || WorldFileError::Invalid("invalid chunk compositions");
+    let mut values = bytes.as_chunks::<2>();
+    if !values.1.is_empty() {
+        return Err(invalid());
+    }
+    let mut compositions = Vec::new();
+    while let Some((count, rest)) = values.0.split_first() {
+        let count = usize::from(u16::from_le_bytes(*count));
+        let (parts, rest) = rest.split_at_checked(count).ok_or_else(invalid)?;
+        let parts: Vec<u16> = parts.iter().map(|&part| u16::from_le_bytes(part)).collect();
+        if parts.iter().any(|&part| usize::from(part) >= palette_len) {
+            return Err(invalid());
+        }
+        compositions.push(parts);
+        values.0 = rest;
+    }
+    Ok(compositions)
 }
 
 fn write_cells(cells: &[u16]) -> Vec<u8> {
@@ -633,6 +696,16 @@ pub(super) fn copy_world(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compositions_round_trip() {
+        let compositions = vec![vec![1, 2], vec![], vec![3]];
+        let bytes = write_compositions(&compositions);
+        assert_eq!(read_compositions(&bytes, 4).unwrap(), compositions);
+        assert!(read_compositions(&bytes, 3).is_err());
+        assert!(read_compositions(&bytes[.. bytes.len() - 1], 4).is_err());
+        assert!(read_compositions(&[], 1).unwrap().is_empty());
+    }
 
     #[test]
     fn chunk_actor_lookup_uses_index() {

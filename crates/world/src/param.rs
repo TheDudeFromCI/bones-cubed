@@ -6,9 +6,9 @@ use bones_cubed_block::asset::Block;
 #[cfg(feature = "render")]
 use bones_cubed_block::models::culling::Culling;
 
-use crate::chunk::BChunk;
 #[cfg(feature = "render")]
 use crate::chunk::BChunkCulling;
+use crate::chunk::{BChunk, Composition};
 use crate::fixed_actor::{FixedActorTypes, Footprint, spawn_fixed_actor};
 #[cfg(feature = "render")]
 use crate::pos::BlockFace;
@@ -126,6 +126,11 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
         self.chunk.get_block_with_state(pos)
     }
 
+    /// The parts of one of the chunk's compositions.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.chunk.composition(index)
+    }
+
     /// Gets the live fixed actor at the given position, if one has spawned.
     pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
         self.chunk.get_fixed_actor(pos)
@@ -142,7 +147,7 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
     /// that the block type is not present in the `Assets<Block>` resource.
     pub fn is_loading(&self) -> bool {
         self.chunk
-            .unique_block_types()
+            .referenced_block_types()
             .any(|block_type| self.blocks.get(block_type).is_none())
     }
 }
@@ -452,6 +457,26 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.set_block_with_state(pos, block, 0);
     }
 
+    /// The parts of one of the chunk's compositions.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.chunks
+            .get(self.chunk_entity)
+            .unwrap()
+            .composition(index)
+    }
+
+    /// Adds a composition to the chunk's list, or finds an equal one, and
+    /// returns the state for a composite block that shows it. See
+    /// [`BChunk::add_composition`]. Set a composite block with this state to
+    /// show it.
+    pub fn add_composition(&mut self, parts: Composition) -> Option<u16> {
+        self.chunks
+            .get_mut(self.chunk_entity)
+            .unwrap()
+            .bypass_change_detection()
+            .add_composition(parts)
+    }
+
     /// Sets the block handle and state at the given position in the chunk.
     ///
     /// Updates culling for the block and its neighbours, including across
@@ -530,7 +555,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.chunks
             .get(self.chunk_entity)
             .unwrap()
-            .unique_block_types()
+            .referenced_block_types()
             .any(|block_type| self.blocks.get(block_type).is_none())
     }
 }

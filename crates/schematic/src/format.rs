@@ -21,7 +21,7 @@ pub const MAGIC: &[u8; 8] = b"B3SCHEM\0";
 
 /// The format version this version of Bones³ writes. It reads this version
 /// and older ones.
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 /// The file extension of schematics, without the dot.
 pub const EXTENSION: &str = "b3schem";
@@ -97,6 +97,9 @@ pub struct SchematicFile {
     /// One optional marker per cell.
     pub markers: Vec<Option<SchematicMarker>>,
     pub actors: Vec<ActorConstructorData>,
+    /// The compositions composite cells point to: each is a list of palette
+    /// indices, one per part. Palette entries may exist only for parts.
+    pub compositions: Vec<Vec<u16>>,
 }
 
 impl SchematicFile {
@@ -118,6 +121,15 @@ impl SchematicFile {
             .any(|&cell| usize::from(cell) >= self.palette.len())
         {
             return Err(invalid("a cell points past the palette"));
+        }
+        if self.compositions.len() > MAX_PALETTE
+            || self
+                .compositions
+                .iter()
+                .flatten()
+                .any(|&part| usize::from(part) >= self.palette.len())
+        {
+            return Err(invalid("a composition points past the palette"));
         }
         for id in &self.palette {
             if id.kind() != ContentKind::Block {
@@ -191,6 +203,13 @@ impl SchematicFile {
                 put_u32(&mut body, axis);
             }
             put_str(&mut body, &actor.actor.to_string());
+        }
+        put_len(&mut body, self.compositions.len());
+        for parts in &self.compositions {
+            put_len(&mut body, parts.len());
+            for part in parts {
+                body.extend(part.to_le_bytes());
+            }
         }
 
         let mut file = Vec::with_capacity(body.len() / 4 + 16);
@@ -284,8 +303,31 @@ impl SchematicFile {
                 actor: reader.content_id()?,
             });
         }
+        let mut compositions = Vec::new();
+        if version >= 3 {
+            let count = reader.u32()? as usize;
+            if count > MAX_PALETTE {
+                return Err(invalid("too many compositions"));
+            }
+            for _ in 0 .. count {
+                let parts = reader.u32()? as usize;
+                let bytes = reader.take(
+                    parts
+                        .checked_mul(2)
+                        .ok_or_else(|| invalid("too many parts"))?,
+                )?;
+                compositions.push(
+                    bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&pair| u16::from_le_bytes(pair))
+                        .collect(),
+                );
+            }
+        }
         if !reader.bytes.is_empty() {
-            return Err(invalid("unexpected data after the actors"));
+            return Err(invalid("unexpected data after the compositions"));
         }
         let file = Self {
             size,
@@ -295,6 +337,7 @@ impl SchematicFile {
             cells,
             markers,
             actors,
+            compositions,
         };
         file.validate()?;
         Ok(file)
@@ -393,6 +436,7 @@ mod tests {
                 size: UVec3::new(1, 2, 1),
                 actor: id("<actor:terrain:door>"),
             }],
+            compositions: vec![vec![0, (palette - 1) as u16]],
         }
     }
 
@@ -484,7 +528,9 @@ mod tests {
         ZlibDecoder::new(&bytes[10 ..])
             .read_to_end(&mut body)
             .unwrap();
-        let markers_start = body.len() - 4 - (12 + 4 + 20) - 24;
+        // The compositions: a count, then one with a count and two parts.
+        let compositions = 4 + 4 + 2 * 2;
+        let markers_start = body.len() - compositions - 4 - (12 + 4 + 20) - 24;
         body[markers_start] = 9;
         let mut corrupt = bytes[.. 10].to_vec();
         let mut encoder = ZlibEncoder::new(&mut corrupt, Compression::default());

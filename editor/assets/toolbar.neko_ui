@@ -55,6 +55,23 @@ var world-open = false;
 var tool = "place";
 var shape-mode = "fill";
 
+// The shape block tools. Sizes count from 1: eighths of a block for slabs
+// and ramps, sixteenths for edges and corners.
+var slab-height = 1;
+var slab-centered = false;
+var ramp-start = 1;
+var ramp-end = 1;
+var edge-thickness = 1;
+var edge-face = false;
+var edge-center = false;
+var corner-thickness = 1;
+var corner-edge = false;
+var corner-face = false;
+var corner-center = false;
+var stairs-steps = "2";
+var stairs-inner = false;
+var stairs-outer = false;
+
 // The palette: `[{ name, items: [{ index, label, fixed, icon, swatch }] }]`.
 var palette-groups = [];
 var palette-selected = null;
@@ -130,6 +147,30 @@ style div +rail-divider {
   margin-top: 4px;
   margin-bottom: 4px;
   background-color: #344358;
+}
+
+// The settings of the chosen shape block tool, beside the tool rail.
+style div +shape-panel {
+  position: absolute;
+  top: 62px;
+  left: 72px;
+  padding: 10px;
+  flex-direction: column;
+  row-gap: 8px;
+  border-radius: 6px;
+  background-color: #17212e;
+}
+
+// A checkbox that emits `{ name, value }` when changed.
+def toggle {
+  input event = "";
+  input checked = false;
+  layout checkbox {
+    value: $checked;
+    class checked if $value;
+    on changed { emit { name: $event, value: $value }; }
+    with p if $value { text: "x"; }
+  }
 }
 
 def icon-button {
@@ -622,6 +663,49 @@ layout div {
       active: $tool == "cone";
       on click { emit { name: "tool", value: "cone" }; }
     }
+    with div { class rail-divider; }
+    with icon-button {
+      icon: "slab";
+      tip: "Slab";
+      tip-right: true;
+      active: $tool == "slab";
+      on click { emit { name: "tool", value: "slab" }; }
+    }
+    with icon-button {
+      icon: "ramp";
+      tip: "Ramp";
+      tip-right: true;
+      active: $tool == "ramp";
+      on click { emit { name: "tool", value: "ramp" }; }
+    }
+    with icon-button {
+      icon: "edge";
+      tip: "Edge";
+      tip-right: true;
+      active: $tool == "edge";
+      on click { emit { name: "tool", value: "edge" }; }
+    }
+    with icon-button {
+      icon: "corner";
+      tip: "Corner";
+      tip-right: true;
+      active: $tool == "corner";
+      on click { emit { name: "tool", value: "corner" }; }
+    }
+    with icon-button {
+      icon: "stairs";
+      tip: "Stairs";
+      tip-right: true;
+      active: $tool == "stairs";
+      on click { emit { name: "tool", value: "stairs" }; }
+    }
+    with icon-button {
+      icon: "composite";
+      tip: "Composite: add a block to the clicked cell";
+      tip-right: true;
+      active: $tool == "composite";
+      on click { emit { name: "tool", value: "composite" }; }
+    }
     with div if $tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone" {
       flex-direction: column;
       row-gap: 2px;
@@ -650,6 +734,83 @@ layout div {
     }
   }
 
+  // The settings of the shape block tools.
+  with div if $world-open && $dialog == "" && $tool == "slab" {
+    class shape-panel;
+    with setting {
+      label: "Height (eighths)";
+      with number-spinner { name: "slab-height"; value: $slab-height; min: 1; max: 8; }
+    }
+    with setting {
+      label: "Centered";
+      with toggle { event: "slab-centered"; checked: $slab-centered; }
+    }
+  }
+  with div if $world-open && $dialog == "" && $tool == "ramp" {
+    class shape-panel;
+    with setting {
+      label: "Start height (eighths)";
+      with number-spinner { name: "ramp-start"; value: $ramp-start; min: 1; max: 8; }
+    }
+    with setting {
+      label: "End height (eighths)";
+      with number-spinner { name: "ramp-end"; value: $ramp-end; min: 1; max: 8; }
+    }
+  }
+  with div if $world-open && $dialog == "" && $tool == "edge" {
+    class shape-panel;
+    with setting {
+      label: "Thickness (sixteenths)";
+      with number-spinner { name: "edge-thickness"; value: $edge-thickness; min: 1; max: 16; }
+    }
+    with setting {
+      label: "Middle of the face";
+      with toggle { event: "edge-face"; checked: $edge-face; }
+    }
+    with setting {
+      label: "Middle of the block";
+      with toggle { event: "edge-center"; checked: $edge-center; }
+    }
+  }
+  with div if $world-open && $dialog == "" && $tool == "corner" {
+    class shape-panel;
+    with setting {
+      label: "Size (sixteenths)";
+      with number-spinner { name: "corner-thickness"; value: $corner-thickness; min: 1; max: 16; }
+    }
+    with setting {
+      label: "Middle of the edge";
+      with toggle { event: "corner-edge"; checked: $corner-edge; }
+    }
+    with setting {
+      label: "Middle of the face";
+      with toggle { event: "corner-face"; checked: $corner-face; }
+    }
+    with setting {
+      label: "Middle of the block";
+      with toggle { event: "corner-center"; checked: $corner-center; }
+    }
+  }
+  with div if $world-open && $dialog == "" && $tool == "stairs" {
+    class shape-panel;
+    with setting {
+      label: "Steps";
+      with dropdown {
+        name: "stairs-steps";
+        options: ["2", "3", "4", "6"];
+        value: $stairs-steps;
+      }
+    }
+    with setting {
+      label: "Inside corner";
+      with toggle { event: "stairs-inner"; checked: $stairs-inner; }
+    }
+    with setting {
+      label: "Outside corner";
+      with toggle { event: "stairs-outer"; checked: $stairs-outer; }
+    }
+  }
+
   // What happened last, and the mouse controls.
   with div {
     class statusbar;
@@ -667,6 +828,10 @@ layout div {
         then "Drag to draw  |  Click: continue  |  [ ]: thickness  |  Scroll: far end height  |  Ctrl+scroll: both ends  |  Shift: erase"
         else if $world-open && ($tool == "cube" || $tool == "sphere" || $tool == "cylinder" || $tool == "cone")
         then "Drag to draw  |  Scroll while dragging: height  |  Shift: erase  |  Right drag: pan  |  Middle drag: orbit"
+        else if $world-open && ($tool == "slab" || $tool == "ramp" || $tool == "edge" || $tool == "corner" || $tool == "stairs")
+        then "Click: place on the face  |  Ctrl+click: resize  |  R / Shift+R / Ctrl+R: turn around Y / X / Z  |  Shift: erase"
+        else if $world-open && $tool == "composite"
+        then "Click: add the block to the cell  |  R / Shift+R / Ctrl+R: turn around Y / X / Z  |  Shift: erase"
         else if $world-open && $layer == "markers" && $schematic-open
         then "Click: mark a cell  |  Shift: unmark  |  Right drag: pan  |  Middle drag: orbit  |  Scroll: zoom"
         else if $world-open

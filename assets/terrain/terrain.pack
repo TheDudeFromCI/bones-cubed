@@ -4,6 +4,11 @@ Pack(
     blocks: [
         "<block:terrain:air>",
         "<block:terrain:dirt>",
+        "<block:terrain:dirt_corner>",
+        "<block:terrain:dirt_edge>",
+        "<block:terrain:dirt_ramp>",
+        "<block:terrain:dirt_slab>",
+        "<block:terrain:dirt_stairs>",
         "<block:terrain:grass>",
         "<block:terrain:vase>",
     ],

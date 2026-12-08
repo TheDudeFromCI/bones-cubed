@@ -17,7 +17,10 @@ pub const BUILTIN_PACK_PATH: &str = "embedded://bones3/bones3.pack";
 /// Asset path of `<block:bones3:air>`.
 pub const AIR_PATH: &str = "embedded://bones3/blocks/air.block";
 
-const FILES: [(&str, &[u8]); 2] = [
+/// Asset path of `<block:bones3:composite>`.
+pub const COMPOSITE_PATH: &str = "embedded://bones3/blocks/composite.block";
+
+const FILES: [(&str, &[u8]); 3] = [
     (
         "bones3/bones3.pack",
         include_bytes!("../assets/bones3/bones3.pack"),
@@ -25,6 +28,10 @@ const FILES: [(&str, &[u8]); 2] = [
     (
         "bones3/blocks/air.block",
         include_bytes!("../assets/bones3/blocks/air.block"),
+    ),
+    (
+        "bones3/blocks/composite.block",
+        include_bytes!("../assets/bones3/blocks/composite.block"),
     ),
 ];
 
@@ -35,6 +42,7 @@ const FILES: [(&str, &[u8]); 2] = [
 pub struct BuiltinContent {
     pack: Handle<Pack>,
     air: Handle<Block>,
+    composite: Handle<Block>,
 }
 
 impl BuiltinContent {
@@ -46,6 +54,13 @@ impl BuiltinContent {
     /// `<block:bones3:air>`, an empty block.
     pub fn air(&self) -> &Handle<Block> {
         &self.air
+    }
+
+    /// `<block:bones3:composite>`, the block for cells that hold several
+    /// blocks. Its state is an index into its chunk's compositions; see
+    /// [`BChunk::compositions`](crate::chunk::BChunk::compositions).
+    pub fn composite(&self) -> &Handle<Block> {
+        &self.composite
     }
 }
 
@@ -63,5 +78,6 @@ fn load_builtin_content(server: Res<AssetServer>, mut commands: Commands) {
     commands.insert_resource(BuiltinContent {
         pack: server.load(BUILTIN_PACK_PATH),
         air: server.load(AIR_PATH),
+        composite: server.load(COMPOSITE_PATH),
     });
 }

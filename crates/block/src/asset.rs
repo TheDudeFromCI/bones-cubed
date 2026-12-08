@@ -19,7 +19,9 @@ use crate::models;
 use crate::models::BlockModel;
 #[cfg(feature = "render")]
 use crate::models::culling::Culling;
+use crate::models::culling::FaceOcclusionShape;
 use crate::rotation::{BlockRotation, RotationAxis};
+use crate::shape::{ShapeKind, ShapeProperties, rotation_bits, with_rotation_bits};
 
 /// An asset that defines the properties of a block type.
 #[derive(Debug, Clone, Asset, TypePath)]
@@ -83,6 +85,58 @@ impl Block {
         self.rotation.around(state, axis)
     }
 
+    /// The chunk directions of this block's local X, Y and Z axes (right,
+    /// up and front) for a state. Fixed blocks always use the chunk axes.
+    pub fn basis(&self, state: u16) -> [IVec3; 3] {
+        self.rotation.basis(state)
+    }
+
+    /// The first orientation of this block's rotation mode whose local up
+    /// points along `up`, keeping the shape properties of `state`. Returns
+    /// `state` unchanged if no orientation points that way.
+    pub fn facing(&self, state: u16, up: IVec3) -> u16 {
+        let mut candidate = with_rotation_bits(state, 0);
+        for _ in 0 .. 24 {
+            if self.basis(candidate)[1] == up {
+                return candidate;
+            }
+            candidate = self.rotate(candidate);
+            if rotation_bits(candidate) == 0 {
+                break;
+            }
+        }
+        state
+    }
+
+    /// The kind of shape this block has, if its model is a shape.
+    pub fn shape_kind(&self) -> Option<ShapeKind> {
+        self.model.shape_kind()
+    }
+
+    /// The shape properties stored in a state, if this block is a shape.
+    pub fn shape(&self, state: u16) -> Option<ShapeProperties> {
+        self.shape_kind()
+            .map(|kind| ShapeProperties::from_state(kind, state))
+    }
+
+    /// Whether this is a composite block, whose state indexes its chunk's
+    /// list of compositions.
+    pub fn is_composite(&self) -> bool {
+        self.model.is_composite()
+    }
+
+    /// How this block's face pointing along `direction`, in chunk axes,
+    /// occludes the adjacent block.
+    pub fn occludes(&self, state: u16, direction: IVec3) -> FaceOcclusionShape {
+        let [right, up, front] = self.basis(state);
+        let local = IVec3::new(
+            right.dot(direction),
+            up.dot(direction),
+            front.dot(direction),
+        );
+        self.model.occludes(state, local)
+    }
+
     /// Appends a block instance's mesh at the cell's minimum corner,
     /// rotating around its center. Culling flags use chunk axes.
     #[cfg(feature = "render")]
@@ -94,7 +148,10 @@ impl Block {
         mesh: &mut TerrainMesh,
     ) {
         let mut transform = Transform::from_translation(origin);
-        if state != 0 && self.rotation != BlockRotation::Fixed && !self.model.is_empty() {
+        if rotation_bits(state) != 0
+            && self.rotation != BlockRotation::Fixed
+            && !self.model.is_empty()
+        {
             let [right, up, front] = self.rotation.basis(state);
             let orientation = Quat::from_mat3(&Mat3::from_cols(
                 right.as_vec3(),
@@ -106,7 +163,7 @@ impl Block {
             transform.rotation = orientation;
             culling = culling.to_local(right, up, front);
         }
-        self.model.append_model(culling, transform, mesh);
+        self.model.append_model(state, culling, transform, mesh);
     }
 
     /// Returns whether this block is marked solid.
@@ -149,23 +206,39 @@ impl AssetLoader for BlockAssetLoader {
             .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES)
             .from_bytes(&bytes)?;
 
-        let shape = match layout.model {
-            BlockModelLayout::Empty => BlockModel::Empty,
+        let shape = match layout.model.into_shape() {
             #[cfg(feature = "render")]
-            BlockModelLayout::Cube(properties) => models::cube::load(properties, ctx).await?,
-            #[cfg(feature = "render")]
-            BlockModelLayout::Custom(properties) => models::custom::load(properties, ctx).await?,
+            Ok((kind, properties)) => match models::cube::load(properties, ctx).await? {
+                BlockModel::Cube(properties) => BlockModel::Shape(kind, properties),
+                _ => unreachable!("cube::load returns a cube model"),
+            },
             #[cfg(not(feature = "render"))]
-            BlockModelLayout::Cube(properties) => {
+            Ok((kind, properties)) => {
                 properties.tileset.resolve(ctx, ContentKind::Tileset)?;
-                BlockModel::Cube()
+                BlockModel::Shape(kind)
             }
-            #[cfg(not(feature = "render"))]
-            BlockModelLayout::Custom(properties) => {
-                properties.tileset.resolve(ctx, ContentKind::Tileset)?;
-                properties.model.resolve(ctx, ContentKind::Model)?;
-                BlockModel::Custom()
-            }
+            Err(BlockModelLayout::Composite) => BlockModel::Composite,
+            Err(model) => match model {
+                BlockModelLayout::Empty => BlockModel::Empty,
+                #[cfg(feature = "render")]
+                BlockModelLayout::Cube(properties) => models::cube::load(properties, ctx).await?,
+                #[cfg(feature = "render")]
+                BlockModelLayout::Custom(properties) => {
+                    models::custom::load(properties, ctx).await?
+                }
+                #[cfg(not(feature = "render"))]
+                BlockModelLayout::Cube(properties) => {
+                    properties.tileset.resolve(ctx, ContentKind::Tileset)?;
+                    BlockModel::Cube()
+                }
+                #[cfg(not(feature = "render"))]
+                BlockModelLayout::Custom(properties) => {
+                    properties.tileset.resolve(ctx, ContentKind::Tileset)?;
+                    properties.model.resolve(ctx, ContentKind::Model)?;
+                    BlockModel::Custom()
+                }
+                _ => unreachable!("shapes and composites are handled above"),
+            },
         };
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());

@@ -1328,22 +1328,31 @@ pub(super) fn snapshot(
             } else {
                 (block, state)
             };
-            let entry = (block.id(), state);
-            let key = match keys.get(&entry) {
-                Some(&key) => key,
-                None => {
-                    let key = palette.len() as u16;
-                    palette.push((content_id(registry, block)?, state));
-                    keys.insert(entry, key);
-                    key
-                }
-            };
-            cells.push(key);
+            cells.push(palette_key(
+                registry,
+                &mut palette,
+                &mut keys,
+                block,
+                state,
+            )?);
+        }
+        // Saved whole and in order, so composite states stay valid.
+        let mut compositions = Vec::with_capacity(chunk.compositions().len());
+        for parts in chunk.compositions() {
+            compositions.push(
+                parts
+                    .iter()
+                    .map(|(block, state)| {
+                        palette_key(registry, &mut palette, &mut keys, block, *state)
+                    })
+                    .collect::<Result<_>>()?,
+            );
         }
         chunks.push(ChunkRow {
             pos,
             palette,
             cells,
+            compositions,
         });
     }
 
@@ -1372,6 +1381,27 @@ pub(super) fn snapshot(
         },
         entities,
     ))
+}
+
+/// The palette index of a block and state, adding them if they are new.
+fn palette_key(
+    registry: &ContentRegistry,
+    palette: &mut Vec<(ContentId, u16)>,
+    keys: &mut HashMap<(AssetId<Block>, u16), u16>,
+    block: &Handle<Block>,
+    state: u16,
+) -> Result<u16> {
+    let entry = (block.id(), state);
+    if let Some(&key) = keys.get(&entry) {
+        return Ok(key);
+    }
+    if palette.len() >= usize::from(u16::MAX) + 1 {
+        return Err(WorldFileError::Invalid("chunk palette is full"));
+    }
+    let key = palette.len() as u16;
+    palette.push((content_id(registry, block)?, state));
+    keys.insert(entry, key);
+    Ok(key)
 }
 
 fn snapshot_manifest(
@@ -1593,6 +1623,18 @@ pub(super) fn prepare_chunk(
         let (block, state) = &palette[usize::from(key)];
         loaded.set_block_with_state_unchecked(local, block, *state);
     }
+    loaded.set_compositions_unchecked(
+        chunk
+            .compositions
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|&part| palette[usize::from(part)].clone())
+                    .collect()
+            })
+            .collect(),
+    );
     Ok(Some((loaded, free, fixed)))
 }
 

@@ -91,13 +91,19 @@ and clipboard read them.
 With `render` enabled, a block edit follows this path.
 
 1. `BChunkWriterInner::set_block_with_state` stores the handle and state and
-   recalculates culling for the block and its six neighbours. It looks up
+   recalculates culling for the block and its six neighbours. A neighbour's
+   face hides the block only if its shape, at its state, covers the whole
+   face; a composite covers it if any of its parts does. It looks up
    neighbours across chunk borders in the parent `BWorld` and marks affected
    rendered chunks dirty.
 2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
+   including the parts of its compositions,
    then marks the chunk with `NeedsRemesh`.
 3. `remesh_chunks` rebuilds marked chunks in parallel. Each block appends
    geometry at its state's orientation to the `TerrainMesh` of its tileset.
+   Shapes build their boxes or ramp from the state's property bits. A
+   composite cell appends every part of its composition, each with its own
+   state and the cell's culling.
    Each tileset's mesh goes on a `ChunkSubMesh` child entity with
    `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
    geometry in the chunk.
@@ -108,6 +114,11 @@ With `render` enabled, a block edit follows this path.
 ## Known limitations
 
 - Custom block geometry is static and skips per-face culling.
+- A chunk's composition list only grows. Compositions no cell uses any more
+  stay in it, and are saved with it, until the chunk is rebuilt. A chunk holds
+  at most 65536 compositions.
+- Turning or mirroring a schematic moves cells but does not turn their block
+  states, so rotated blocks and shapes keep their stored orientation.
 - There is no greedy meshing. Each visible cube face contributes one quad.
 - Each edit queue runs at most one edit, undo or redo per frame, so commands
   from fixed actor edits apply before the next one. Chunk edits use the same
@@ -162,12 +173,12 @@ chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 4. The version also appears in `PRAGMA user_version`. Versions 1 through 3 are migrated when they open. |
+| `meta` | Single row with format version 5. The version also appears in `PRAGMA user_version`. Versions 1 through 4 are migrated when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
-| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. |
+| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 5) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
 | `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, and a JSON object of registered gameplay state. |
 
 The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load

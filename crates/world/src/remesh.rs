@@ -102,7 +102,7 @@ pub(super) fn find_dirty_chunks(
                 .any(|&id| blocks.contains(id))
         {
             if chunk
-                .unique_block_types()
+                .referenced_block_types()
                 .any(|block_type| blocks.get(block_type).is_none())
             {
                 // Blocks are still loading. Wait until the next frame to check
@@ -197,9 +197,22 @@ pub(super) fn remesh_chunks(
                                 culling = chunk_culling.get_culling(pos);
                             }
 
-                            let model = block.model();
+                            if block.is_composite() {
+                                // Each part shares the cell's culling.
+                                let parts = chunk.composition(state).unwrap_or_default();
+                                for (part, part_state) in parts {
+                                    let Some(part) = blocks.get(part) else {
+                                        continue;
+                                    };
+                                    if let Some(tileset) = part.model().tileset() {
+                                        let mesh = meshes.get(tileset);
+                                        part.append_mesh(*part_state, culling, pos.as_vec3(), mesh);
+                                    }
+                                }
+                                continue;
+                            }
 
-                            let Some(tileset) = model.tileset() else {
+                            let Some(tileset) = block.model().tileset() else {
                                 continue;
                             };
 
@@ -359,6 +372,65 @@ mod tests {
             .get::<BChunkCulling>(chunk)
             .unwrap()
             .get_culling(pos)
+    }
+
+    #[test]
+    fn shapes_cull_by_state_and_composites_mesh_every_part() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::BlockRotation;
+        use bones_cubed_block::shape::{ShapeKind, ShapeProperties, Slab};
+
+        let (mut app, parent, air, solid) = setup();
+        let BlockModel::Cube(cube) = cube_model() else {
+            unreachable!()
+        };
+        let mut blocks = app.world_mut().resource_mut::<Assets<Block>>();
+        let slab = blocks.add(
+            Block::new("Slab", BlockModel::Shape(ShapeKind::Slab, cube))
+                .with_rotation(BlockRotation::Full),
+        );
+        let composite = blocks.add(Block::new("Composite", BlockModel::Composite));
+        let bottom = LocalPos::new(4, 4, 4);
+        let middle = LocalPos::new(4, 5, 4);
+        let chunk = spawn_chunk(&mut app, parent, ChunkPos::default(), bottom, &air, &solid);
+        let thin = ShapeProperties::Slab(Slab::default()).apply(0);
+        let set = |app: &mut App, pos, block: &Handle<Block>, state| {
+            let block = block.clone();
+            app.world_mut()
+                .run_system_once(move |mut writer: BChunkWriter| {
+                    writer
+                        .chunk_mut(chunk)
+                        .unwrap()
+                        .set_block_with_state(pos, &block, state);
+                })
+                .unwrap();
+            app.update();
+        };
+        set(&mut app, middle, &slab, thin);
+        // The slab's bottom covers the cube's top, but its top is open.
+        assert_eq!(culling(&app, chunk, bottom), Culling::POS_Y);
+        assert_eq!(culling(&app, chunk, middle), Culling::NEG_Y);
+        // 5 cube faces, and 5 slab faces.
+        assert_eq!(face_count(&app, chunk), 10);
+
+        // Turned upside down, the slab rests against the top of its cell.
+        let blocks = app.world().resource::<Assets<Block>>();
+        let flipped = blocks.get(&slab).unwrap().facing(thin, IVec3::NEG_Y);
+        set(&mut app, middle, &slab, flipped);
+        assert_eq!(culling(&app, chunk, bottom), Culling::empty());
+        assert_eq!(face_count(&app, chunk), 12);
+
+        // Both slabs in one composite cell: the bottom one covers the cube
+        // again, and every part is meshed.
+        let index = app
+            .world_mut()
+            .get_mut::<BChunk>(chunk)
+            .unwrap()
+            .add_composition(vec![(slab.clone(), thin), (slab.clone(), flipped)])
+            .unwrap();
+        set(&mut app, middle, &composite, index);
+        assert_eq!(culling(&app, chunk, bottom), Culling::POS_Y);
+        assert_eq!(face_count(&app, chunk), 5 + 5 + 6);
     }
 
     #[test]

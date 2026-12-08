@@ -181,8 +181,9 @@ pub(crate) fn build_palette(
             let Some(asset) = blocks.get(&block) else {
                 continue;
             };
-            // Air and other empty blocks are what the eraser leaves.
-            if !fixed && asset.model().is_empty() {
+            // Air and other empty blocks are what the eraser leaves. The
+            // composite block is made by the composite tool.
+            if !fixed && (asset.model().is_empty() || asset.is_composite()) {
                 continue;
             }
             entries.push(PaletteEntry {

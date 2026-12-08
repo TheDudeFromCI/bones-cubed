@@ -4,5 +4,6 @@ Pack(
     description: "Content built into Bones³.",
     blocks: [
         "<block:bones3:air>",
+        "<block:bones3:composite>",
     ],
 )

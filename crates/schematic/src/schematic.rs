@@ -44,6 +44,9 @@ pub struct Schematic {
     cells: Vec<u16>,
     markers: Vec<Option<SchematicMarker>>,
     actors: Vec<ActorConstructor>,
+    /// Like a chunk's compositions: a composite block's state is an index
+    /// into this list.
+    compositions: Vec<Vec<(Handle<Block>, u16)>>,
 }
 
 impl Asset for Schematic {}
@@ -51,6 +54,9 @@ impl Asset for Schematic {}
 impl VisitAssetDependencies for Schematic {
     fn visit_dependencies(&self, visit: &mut impl FnMut(UntypedAssetId)) {
         for block in &self.palette {
+            visit(block.id().untyped());
+        }
+        for (block, _) in self.compositions.iter().flatten() {
             visit(block.id().untyped());
         }
         for actor in &self.actors {
@@ -74,7 +80,34 @@ impl Schematic {
             cells: vec![0; cells],
             markers: vec![None; cells],
             actors: Vec::new(),
+            compositions: Vec::new(),
         }
+    }
+
+    /// The schematic's compositions. A cell holding the composite block
+    /// (`<block:bones3:composite>`) shows the composition its state points
+    /// to.
+    pub fn compositions(&self) -> &[Vec<(Handle<Block>, u16)>] {
+        &self.compositions
+    }
+
+    /// The parts of one composition.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.compositions.get(usize::from(index)).map(Vec::as_slice)
+    }
+
+    /// Adds a composition, or finds an equal one, and returns the state for
+    /// a composite block that shows it. Returns `None` when the list has
+    /// 65536 entries.
+    pub fn add_composition(&mut self, parts: Vec<(Handle<Block>, u16)>) -> Option<u16> {
+        if let Some(index) = self.compositions.iter().position(|c| *c == parts) {
+            return Some(index as u16);
+        }
+        if self.compositions.len() >= MAX_PALETTE {
+            return None;
+        }
+        self.compositions.push(parts);
+        Some((self.compositions.len() - 1) as u16)
     }
 
     /// The number of cells along each axis.
@@ -256,6 +289,7 @@ impl Schematic {
             cells: self.cells.clone(),
             markers: self.markers.clone(),
             actors: Vec::new(),
+            compositions: self.compositions.clone(),
         };
         for (pos, _, marker) in self.cells() {
             let from = self.index(pos).unwrap();
@@ -335,26 +369,40 @@ impl Schematic {
     /// and the version of every pack they come from. Unused palette entries
     /// are left out.
     pub fn to_file(&self, registry: &ContentRegistry) -> Result<SchematicFile, SchematicError> {
-        let mut used = vec![None; self.palette.len()];
-        let mut palette = Vec::new();
+        let mut palette: Vec<ContentId> = Vec::new();
         let mut states = Vec::new();
+        let mut entries = HashMap::new();
+        let mut entry = |block: &Handle<Block>, state: u16| -> Result<u16, SchematicError> {
+            if let Some(&index) = entries.get(&(block.id(), state)) {
+                return Ok(index);
+            }
+            if palette.len() >= MAX_PALETTE {
+                return Err(SchematicError::Invalid(
+                    "the palette must have 1 to 65536 entries".into(),
+                ));
+            }
+            let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
+            palette.push(id.clone());
+            states.push(state);
+            let index = (palette.len() - 1) as u16;
+            entries.insert((block.id(), state), index);
+            Ok(index)
+        };
         let mut cells = Vec::with_capacity(self.cells.len());
         for &cell in &self.cells {
-            let entry = &mut used[usize::from(cell)];
-            let index = match *entry {
-                Some(index) => index,
-                None => {
-                    let block = &self.palette[usize::from(cell)];
-                    let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
-                    palette.push(id.clone());
-                    states.push(self.states[usize::from(cell)]);
-                    let index = (palette.len() - 1) as u16;
-                    *entry = Some(index);
-                    index
-                }
-            };
-            cells.push(index);
+            let cell = usize::from(cell);
+            cells.push(entry(&self.palette[cell], self.states[cell])?);
         }
+        let compositions = self
+            .compositions
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|(block, state)| entry(block, *state))
+                    .collect()
+            })
+            .collect::<Result<Vec<Vec<u16>>, SchematicError>>()?;
         let actors = self
             .actors
             .iter()
@@ -389,6 +437,7 @@ impl Schematic {
             cells,
             markers: self.markers.clone(),
             actors,
+            compositions,
         })
     }
 
@@ -463,7 +512,7 @@ impl Schematic {
             .collect();
         Self {
             size: file.size,
-            palette,
+            palette: palette.clone(),
             states: file.states.clone(),
             lookup,
             cells: file
@@ -473,6 +522,19 @@ impl Schematic {
                 .collect(),
             markers: file.markers.clone(),
             actors,
+            compositions: file
+                .compositions
+                .iter()
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .map(|&part| {
+                            let part = usize::from(part);
+                            (palette[part].clone(), file.states[part])
+                        })
+                        .collect()
+                })
+                .collect(),
         }
     }
 }
