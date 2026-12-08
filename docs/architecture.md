@@ -105,8 +105,10 @@ With `render` enabled, a block edit follows this path.
    composite cell meshes every part of its composition, each with its own
    state and the cell's culling, into a mesh of its own. Each later part
    then cuts the faces it covers in the same plane out of the earlier parts
-   (`TerrainMesh::slice_under`), and the parts are appended to their
-   tilesets' meshes.
+   (`TerrainMesh::slice_under`). `TerrainMesh::close_seams` then welds
+   nearby vertices and splits every triangle with another part's corner
+   inside one of its edges, so the cuts leave no T-junction cracks. The
+   parts are appended to their tilesets' meshes.
    Each tileset's mesh goes on a `ChunkSubMesh` child entity with
    `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
    geometry in the chunk.

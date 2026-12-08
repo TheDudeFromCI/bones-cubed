@@ -175,7 +175,9 @@ parts, and each part keeps its own state.
 The order of the list matters: later parts are drawn over earlier ones.
 Where a later part has a face in the same plane as an earlier part's face,
 facing the same way, the mesher cuts the covered piece out of the earlier
-face, so the two faces do not flicker against each other. A floor slab
+face, so the two faces do not flicker against each other. Triangles along
+the cut get vertices where the cut meets their edges, so no cracks open
+between the parts. A floor slab
 listed before a wall slab on the same edge loses its edge under the wall's
 face; listed after it, the floor's edge shows over the foot of the wall.
 List a glass pane before the window frame that crosses it, so the frame

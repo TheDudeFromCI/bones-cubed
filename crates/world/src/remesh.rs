@@ -295,7 +295,9 @@ impl TilesetMeshesMap {
 /// are drawn over earlier ones: where a later part has a face in the same
 /// plane as an earlier part's face, facing the same way, the earlier part's
 /// face is cut away under it, so the two never fight over which is in front.
-/// Parts without a tileset are left out.
+/// The parts then get vertices wherever another part's corner lies inside one
+/// of their edges, so the cuts leave no cracks. Parts without a tileset are
+/// left out.
 fn mesh_composite<'a>(
     parts: &[(&'a Block, u16)],
     culling: Culling,
@@ -317,6 +319,10 @@ fn mesh_composite<'a>(
             mesh.slice_under(cover);
         }
     }
+    // The cuts end inside the edges of the triangles around them; give those
+    // triangles vertices there too, so no cracks open along the cuts.
+    let mut parts: Vec<&mut TerrainMesh> = meshes.iter_mut().map(|(_, mesh)| mesh).collect();
+    TerrainMesh::close_seams(&mut parts);
     meshes
 }
 

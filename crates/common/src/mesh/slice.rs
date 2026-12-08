@@ -23,6 +23,10 @@ const EDGE_DISTANCE: f32 = 1e-5;
 /// Pieces of triangles smaller than this, in square units, are dropped.
 const MIN_AREA: f32 = 1e-8;
 
+/// How close two vertices must be to be welded into one position, and how
+/// close a vertex must be to an edge to be inserted into it.
+const WELD_DISTANCE: f32 = 1e-4;
+
 /// A triangle of a covering mesh, in 3D.
 struct Cover {
     corners: [Vec3; 3],
@@ -112,7 +116,120 @@ pub(super) fn slice(mesh: &mut TerrainMesh, cover: &TerrainMesh) {
     }
 }
 
+/// Closes the cracks where meshes meet at T-junctions: places where a corner
+/// of one triangle lies inside an edge of another. Rounding leaves gaps
+/// along such edges, which show as flickering pixels of whatever is behind.
+///
+/// First, vertices of all the meshes that are within [`WELD_DISTANCE`] of an
+/// earlier one move to exactly its position, so that the corners slicing
+/// made on both sides of a cut are in the same place. Then every triangle
+/// with a vertex inside one of its edges is split there: the triangle is
+/// fanned out from a new vertex at its center to its corners and the
+/// inserted points, so that no new triangle is a sliver. New vertices blend
+/// the attributes of the corners around them.
+pub(super) fn close_seams(meshes: &mut [&mut TerrainMesh]) {
+    let mut points: Vec<Vec3> = Vec::new();
+    for mesh in meshes.iter_mut() {
+        for position in &mut mesh.positions {
+            let point = Vec3::from(*position);
+            match points
+                .iter()
+                .find(|other| other.distance_squared(point) <= WELD_DISTANCE * WELD_DISTANCE)
+            {
+                Some(other) => *position = other.to_array(),
+                None => points.push(point),
+            }
+        }
+    }
+
+    for mesh in meshes.iter_mut() {
+        let old = std::mem::take(&mut mesh.indices);
+        for triangle in old.chunks_exact(3) {
+            let indices = [triangle[0], triangle[1], triangle[2]].map(|i| i as usize);
+            let corners = indices.map(|i| Vec3::from(mesh.positions[i]));
+            // Each edge's inserted points, as weights along the edge.
+            let inserted = [0, 1, 2].map(|edge| {
+                let (a, b) = (corners[edge], corners[(edge + 1) % 3]);
+                let mut along: Vec<f32> = points
+                    .iter()
+                    .filter_map(|&point| inside_edge(a, b, point))
+                    .collect();
+                along.sort_by(f32::total_cmp);
+                along.dedup();
+                along
+            });
+            if face_normal(corners).is_none() || inserted.iter().all(Vec::is_empty) {
+                mesh.indices.extend_from_slice(triangle);
+                continue;
+            }
+
+            // The corners and inserted points in winding order. The points
+            // are placed exactly where the other vertex is.
+            let mut ring = Vec::new();
+            for edge in 0 .. 3 {
+                let next = (edge + 1) % 3;
+                ring.push(triangle[edge]);
+                for &t in &inserted[edge] {
+                    let mut weights = [0.0; 3];
+                    weights[edge] = 1.0 - t;
+                    weights[next] = t;
+                    let position = corners[edge].lerp(corners[next], t);
+                    let snapped = points
+                        .iter()
+                        .copied()
+                        .min_by(|p, q| {
+                            p.distance_squared(position)
+                                .total_cmp(&q.distance_squared(position))
+                        })
+                        .unwrap_or(position);
+                    ring.push(mesh.push_vertex_blend(indices, weights, snapped));
+                }
+            }
+            let center = (corners[0] + corners[1] + corners[2]) / 3.0;
+            let center = mesh.push_vertex_blend(indices, [1.0 / 3.0; 3], center);
+            for i in 0 .. ring.len() {
+                mesh.indices
+                    .extend([center, ring[i], ring[(i + 1) % ring.len()]]);
+            }
+        }
+    }
+}
+
+/// How far along the edge from `a` to `b` the point is, from 0 to 1, if it
+/// lies on the edge and is not one of its ends.
+fn inside_edge(a: Vec3, b: Vec3, point: Vec3) -> Option<f32> {
+    let edge = b - a;
+    let length = edge.length();
+    if length <= 2.0 * WELD_DISTANCE {
+        return None;
+    }
+    let along = (point - a).dot(edge) / length;
+    let off = (point - a - edge * (along / length)).length();
+    (off <= WELD_DISTANCE && along > WELD_DISTANCE && along < length - WELD_DISTANCE)
+        .then(|| along / length)
+}
+
 impl TerrainMesh {
+    /// Adds a vertex at `position` blending three of this mesh's vertices,
+    /// and returns its index.
+    fn push_vertex_blend(&mut self, indices: [usize; 3], weights: [f32; 3], position: Vec3) -> u32 {
+        let from = self.clone_vertices(indices);
+        self.push_blend(&from, [0, 1, 2], weights, position)
+    }
+
+    /// A mesh of copies of three of this mesh's vertices, without triangles.
+    fn clone_vertices(&self, indices: [usize; 3]) -> Self {
+        let mut out = Self::default();
+        for i in indices {
+            out.positions.push(self.positions[i]);
+            out.uvs.push(self.uvs[i]);
+            out.layers.push(self.layers[i]);
+            out.normals.push(self.normals[i]);
+            out.colors.push(self.colors[i]);
+        }
+        out
+    }
+
     /// Copies three vertices of `from` as a new triangle.
     fn copy_vertices(&mut self, from: &Self, indices: [usize; 3]) {
         for i in indices {
@@ -397,6 +514,68 @@ mod tests {
                 .map(|i| Vec3::from(lower.positions[i as usize]));
             assert!((b - a).cross(c - a).z < 0.0);
         }
+    }
+
+    /// Whether any vertex of the meshes lies inside an edge of a triangle.
+    fn has_t_junction(meshes: &[&TerrainMesh]) -> bool {
+        let points: Vec<Vec3> = meshes
+            .iter()
+            .flat_map(|mesh| mesh.positions.iter().map(|&p| Vec3::from(p)))
+            .collect();
+        meshes.iter().any(|mesh| {
+            mesh.indices.chunks_exact(3).any(|t| {
+                let corners = [t[0], t[1], t[2]].map(|i| Vec3::from(mesh.positions[i as usize]));
+                (0 .. 3).any(|edge| {
+                    let (a, b) = (corners[edge], corners[(edge + 1) % 3]);
+                    points.iter().any(|&p| inside_edge(a, b, p).is_some())
+                })
+            })
+        })
+    }
+
+    #[test]
+    fn seams_get_a_vertex_on_both_sides() {
+        // A hole cut in a square: its corners lie inside the square's
+        // diagonal and the edges of the cover, and the cut points on the
+        // diagonal are made twice, once for each half of the square.
+        let mut lower = square(Vec2::ZERO, Vec2::ONE, 0.5, Vec3::Z);
+        let mut upper = square(Vec2::splat(0.3), Vec2::splat(0.6), 0.5, Vec3::Z);
+        slice(&mut lower, &upper);
+        assert!(has_t_junction(&[&lower, &upper]));
+        let (lower_area, upper_area) = (total_area(&lower), total_area(&upper));
+        close_seams(&mut [&mut lower, &mut upper]);
+        assert!(!has_t_junction(&[&lower, &upper]));
+        assert!((total_area(&lower) - lower_area).abs() < 1e-5);
+        assert!((total_area(&upper) - upper_area).abs() < 1e-5);
+        for mesh in [&lower, &upper] {
+            for triangle in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
+                    .map(|i| Vec3::from(mesh.positions[i as usize]));
+                // Still facing +Z, with no slivers.
+                assert!((b - a).cross(c - a).z > MIN_AREA);
+            }
+            // Texture coordinates still follow the position.
+            for (position, uv) in mesh.positions.iter().zip(&mesh.uvs) {
+                assert!((position[0] - uv[0]).abs() < 1e-4 && (position[1] - uv[1]).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn a_corner_on_a_neighbours_edge_splits_it() {
+        let mut big = square(Vec2::ZERO, Vec2::ONE, 0.0, Vec3::Z);
+        let mut small = square(Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.5), 0.0, Vec3::Z);
+        assert!(has_t_junction(&[&big, &small]));
+        close_seams(&mut [&mut big, &mut small]);
+        assert!(!has_t_junction(&[&big, &small]));
+        assert!((total_area(&big) - 1.0).abs() < 1e-5);
+        assert_eq!(small.tri_count(), 2);
+        // Nothing to fix leaves the meshes alone.
+        let mut alone = square(Vec2::ZERO, Vec2::ONE, 0.0, Vec3::Z);
+        let before = alone.clone();
+        close_seams(&mut [&mut alone]);
+        assert_eq!(alone.indices, before.indices);
+        assert_eq!(alone.positions, before.positions);
     }
 
     #[test]

@@ -136,9 +136,21 @@ impl TerrainMesh {
     /// Drawing both meshes then shows `cover` on top, without the two
     /// fighting over which is in front. Faces count as in the same plane
     /// when they are within a thousandth of a unit of it. If anything is cut,
-    /// triangles without area are dropped too.
+    /// triangles without area are dropped too. The cuts leave T-junctions;
+    /// close them with [`close_seams`](Self::close_seams).
     pub fn slice_under(&mut self, cover: &Self) {
         slice::slice(self, cover);
+    }
+
+    /// Closes the cracks where triangles of these meshes meet at
+    /// T-junctions: a corner of one triangle inside an edge of another, as
+    /// [`slice_under`](Self::slice_under) leaves along its cuts. Vertices a
+    /// ten-thousandth of a unit apart or closer are welded to one position,
+    /// and each triangle with a vertex inside one of its edges is split
+    /// there, fanning out from a new vertex at its center. New vertices
+    /// blend the attributes of the corners around them.
+    pub fn close_seams(meshes: &mut [&mut Self]) {
+        slice::close_seams(meshes);
     }
 
     /// Appends a triangle to the mesh.
