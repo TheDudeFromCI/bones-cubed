@@ -123,6 +123,11 @@ With `render` enabled, a block edit follows this path.
 ## Known limitations
 
 - Custom block geometry is static and skips per-face culling.
+- The composite cache only helps while the distinct composite recipes being
+  remeshed fit in `CompositeCacheSettings::capacity`. Past it, the recipes
+  that do not fit are sliced again on every remesh. Changing or removing any
+  block asset clears the whole cache. See
+  [Composite cache](worlds-and-chunks.md#composite-cache).
 - A chunk's composition list only grows. Compositions no cell uses any more
   stay in it, and are saved with it, until the chunk is rebuilt. A chunk holds
   at most 65536 compositions.

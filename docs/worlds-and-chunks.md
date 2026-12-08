@@ -183,23 +183,8 @@ face; listed after it, the floor's edge shows over the foot of the wall.
 List a glass pane before the window frame that crosses it, so the frame
 shows on top. Faces count as in the same plane when they are within a
 thousandth of a block of it. Parts are only cut against other parts of the
-same cell.
-
-Meshing a composite cell costs far more than meshing a plain block, so the
-mesher keeps the meshes it builds for reuse. A cached mesh is found by its
-recipe: the parts, as block asset IDs and states, and the cell's culling. A
-cell with the same recipe, in any chunk, uses the cached mesh. The
-`CompositeCacheSettings` resource from `bones_cubed::world::remesh` sets how
-many recipes are kept:
-
-| Field | Default | Description |
-| ----- | ------- | ----------- |
-| `capacity` | `1024` | The most recipes to keep. `0` turns the cache off. |
-| `keep` | `CacheKeep::Latest` | Which recipes stay when there are more: `CacheKeep::Latest` keeps those used most recently, `CacheKeep::MostComplex` those whose meshes have the most triangles. |
-
-The cache forgets everything when a block asset changes or is removed.
-`cargo run --release --example composite_stress` measures the mesher with
-1024 composite blocks in one chunk.
+same cell. The mesher caches the result; see
+[Composite cache](#composite-cache).
 
 | API | Description |
 | --- | ----------- |
@@ -235,6 +220,64 @@ valid for undo. A composition's parts must not be composite blocks. Indices
 belong to one chunk: copy the parts, not the state, to move a composite
 block. `EditWriter::set_composite` and schematics do this for you (see
 [Editing](editing.md) and [Schematics](schematics.md)).
+
+### Composite cache
+
+Meshing a composite cell costs far more than meshing a plain block: every
+part is sliced against the parts after it, and the seams are closed. So the
+mesher keeps the meshes it builds in a cache, local to its system, and
+reuses them.
+
+A cached mesh is found by its **recipe**: the cell's parts, as block asset
+IDs and states, in order, and the cell's culling. Any cell with the same
+recipe, in any chunk, reuses the cached mesh, moved to the cell. The same
+parts against a wall and in the open are two recipes, because their culling
+differs. The cache holds asset IDs, not handles, so it keeps no block asset
+loaded.
+
+Each run of the mesher looks up every composite cell. A recipe met for the
+first time is meshed once and reused by the rest of that chunk. After the
+run, the new recipes join the cache and the cache is trimmed to its
+capacity. The cache forgets everything when a block asset changes or is
+removed, since the same ID may then mesh differently.
+
+The `CompositeCacheSettings` resource from `bones_cubed::world::remesh`
+sets the size of the cache and which recipes it keeps. With the `render`
+feature, `WorldPlugin` adds it with the defaults; change it like any
+resource:
+
+| Field | Default | Description |
+| ----- | ------- | ----------- |
+| `capacity` | `1024` | The most recipes to keep. `0` turns the cache off. |
+| `keep` | `CacheKeep::Latest` | Which recipes stay when there are more: `CacheKeep::Latest` keeps those used most recently, `CacheKeep::MostComplex` those whose meshes have the most triangles. Ties go to the recipes cached longest. |
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::world::remesh::{CacheKeep, CompositeCacheSettings};
+
+fn bigger_cache(mut settings: ResMut<CompositeCacheSettings>) {
+    settings.capacity = 4096;
+    settings.keep = CacheKeep::MostComplex;
+}
+```
+
+Size the cache for the distinct recipes in the chunks that remesh, counting
+each culling variant. While they all fit, remeshing a chunk of composites
+costs little more than appending the cached meshes. Once there are more
+recipes than the capacity, every remesh slices again the recipes that did
+not fit, so the time grows back towards the uncached cost in proportion to
+the recipes left out. A cache that holds a quarter of the recipes saves
+about a quarter of the work. `CacheKeep::MostComplex` spends the space on
+the recipes that are most expensive to slice, which helps most when a few
+recipes are much heavier than the rest. Each recipe keeps the meshes of its
+parts, so memory grows with the capacity and the size of the parts.
+
+Measure with the benchmark, which remeshes a chunk of 1024 random composite
+blocks every frame and prints the average frame rate and mesher time:
+
+```sh
+cargo run --release --example composite_stress -- --cache all-1024
+```
 
 ## Preloading blocks: `BlockList`
 
