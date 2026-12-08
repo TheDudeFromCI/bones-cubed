@@ -23,6 +23,11 @@ pub struct Tileset {
     /// type is incorrect.
     #[cfg(feature = "render")]
     material_name: Box<str>,
+
+    /// How the material blends, which says whether the tileset's faces hide
+    /// what is behind them.
+    #[cfg(feature = "render")]
+    alpha_mode: AlphaMode,
 }
 
 impl Tileset {
@@ -39,6 +44,7 @@ impl Tileset {
             tile_names,
             material: material.into(),
             material_name: M::name().into(),
+            alpha_mode: AlphaMode::Opaque,
         }
     }
 
@@ -56,6 +62,7 @@ impl Tileset {
             tile_names,
             material,
             material_name,
+            alpha_mode: AlphaMode::Opaque,
         }
     }
 
@@ -96,6 +103,21 @@ impl Tileset {
     #[cfg(feature = "render")]
     pub fn material_name(&self) -> &str {
         &self.material_name
+    }
+
+    /// Sets the alpha mode the tileset's material renders with. Tilesets
+    /// start opaque; the loader sets the `.tiles` file's `alpha_mode`.
+    #[cfg(feature = "render")]
+    #[must_use]
+    pub fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+
+    /// The alpha mode the tileset's material renders with.
+    #[cfg(feature = "render")]
+    pub fn alpha_mode(&self) -> AlphaMode {
+        self.alpha_mode
     }
 }
 

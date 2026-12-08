@@ -38,7 +38,7 @@ use crate::common::{ContentId, ContentKind};
 use crate::world::builtin::BuiltinContent;
 use crate::world::chunk::BChunk;
 use crate::world::deletion::MarkedForDeletion;
-use crate::world::fixed_actor::{FixedActor, FixedActorTypes};
+use crate::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use crate::world::generator::WorldGenerators;
 use crate::world::pack::{ContentRegistry, Pack, version_is_compatible};
 use crate::world::param::BChunkWriter;
@@ -1313,8 +1313,8 @@ pub(super) fn snapshot(
         let mut palette = Vec::new();
         let mut keys = HashMap::new();
         let mut cells = Vec::with_capacity(4096);
-        for (local, block) in chunk.blocks() {
-            let block = if types.actor(block).is_some() {
+        for (local, block, state) in chunk.blocks_with_states() {
+            let (block, state) = if types.actor(block).is_some() {
                 let entity = chunk.get_fixed_actor(local).ok_or(WorldFileError::Invalid(
                     "fixed actor backing block has no live actor before save",
                 ))?;
@@ -1324,25 +1324,35 @@ pub(super) fn snapshot(
                         footprint_chunks(anchor, actor.size())?.filter(|p| !selected.contains(p)),
                     );
                 }
-                actor.replacement_block().unwrap_or(air)
+                (actor.replacement_block().unwrap_or(air), 0)
             } else {
-                block
+                (block, state)
             };
-            let key = match keys.get(&block.id()) {
-                Some(&key) => key,
-                None => {
-                    let key = palette.len() as u16;
-                    palette.push(content_id(registry, block)?);
-                    keys.insert(block.id(), key);
-                    key
-                }
-            };
-            cells.push(key);
+            cells.push(palette_key(
+                registry,
+                &mut palette,
+                &mut keys,
+                block,
+                state,
+            )?);
+        }
+        // Saved whole and in order, so composite states stay valid.
+        let mut compositions = Vec::with_capacity(chunk.compositions().len());
+        for parts in chunk.compositions() {
+            compositions.push(
+                parts
+                    .iter()
+                    .map(|(block, state)| {
+                        palette_key(registry, &mut palette, &mut keys, block, *state)
+                    })
+                    .collect::<Result<_>>()?,
+            );
         }
         chunks.push(ChunkRow {
             pos,
             palette,
             cells,
+            compositions,
         });
     }
 
@@ -1373,6 +1383,27 @@ pub(super) fn snapshot(
     ))
 }
 
+/// The palette index of a block and state, adding them if they are new.
+fn palette_key(
+    registry: &ContentRegistry,
+    palette: &mut Vec<(ContentId, u16)>,
+    keys: &mut HashMap<(AssetId<Block>, u16), u16>,
+    block: &Handle<Block>,
+    state: u16,
+) -> Result<u16> {
+    let entry = (block.id(), state);
+    if let Some(&key) = keys.get(&entry) {
+        return Ok(key);
+    }
+    if palette.len() >= usize::from(u16::MAX) + 1 {
+        return Err(WorldFileError::Invalid("chunk palette is full"));
+    }
+    let key = palette.len() as u16;
+    palette.push((content_id(registry, block)?, state));
+    keys.insert(entry, key);
+    Ok(key)
+}
+
 fn snapshot_manifest(
     registry: &ContentRegistry,
     chunks: &[ChunkRow],
@@ -1380,7 +1411,7 @@ fn snapshot_manifest(
 ) -> Result<Manifest> {
     let ids = chunks
         .iter()
-        .flat_map(|chunk| &chunk.palette)
+        .flat_map(|chunk| chunk.palette.iter().map(|(id, _)| id))
         .chain(actors.iter().flat_map(|actor| {
             std::iter::once(&actor.id).chain(actor.anchor.iter().map(|(_, air)| air))
         }));
@@ -1430,6 +1461,7 @@ fn snapshot_actor(
         chunk,
         pose: pose(transform)?,
         anchor,
+        fixed_rotation: fixed.map_or(FixedActorRotation::None, |(_, actor)| actor.rotation()),
         id: content_id(registry, &actor.get::<ActorInstance>().unwrap().0)?,
         state: states.encode(&actor)?,
     })
@@ -1526,12 +1558,12 @@ pub(super) fn prepare_chunk(
         return Err(WorldFileError::AlreadyLoaded(chunk.pos));
     }
     let registry = ecs.resource::<ContentRegistry>();
-    let palette = chunk
+    let mut palette = chunk
         .palette
         .iter()
-        .map(|id| block_handle(registry, file, id))
+        .map(|(id, state)| Ok((block_handle(registry, file, id)?, *state)))
         .collect::<Result<Vec<_>>>()?;
-    for (id, block) in chunk.palette.iter().zip(&palette) {
+    for ((id, _), (block, _)) in chunk.palette.iter().zip(&palette) {
         if !asset_ready(ecs, id, block)? {
             return Ok(None);
         }
@@ -1576,20 +1608,34 @@ pub(super) fn prepare_chunk(
     let OpenState::Ready(force_missing) = &file.open_state else {
         unreachable!()
     };
-    for id in &chunk.palette {
+    for ((id, _), (_, state)) in chunk.palette.iter().zip(&mut palette) {
         if force_missing.contains(id) {
             warn!(
                 "Replaced missing block {id} with air in chunk {}",
                 chunk.pos
             );
+            *state = 0;
         }
     }
-    let mut loaded = BChunk::new(chunk.pos, palette[0].clone());
+    let mut loaded = BChunk::new(chunk.pos, palette[0].0.clone());
     for (index, &key) in chunk.cells.iter().enumerate() {
         let index = index as i32;
         let local = LocalPos::new(index % 16, index / 16 % 16, index / 256);
-        loaded.set_block_unchecked(local, &palette[usize::from(key)]);
+        let (block, state) = &palette[usize::from(key)];
+        loaded.set_block_with_state_unchecked(local, block, *state);
     }
+    loaded.set_compositions_unchecked(
+        chunk
+            .compositions
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|&part| palette[usize::from(part)].clone())
+                    .collect()
+            })
+            .collect(),
+    );
     Ok(Some((loaded, free, fixed)))
 }
 
@@ -1656,7 +1702,8 @@ pub(super) fn restore_fixed(
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
-    if !footprint_chunks(fixed.anchor, fixed.size)?.all(|pos| parent.get_chunk(pos).is_some()) {
+    let size = fixed.row.fixed_rotation.size(fixed.size);
+    if !footprint_chunks(fixed.anchor, size)?.all(|pos| parent.get_chunk(pos).is_some()) {
         return Ok(None);
     }
     let definitions = ecs.resource::<Assets<Actor>>();
@@ -1687,6 +1734,7 @@ pub(super) fn restore_fixed(
                 marker,
                 fixed.replacement.clone(),
                 saved_uuid(&fixed.row),
+                fixed.row.fixed_rotation,
             ),
         )
         .map_err(|_| WorldFileError::MissingWorld(world))?;
@@ -1696,17 +1744,25 @@ pub(super) fn restore_fixed(
 }
 
 fn place_fixed(
-    In((world, anchor, marker, replacement, uuid)): In<(
+    In((world, anchor, marker, replacement, uuid, rotation)): In<(
         Entity,
         BlockPos,
         Handle<Block>,
         Handle<Block>,
         ActorUuid,
+        FixedActorRotation,
     )>,
     worlds: Query<&BWorld>,
     mut chunks: BChunkWriter,
 ) -> Option<Entity> {
-    chunks.try_place_fixed_actor(worlds.get(world).ok()?, anchor, &marker, &replacement, uuid)
+    chunks.try_place_rotated_fixed_actor(
+        worlds.get(world).ok()?,
+        anchor,
+        &marker,
+        &replacement,
+        uuid,
+        rotation,
+    )
 }
 
 fn pose(transform: Transform) -> Result<[f32; 10]> {

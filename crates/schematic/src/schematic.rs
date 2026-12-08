@@ -7,9 +7,10 @@ use bevy::asset::{UntypedAssetId, VisitAssetDependencies};
 use bevy::prelude::*;
 use bones_cubed_actor::asset::Actor;
 use bones_cubed_block::asset::Block;
+use bones_cubed_block::rotation::RotationAxis;
 use bones_cubed_common::ContentId;
 use bones_cubed_edit::shape::Axis;
-use bones_cubed_world::fixed_actor::FixedActorTypes;
+use bones_cubed_world::fixed_actor::{FixedActorRotation, FixedActorTypes};
 use bones_cubed_world::pack::{ContentRegistry, version_is_compatible};
 
 use crate::format::{ActorConstructorData, MAX_PALETTE, SchematicError, SchematicFile, cell_count};
@@ -21,11 +22,12 @@ pub struct ActorConstructor {
     /// The minimum corner of its footprint, from the schematic's minimum
     /// corner.
     pub anchor: UVec3,
-    /// Its footprint when the schematic was made. Pasting uses the size the
-    /// actor is registered with in
-    /// [`FixedActorTypes`].
+    /// Its occupied footprint when the schematic was made. Pasting applies
+    /// the rotation to the base size registered in [`FixedActorTypes`].
     pub size: UVec3,
     pub actor: Handle<Actor>,
+    /// Its orientation relative to the actor definition.
+    pub rotation: FixedActorRotation,
 }
 
 /// A box of blocks that acts like one large chunk, with an optional
@@ -39,10 +41,14 @@ pub struct ActorConstructor {
 pub struct Schematic {
     size: UVec3,
     palette: Vec<Handle<Block>>,
-    lookup: HashMap<AssetId<Block>, u16>,
+    states: Vec<u16>,
+    lookup: HashMap<(AssetId<Block>, u16), u16>,
     cells: Vec<u16>,
     markers: Vec<Option<SchematicMarker>>,
     actors: Vec<ActorConstructor>,
+    /// Like a chunk's compositions: a composite block's state is an index
+    /// into this list.
+    compositions: Vec<Vec<(Handle<Block>, u16)>>,
 }
 
 impl Asset for Schematic {}
@@ -50,6 +56,9 @@ impl Asset for Schematic {}
 impl VisitAssetDependencies for Schematic {
     fn visit_dependencies(&self, visit: &mut impl FnMut(UntypedAssetId)) {
         for block in &self.palette {
+            visit(block.id().untyped());
+        }
+        for (block, _) in self.compositions.iter().flatten() {
             visit(block.id().untyped());
         }
         for actor in &self.actors {
@@ -67,12 +76,40 @@ impl Schematic {
         let cells = cell_count(size).unwrap_or_else(|error| panic!("{error}"));
         Self {
             size,
-            lookup: HashMap::from([(fill.id(), 0)]),
+            lookup: HashMap::from([((fill.id(), 0), 0)]),
             palette: vec![fill],
+            states: vec![0],
             cells: vec![0; cells],
             markers: vec![None; cells],
             actors: Vec::new(),
+            compositions: Vec::new(),
         }
+    }
+
+    /// The schematic's compositions. A cell holding the composite block
+    /// (`<block:bones3:composite>`) shows the composition its state points
+    /// to.
+    pub fn compositions(&self) -> &[Vec<(Handle<Block>, u16)>] {
+        &self.compositions
+    }
+
+    /// The parts of one composition.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.compositions.get(usize::from(index)).map(Vec::as_slice)
+    }
+
+    /// Adds a composition, or finds an equal one, and returns the state for
+    /// a composite block that shows it. Returns `None` when the list has
+    /// 65536 entries.
+    pub fn add_composition(&mut self, parts: Vec<(Handle<Block>, u16)>) -> Option<u16> {
+        if let Some(index) = self.compositions.iter().position(|c| *c == parts) {
+            return Some(index as u16);
+        }
+        if self.compositions.len() >= MAX_PALETTE {
+            return None;
+        }
+        self.compositions.push(parts);
+        Some((self.compositions.len() - 1) as u16)
     }
 
     /// The number of cells along each axis.
@@ -100,25 +137,37 @@ impl Schematic {
 
     /// The block of a cell, or `None` outside the schematic.
     pub fn block(&self, pos: UVec3) -> Option<&Handle<Block>> {
-        let index = self.index(pos)?;
-        Some(&self.palette[usize::from(self.cells[index])])
+        self.block_with_state(pos).map(|(block, _)| block)
+    }
+
+    /// The block and state of a cell, or `None` outside the schematic.
+    pub fn block_with_state(&self, pos: UVec3) -> Option<(&Handle<Block>, u16)> {
+        let entry = usize::from(self.cells[self.index(pos)?]);
+        Some((&self.palette[entry], self.states[entry]))
     }
 
     /// Sets the block of a cell. Returns `false` outside the schematic, or if
     /// the palette is full (65536 blocks).
     pub fn set_block(&mut self, pos: UVec3, block: &Handle<Block>) -> bool {
+        self.set_block_with_state(pos, block, 0)
+    }
+
+    /// Sets a cell's block and state. Returns `false` outside the schematic
+    /// or when the palette has 65536 distinct block and state pairs.
+    pub fn set_block_with_state(&mut self, pos: UVec3, block: &Handle<Block>, state: u16) -> bool {
         let Some(index) = self.index(pos) else {
             return false;
         };
-        let Some(entry) = self.palette_entry(block) else {
+        let Some(entry) = self.palette_entry(block, state) else {
             return false;
         };
         self.cells[index] = entry;
         true
     }
 
-    fn palette_entry(&mut self, block: &Handle<Block>) -> Option<u16> {
-        if let Some(&entry) = self.lookup.get(&block.id()) {
+    fn palette_entry(&mut self, block: &Handle<Block>, state: u16) -> Option<u16> {
+        let key = (block.id(), state);
+        if let Some(&entry) = self.lookup.get(&key) {
             return Some(entry);
         }
         if self.palette.len() >= MAX_PALETTE {
@@ -126,7 +175,8 @@ impl Schematic {
         }
         let entry = self.palette.len() as u16;
         self.palette.push(block.clone());
-        self.lookup.insert(block.id(), entry);
+        self.states.push(state);
+        self.lookup.insert(key, entry);
         Some(entry)
     }
 
@@ -147,6 +197,14 @@ impl Schematic {
 
     /// Every cell with its block and marker, in file order.
     pub fn cells(&self) -> impl Iterator<Item = (UVec3, &Handle<Block>, Option<SchematicMarker>)> {
+        self.cells_with_states()
+            .map(|(pos, block, _, marker)| (pos, block, marker))
+    }
+
+    /// Every cell with its block, state and marker, in file order.
+    pub fn cells_with_states(
+        &self,
+    ) -> impl Iterator<Item = (UVec3, &Handle<Block>, u16, Option<SchematicMarker>)> {
         let size = self.size;
         self.cells
             .iter()
@@ -159,7 +217,8 @@ impl Schematic {
                     index / (size.x * size.z),
                     index / size.x % size.z,
                 );
-                (pos, &self.palette[usize::from(cell)], marker)
+                let entry = usize::from(cell);
+                (pos, &self.palette[entry], self.states[entry], marker)
             })
     }
 
@@ -222,15 +281,17 @@ impl Schematic {
         &self,
         size: UVec3,
         map: impl Fn(UVec3) -> UVec3,
-        actor_anchor: impl Fn(&ActorConstructor) -> Option<UVec3>,
+        map_actor: impl Fn(&ActorConstructor) -> ActorConstructor,
     ) -> Self {
         let mut out = Self {
             size,
             palette: self.palette.clone(),
+            states: self.states.clone(),
             lookup: self.lookup.clone(),
             cells: self.cells.clone(),
             markers: self.markers.clone(),
             actors: Vec::new(),
+            compositions: self.compositions.clone(),
         };
         for (pos, _, marker) in self.cells() {
             let from = self.index(pos).unwrap();
@@ -238,57 +299,76 @@ impl Schematic {
             out.cells[to] = self.cells[from];
             out.markers[to] = marker;
         }
-        out.actors = self
-            .actors
-            .iter()
-            .filter_map(|actor| {
-                Some(ActorConstructor {
-                    anchor: actor_anchor(actor)?,
-                    ..actor.clone()
-                })
-            })
-            .collect();
+        out.actors = self.actors.iter().map(map_actor).collect();
         out
     }
 
-    /// The schematic turned by quarter turns around +Y. A positive turn is
-    /// counterclockwise seen from above: east (+X) turns to north (+Z).
+    /// The schematic turned horizontally by quarter turns. A positive turn
+    /// takes east (+X) to north (+Z).
     ///
-    /// Fixed actors do not rotate, so each keeps its size and is moved to
-    /// the center of its turned footprint. An actor that no longer fits is
-    /// left out.
+    /// Blocks turn according to their rotation modes, and so do the parts of
+    /// compositions. Blocks whose assets are unavailable keep their states.
+    /// Fixed actors turn with their footprints.
     #[must_use]
-    pub fn rotated(&self, quarter_turns: i32) -> Self {
+    pub fn rotated(&self, quarter_turns: i32, blocks: &Assets<Block>) -> Self {
         let old = self.size;
-        let turns = quarter_turns.rem_euclid(4);
-        let size = if turns % 2 == 0 {
-            old
-        } else {
-            UVec3::new(old.z, old.y, old.x)
+        let rotation = FixedActorRotation::new(quarter_turns);
+        if rotation == FixedActorRotation::None {
+            return self.clone();
+        }
+        let turn = move |pos: UVec3| match rotation {
+            FixedActorRotation::Left => UVec3::new(old.z - 1 - pos.z, pos.y, pos.x),
+            FixedActorRotation::Half => UVec3::new(old.x - 1 - pos.x, pos.y, old.z - 1 - pos.z),
+            FixedActorRotation::Right => UVec3::new(pos.z, pos.y, old.x - 1 - pos.x),
+            FixedActorRotation::None => pos,
         };
-        let turn = move |pos: UVec3| match turns {
-            1 => UVec3::new(old.z - 1 - pos.z, pos.y, pos.x),
-            2 => UVec3::new(old.x - 1 - pos.x, pos.y, old.z - 1 - pos.z),
-            3 => UVec3::new(pos.z, pos.y, old.x - 1 - pos.x),
-            _ => pos,
-        };
-        self.remap(size, turn, |actor| {
-            let a = turn(actor.anchor);
-            let b = turn(actor.anchor + actor.size - UVec3::ONE);
-            let doubled_center = a.min(b).as_ivec3() + a.max(b).as_ivec3();
-            let anchor =
-                (doubled_center - (actor.size.as_ivec3() - IVec3::ONE)).div_euclid(IVec3::splat(2));
-            let room = size.as_ivec3() - actor.size.as_ivec3();
-            room.cmpge(IVec3::ZERO)
-                .all()
-                .then(|| anchor.clamp(IVec3::ZERO, room).as_uvec3())
-        })
+        let mut out = self.remap(rotation.size(old), turn, |actor| ActorConstructor {
+            anchor: turn(actor.anchor).min(turn(actor.anchor + actor.size - UVec3::ONE)),
+            size: rotation.size(actor.size),
+            rotation: actor.rotation.then(rotation),
+            actor: actor.actor.clone(),
+        });
+
+        // Schematic left turns send +X to +Z, the inverse of the block API's +Y
+        // turn.
+        let turns = 4 - rotation.turns();
+        out.restate(blocks, |block, state| {
+            (0 .. turns).fold(state, |state, _| {
+                block.rotate_around(state, RotationAxis::Y)
+            })
+        });
+        out
+    }
+
+    /// Changes the state of every palette entry and composition part whose
+    /// block asset is loaded, and rebuilds the palette lookup. Composite
+    /// blocks keep their states, which index the compositions.
+    fn restate(&mut self, blocks: &Assets<Block>, change: impl Fn(&Block, u16) -> u16) {
+        self.lookup.clear();
+        for (index, (handle, state)) in self.palette.iter().zip(&mut self.states).enumerate() {
+            if let Some(block) = blocks.get(handle) {
+                *state = change(block, *state);
+            }
+            self.lookup
+                .entry((handle.id(), *state))
+                .or_insert(index as u16);
+        }
+        for (handle, state) in self.compositions.iter_mut().flatten() {
+            if let Some(block) = blocks.get(handle) {
+                *state = change(block, *state);
+            }
+        }
     }
 
     /// The schematic mirrored along an axis: the cell at `x` moves to
     /// `size.x - 1 - x` for [`Axis::X`].
+    ///
+    /// Blocks are mirrored according to their rotation modes (see
+    /// [`Block::mirror`]), and so are the parts of compositions. Blocks whose
+    /// assets are unavailable keep their states. Fixed actors keep their
+    /// rotations, because they cannot be mirrored.
     #[must_use]
-    pub fn mirrored(&self, axis: Axis) -> Self {
+    pub fn mirrored(&self, axis: Axis, blocks: &Assets<Block>) -> Self {
         let size = self.size;
         let mask = match axis {
             Axis::X => UVec3::X,
@@ -299,35 +379,61 @@ impl Schematic {
             let flipped = size - pos - width;
             pos * (UVec3::ONE - mask) + flipped * mask
         };
-        self.remap(
+        let mut out = self.remap(
             size,
             |pos| flip(pos, UVec3::ONE),
-            |actor| Some(flip(actor.anchor, actor.size)),
-        )
+            |actor| ActorConstructor {
+                anchor: flip(actor.anchor, actor.size),
+                ..actor.clone()
+            },
+        );
+        let normal = match axis {
+            Axis::X => RotationAxis::X,
+            Axis::Y => RotationAxis::Y,
+            Axis::Z => RotationAxis::Z,
+        };
+        out.restate(blocks, |block, state| block.mirror(state, normal));
+        out
     }
 
     /// Converts to file data, with the content ID of every block and actor
     /// and the version of every pack they come from. Unused palette entries
     /// are left out.
     pub fn to_file(&self, registry: &ContentRegistry) -> Result<SchematicFile, SchematicError> {
-        let mut used = vec![None; self.palette.len()];
-        let mut palette = Vec::new();
+        let mut palette: Vec<ContentId> = Vec::new();
+        let mut states = Vec::new();
+        let mut entries = HashMap::new();
+        let mut entry = |block: &Handle<Block>, state: u16| -> Result<u16, SchematicError> {
+            if let Some(&index) = entries.get(&(block.id(), state)) {
+                return Ok(index);
+            }
+            if palette.len() >= MAX_PALETTE {
+                return Err(SchematicError::Invalid(
+                    "the palette must have 1 to 65536 entries".into(),
+                ));
+            }
+            let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
+            palette.push(id.clone());
+            states.push(state);
+            let index = (palette.len() - 1) as u16;
+            entries.insert((block.id(), state), index);
+            Ok(index)
+        };
         let mut cells = Vec::with_capacity(self.cells.len());
         for &cell in &self.cells {
-            let entry = &mut used[usize::from(cell)];
-            let index = match *entry {
-                Some(index) => index,
-                None => {
-                    let block = &self.palette[usize::from(cell)];
-                    let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
-                    palette.push(id.clone());
-                    let index = (palette.len() - 1) as u16;
-                    *entry = Some(index);
-                    index
-                }
-            };
-            cells.push(index);
+            let cell = usize::from(cell);
+            cells.push(entry(&self.palette[cell], self.states[cell])?);
         }
+        let compositions = self
+            .compositions
+            .iter()
+            .map(|parts| {
+                parts
+                    .iter()
+                    .map(|(block, state)| entry(block, *state))
+                    .collect()
+            })
+            .collect::<Result<Vec<Vec<u16>>, SchematicError>>()?;
         let actors = self
             .actors
             .iter()
@@ -335,6 +441,7 @@ impl Schematic {
                 Ok(ActorConstructorData {
                     anchor: actor.anchor,
                     size: actor.size,
+                    rotation: actor.rotation,
                     actor: registry
                         .id(&actor.actor)
                         .ok_or(SchematicError::Unregistered)?
@@ -358,9 +465,11 @@ impl Schematic {
             size: self.size,
             packs,
             palette,
+            states,
             cells,
             markers: self.markers.clone(),
             actors,
+            compositions,
         })
     }
 
@@ -406,6 +515,7 @@ impl Schematic {
                 Ok(ActorConstructor {
                     anchor: actor.anchor,
                     size: actor.size,
+                    rotation: actor.rotation,
                     actor: find(&actor.actor)?
                         .clone()
                         .try_typed::<Actor>()
@@ -422,16 +532,21 @@ impl Schematic {
         palette: Vec<Handle<Block>>,
         actors: Vec<ActorConstructor>,
     ) -> Self {
-        // Two IDs can resolve to one block; their cells then share an entry.
+        // Two IDs can resolve to one block. Their cells can share an entry
+        // when the states also match.
         let mut lookup = HashMap::new();
         let remap: Vec<u16> = palette
             .iter()
+            .zip(&file.states)
             .enumerate()
-            .map(|(index, block)| *lookup.entry(block.id()).or_insert(index as u16))
+            .map(|(index, (block, &state))| {
+                *lookup.entry((block.id(), state)).or_insert(index as u16)
+            })
             .collect();
         Self {
             size: file.size,
-            palette,
+            palette: palette.clone(),
+            states: file.states.clone(),
             lookup,
             cells: file
                 .cells
@@ -440,6 +555,19 @@ impl Schematic {
                 .collect(),
             markers: file.markers.clone(),
             actors,
+            compositions: file
+                .compositions
+                .iter()
+                .map(|parts| {
+                    parts
+                        .iter()
+                        .map(|&part| {
+                            let part = usize::from(part);
+                            (palette[part].clone(), file.states[part])
+                        })
+                        .collect()
+                })
+                .collect(),
         }
     }
 }
@@ -489,9 +617,10 @@ mod tests {
 
     #[test]
     fn rotating_turns_east_to_north() {
+        let blocks = Assets::default();
         let mut schematic = numbered();
         schematic.set_marker(UVec3::new(2, 0, 0), Some(SchematicMarker::Any));
-        let turned = schematic.rotated(1);
+        let turned = schematic.rotated(1, &blocks);
         assert_eq!(turned.size(), UVec3::new(2, 2, 3));
         // The east end of the south row is now the north end of the east row.
         assert_eq!(number(&turned, UVec3::new(1, 0, 2)), 3);
@@ -502,55 +631,158 @@ mod tests {
         assert_eq!(number(&turned, UVec3::new(1, 0, 0)), 1);
         assert_eq!(number(&turned, UVec3::new(0, 1, 0)), 10);
         for turns in [4, -4, 8] {
-            assert_eq!(schematic.rotated(turns).cells, schematic.cells);
+            assert_eq!(schematic.rotated(turns, &blocks).cells, schematic.cells);
         }
-        assert_eq!(schematic.rotated(-1).cells, schematic.rotated(3).cells);
+        assert_eq!(
+            schematic.rotated(-1, &blocks).cells,
+            schematic.rotated(3, &blocks).cells
+        );
     }
 
     #[test]
-    fn rotated_actors_keep_their_size_near_their_old_footprint() {
+    fn rotated_actors_turn_with_their_footprints() {
+        let blocks = Assets::default();
         let mut schematic = Schematic::new(UVec3::new(4, 1, 2), block(0));
         assert!(schematic.push_actor(ActorConstructor {
             anchor: UVec3::new(2, 0, 1),
             size: UVec3::new(2, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         }));
-        let turned = schematic.rotated(1);
+        let turned = schematic.rotated(1, &blocks);
         assert_eq!(turned.size(), UVec3::new(2, 1, 4));
-        // Footprint x 2..=3, z 1 turns to x 0, z 2..=3; the 2×1 actor sits on
-        // its center, clamped inside.
+        // Footprint x 2..=3, z 1 turns to x 0, z 2..=3.
         assert_eq!(turned.actors()[0].anchor, UVec3::new(0, 0, 2));
-        assert_eq!(turned.actors()[0].size, UVec3::new(2, 1, 1));
+        assert_eq!(turned.actors()[0].size, UVec3::new(1, 1, 2));
+        assert_eq!(turned.actors()[0].rotation, FixedActorRotation::Left);
+        assert_eq!(turned.rotated(-1, &blocks).actors(), schematic.actors());
 
         let mut wide = Schematic::new(UVec3::new(4, 1, 1), block(0));
         wide.push_actor(ActorConstructor {
             anchor: UVec3::ZERO,
             size: UVec3::new(4, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         });
-        assert!(wide.rotated(1).actors().is_empty(), "it no longer fits");
-        assert_eq!(wide.rotated(2).actors().len(), 1);
+        assert_eq!(
+            wide.rotated(1, &blocks).actors()[0].size,
+            UVec3::new(1, 1, 4)
+        );
+        assert_eq!(
+            wide.rotated(2, &blocks).actors()[0].rotation,
+            FixedActorRotation::Half
+        );
+    }
+
+    #[test]
+    fn rotating_turns_the_parts_of_compositions() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::BlockRotation;
+        use bones_cubed_block::shape::{property_bits, rotation_bits, with_property_bits};
+
+        let mut blocks = Assets::default();
+        let stairs =
+            blocks.add(Block::new("Stairs", BlockModel::Empty).with_rotation(BlockRotation::Y));
+        let composite = block(9);
+        let mut schematic = Schematic::new(UVec3::ONE, block(0));
+        let part = with_property_bits(0, 0b101);
+        let index = schematic
+            .add_composition(vec![(stairs.clone(), part), (block(1), 0)])
+            .unwrap();
+        schematic.set_block_with_state(UVec3::ZERO, &composite, index);
+
+        let turned = schematic.rotated(1, &blocks);
+        // The composite cell keeps its index; the turnable part turns and
+        // keeps its shape bits.
+        assert_eq!(
+            turned.block_with_state(UVec3::ZERO),
+            Some((&composite, index))
+        );
+        let (_, state) = turned.composition(index).unwrap()[0];
+        assert_ne!(rotation_bits(state), 0);
+        assert_eq!(property_bits(state), 0b101);
+        assert_eq!(turned.composition(index).unwrap()[1], (block(1), 0));
+        assert_eq!(
+            turned.rotated(-1, &blocks).compositions(),
+            schematic.compositions()
+        );
     }
 
     #[test]
     fn mirroring_flips_cells_and_actor_footprints() {
+        let blocks = Assets::default();
         let mut schematic = numbered();
         schematic.push_actor(ActorConstructor {
             anchor: UVec3::new(0, 0, 0),
             size: UVec3::new(2, 2, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         });
-        let mirrored = schematic.mirrored(Axis::X);
+        let mirrored = schematic.mirrored(Axis::X, &blocks);
         assert_eq!(number(&mirrored, UVec3::new(0, 0, 0)), 3);
         assert_eq!(number(&mirrored, UVec3::new(2, 1, 1)), 10);
         assert_eq!(mirrored.actors()[0].anchor, UVec3::new(1, 0, 0));
-        let mirrored = schematic.mirrored(Axis::Y);
+        let mirrored = schematic.mirrored(Axis::Y, &blocks);
         assert_eq!(number(&mirrored, UVec3::ZERO), 7);
         assert_eq!(mirrored.actors()[0].anchor, UVec3::ZERO);
         assert_eq!(
-            schematic.mirrored(Axis::Z).mirrored(Axis::Z).cells,
+            schematic
+                .mirrored(Axis::Z, &blocks)
+                .mirrored(Axis::Z, &blocks)
+                .cells,
             schematic.cells
         );
+    }
+
+    #[test]
+    fn mirroring_mirrors_block_states_and_composition_parts() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::{BlockRotation, is_mirrored};
+        use bones_cubed_block::shape::{property_bits, with_property_bits};
+
+        let mut blocks = Assets::default();
+        let stairs =
+            blocks.add(Block::new("Stairs", BlockModel::Empty).with_rotation(BlockRotation::Y));
+        let fixed = blocks.add(Block::new("Fixed", BlockModel::Empty));
+        let part = with_property_bits(1, 0b101);
+        let mut schematic = Schematic::new(UVec3::new(3, 1, 1), block(0));
+        schematic.set_block_with_state(UVec3::ZERO, &stairs, part);
+        schematic.set_block_with_state(UVec3::X, &fixed, 0);
+        let index = schematic
+            .add_composition(vec![(stairs.clone(), part), (fixed.clone(), 0)])
+            .unwrap();
+        let composite = block(9);
+        schematic.set_block_with_state(UVec3::new(2, 0, 0), &composite, index);
+
+        let mirrored = schematic.mirrored(Axis::X, &blocks);
+        let (handle, state) = mirrored.block_with_state(UVec3::new(2, 0, 0)).unwrap();
+        assert_eq!(handle, &stairs);
+        assert!(is_mirrored(state));
+        assert_eq!(property_bits(state), 0b101);
+        // East-west mirroring turns a stair facing east to face west.
+        assert_eq!(
+            blocks.get(&stairs).unwrap().basis(state)[2],
+            -blocks.get(&stairs).unwrap().basis(part)[2]
+        );
+        assert_eq!(mirrored.block_with_state(UVec3::X), Some((&fixed, 0)));
+        assert_eq!(
+            mirrored.block_with_state(UVec3::ZERO),
+            Some((&composite, index))
+        );
+        assert_eq!(
+            mirrored.composition(index).unwrap()[0],
+            (stairs.clone(), state)
+        );
+        assert_eq!(mirrored.composition(index).unwrap()[1], (fixed, 0));
+        // Mirroring twice gives the original states back, and the palette
+        // lookup finds them again.
+        let back = mirrored.mirrored(Axis::X, &blocks);
+        assert_eq!(
+            back.block_with_state(UVec3::new(2, 0, 0)),
+            Some((&composite, index))
+        );
+        assert_eq!(back.composition(index).unwrap()[0], (stairs.clone(), part));
+        assert_eq!(back.block_with_state(UVec3::ZERO), Some((&stairs, part)));
     }
 
     #[test]
@@ -560,6 +792,7 @@ mod tests {
             anchor: UVec3::new(2, 0, 0),
             size: UVec3::new(2, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         };
         assert!(!schematic.push_actor(constructor.clone()));
         constructor.size = UVec3::new(1, 0, 1);

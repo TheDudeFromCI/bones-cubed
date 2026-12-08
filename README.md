@@ -68,6 +68,9 @@ worlds at runtime, and build worlds in an editor.
 - [x] Custom string properties and a `solid` flag on blocks.
 - [x] Custom block shapes: a `.block` file can point at a `.bbmodel`, whose
       geometry is baked into the chunk mesh.
+- [x] Built-in [shapes](docs/assets.md#shapes): slabs, ramps, edges, corners
+      and stairs, sized by the block state, and composite blocks that put
+      several blocks in one cell.
 - [x] Reading and editing blocks by `BlockPos` across the whole world with
       `BChunkReader` and `BChunkWriter`, and preloading blocks with
       `BlockList`.
@@ -110,19 +113,20 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       on `SqliteWorld::load` and `unload`, with a hook for generating chunks
       that are not in the world file yet.
 - [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
+- [ ] **Mid:** Smart composite caching: keep the composite recipes that are
+      used most often, not the latest or the most complex. A chunk of complex
+      composite blocks that remeshes every ten minutes matters less than a
+      chunk with a few that remeshes every few seconds, so the busy chunk's
+      recipes should stay cached. See
+      [Composite cache](docs/worlds-and-chunks.md#composite-cache).
 
 **Content without code changes**
 
-- [ ] **Mid:** A built-in library of premade shapes (slab, stairs, ramp, arch,
-      grass and more), so common shapes do not each need a `.bbmodel`. Many
-      are procedural, with parameters set in the `.block` file: for example, a
-      slab's thickness, orientation and offset. These are separate from fixed
-      actors.
-- [ ] **Mid:** Composite blocks: procedural block types that layer several
-      shapes in a single cell, generated at runtime or during development.
-- [ ] **Mid:** Culling for non-cube shapes. Custom geometry is never culled,
-      and cube faces only occlude fully or not at all, so two slabs side by
-      side would still draw their shared faces.
+- [ ] **Mid:** More premade shapes (arch, grass and more), so common shapes
+      do not each need a `.bbmodel`.
+- [ ] **Mid:** Partial culling for non-cube shapes. Custom geometry is never
+      culled, and faces only hide faces they cover fully, so two slabs side
+      by side still draw their shared faces.
 
 **Interactive worlds**
 
@@ -189,7 +193,9 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 ```
 
 Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
-`chunk_updates`, `block_placing`, `rainbow_shader`, `actors`, `fixed_actors`.
+`chunk_updates`, `block_placing`, `block_rotation`, `house`,
+`rainbow_shader`, `actors`, `fixed_actors`. `composite_stress` is a
+benchmark; run it with `--release`.
 
 Use `cargo run --features sqlite --example save_load` for the SQLite demo with auto-save on new files
 or `cargo run --no-default-features --features sqlite --example headless_server`

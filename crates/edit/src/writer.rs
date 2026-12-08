@@ -4,8 +4,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bones_cubed_actor::ActorUuid;
 use bones_cubed_block::asset::Block;
+use bones_cubed_block::rotation::RotationAxis;
 use bones_cubed_world::deletion::MarkedForDeletion;
-use bones_cubed_world::fixed_actor::{FixedActor, FixedActorTypes};
+use bones_cubed_world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed_world::param::BChunkWriter;
 use bones_cubed_world::pos::BlockPos;
 use bones_cubed_world::world::BWorld;
@@ -33,6 +34,7 @@ pub struct EditWriter<'a, 'w, 's> {
     world: &'a BWorld,
     params: &'a mut EditParams<'w, 's>,
     air: &'a Handle<Block>,
+    composite: &'a Handle<Block>,
     limit: Option<BlockBox>,
     recorder: Recorder,
     clipped: usize,
@@ -51,12 +53,14 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         world: &'a BWorld,
         params: &'a mut EditParams<'w, 's>,
         air: &'a Handle<Block>,
+        composite: &'a Handle<Block>,
         limit: Option<BlockBox>,
     ) -> Self {
         Self {
             world,
             params,
             air,
+            composite,
             limit,
             recorder: Recorder::default(),
             clipped: 0,
@@ -88,9 +92,103 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
 
     /// The block at a position, or `None` if its chunk is not loaded.
     pub fn get_block(&mut self, pos: BlockPos) -> Option<Handle<Block>> {
+        self.get_block_with_state(pos).map(|(block, _)| block)
+    }
+
+    /// The block and state at a position, or `None` if its chunk is not
+    /// loaded.
+    pub fn get_block_with_state(&mut self, pos: BlockPos) -> Option<(Handle<Block>, u16)> {
         let chunk = self.world.get_chunk(pos.chunk_pos())?;
         let chunk = self.params.chunks.chunk_mut(chunk).ok()?;
-        Some(chunk.get_block(pos.local_pos()).clone())
+        let (block, state) = chunk.get_block_with_state(pos.local_pos());
+        Some((block.clone(), state))
+    }
+
+    /// The composite block (`<block:bones3:composite>`).
+    pub fn composite(&self) -> &Handle<Block> {
+        self.composite
+    }
+
+    /// The blocks in a cell: the parts of a composite block, or the cell's
+    /// own block and state. Air gives an empty list. Returns `None` if the
+    /// chunk is not loaded.
+    pub fn parts_at(&mut self, pos: BlockPos) -> Option<Vec<(Handle<Block>, u16)>> {
+        let chunk = self.world.get_chunk(pos.chunk_pos())?;
+        let chunk = self.params.chunks.chunk_mut(chunk).ok()?;
+        let (block, state) = chunk.get_block_with_state(pos.local_pos());
+        if block == self.composite {
+            return Some(chunk.composition(state).unwrap_or_default().to_vec());
+        }
+        if block == self.air {
+            return Some(Vec::new());
+        }
+        Some(vec![(block.clone(), state)])
+    }
+
+    /// Fills a cell with several blocks as one composite block. With no parts
+    /// the cell becomes air, and with one part it holds that block. Composite
+    /// blocks in `parts` are replaced by their own parts, and air is left
+    /// out. Returns whether the cell changed. See [`Self::modify`].
+    ///
+    /// The composition is added to the chunk's list, which keeps every
+    /// composition it has held so undo can restore them.
+    pub fn set_composite(&mut self, pos: BlockPos, parts: Vec<(Handle<Block>, u16)>) -> bool {
+        let Some(chunk) = self.world.get_chunk(pos.chunk_pos()) else {
+            self.clipped += 1;
+            return false;
+        };
+        let Ok(mut writer) = self.params.chunks.chunk_mut(chunk) else {
+            self.clipped += 1;
+            return false;
+        };
+        let mut flat = Vec::with_capacity(parts.len());
+        for (block, state) in parts {
+            if block == *self.composite {
+                flat.extend_from_slice(writer.composition(state).unwrap_or_default());
+            } else if block != *self.air && !flat.contains(&(block.clone(), state)) {
+                flat.push((block, state));
+            }
+        }
+        let (block, state) = match flat.len() {
+            0 => (self.air.clone(), 0),
+            1 => flat.pop().unwrap(),
+            _ => {
+                let Some(index) = writer.add_composition(flat) else {
+                    warn!("Chunk {} cannot hold more compositions", pos.chunk_pos());
+                    return false;
+                };
+                (self.composite.clone(), index)
+            }
+        };
+        self.set_block_with_state(pos, &block, state)
+    }
+
+    /// Turns the block in a cell 90 degrees around a chunk axis, within its
+    /// rotation mode. A composite block turns every part. Returns whether
+    /// the cell changed.
+    pub fn rotate(&mut self, pos: BlockPos, axis: RotationAxis) -> bool {
+        let Some((block, state)) = self.get_block_with_state(pos) else {
+            self.clipped += 1;
+            return false;
+        };
+        if block == *self.composite {
+            let parts = self.parts_at(pos).unwrap_or_default();
+            let turned = parts
+                .into_iter()
+                .map(|(part, state)| {
+                    let state = self
+                        .block_asset(&part)
+                        .map_or(state, |asset| asset.rotate_around(state, axis));
+                    (part, state)
+                })
+                .collect();
+            return self.set_composite(pos, turned);
+        }
+        let Some(asset) = self.block_asset(&block) else {
+            return false;
+        };
+        let turned = asset.rotate_around(state, axis);
+        self.set_block_with_state(pos, &block, turned)
     }
 
     /// The fixed actor occupying a cell, if any.
@@ -115,6 +213,18 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         pos: BlockPos,
         choose: impl FnOnce(&Handle<Block>) -> Option<Handle<Block>>,
     ) -> bool {
+        self.modify_with_state(pos, |current, _| {
+            let block = choose(current)?;
+            (block != *current).then_some((block, 0))
+        })
+    }
+
+    /// Like [`Self::modify`], with access to the current and new block states.
+    pub fn modify_with_state(
+        &mut self,
+        pos: BlockPos,
+        choose: impl FnOnce(&Handle<Block>, u16) -> Option<(Handle<Block>, u16)>,
+    ) -> bool {
         if self.limit.is_some_and(|limit| !limit.contains(pos)) {
             self.clipped += 1;
             return false;
@@ -131,16 +241,23 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         if writer.get_fixed_actor(local).is_some() {
             return false;
         }
-        let current = writer.get_block(local).clone();
-        let Some(block) = choose(&current) else {
+        let (current, current_state) = writer.get_block_with_state(local);
+        let current = current.clone();
+        let Some((block, state)) = choose(&current, current_state) else {
             return false;
         };
-        if block == current || self.params.fixed_types.actor(&block).is_some() {
+        if (&block, state) == (&current, current_state)
+            || self.params.fixed_types.actor(&block).is_some()
+        {
             return false;
         }
-        writer.set_block(local, &block);
-        self.recorder
-            .block(pos.chunk_pos(), local, &current, &block);
+        writer.set_block_with_state(local, &block, state);
+        self.recorder.block(
+            pos.chunk_pos(),
+            local,
+            (&current, current_state),
+            (&block, state),
+        );
         self.changed += 1;
         true
     }
@@ -150,12 +267,32 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         self.modify(pos, |_| Some(block.clone()))
     }
 
+    /// Sets a block and its state as an undoable edit.
+    pub fn set_block_with_state(
+        &mut self,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        state: u16,
+    ) -> bool {
+        self.modify_with_state(pos, |_, _| Some((block.clone(), state)))
+    }
+
     /// Places a registered fixed actor with its anchor (minimum corner) at
     /// `anchor`. Every cell of its footprint must be air, loaded and inside
     /// the limit. Returns the new actor entity, which spawns when commands
     /// apply.
     pub fn place_fixed_actor(&mut self, anchor: BlockPos, block: &Handle<Block>) -> Option<Entity> {
-        self.place(anchor, block, ActorUuid::default())
+        self.place_rotated_fixed_actor(anchor, block, FixedActorRotation::None)
+    }
+
+    /// Places an actor at the minimum corner of its rotated footprint.
+    pub fn place_rotated_fixed_actor(
+        &mut self,
+        anchor: BlockPos,
+        block: &Handle<Block>,
+        rotation: FixedActorRotation,
+    ) -> Option<Entity> {
+        self.place(anchor, block, ActorUuid::default(), rotation)
     }
 
     fn place(
@@ -163,13 +300,15 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         anchor: BlockPos,
         block: &Handle<Block>,
         uuid: ActorUuid,
+        rotation: FixedActorRotation,
     ) -> Option<Entity> {
-        let size = self.params.fixed_types.size(block)?;
+        let size = rotation.size(self.params.fixed_types.size(block)?);
         let record = FixedActorRecord {
             anchor,
             block: block.clone(),
             size,
             uuid,
+            rotation,
         };
         let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
         if record
@@ -185,7 +324,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         let entity = self
             .params
             .chunks
-            .try_place_fixed_actor(self.world, anchor, block, self.air, uuid)?;
+            .try_place_rotated_fixed_actor(self.world, anchor, block, self.air, uuid, rotation)?;
         self.recorder.actor(ActorChange::Placed(record));
         self.changed += 1;
         Some(entity)
@@ -202,6 +341,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             return false;
         };
         let size = fixed.size();
+        let rotation = fixed.rotation();
         let replacement = fixed.replacement_block().unwrap_or(self.air).clone();
         // The anchor is the minimum corner of the cells the actor occupies.
         let mut anchor = pos;
@@ -218,6 +358,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             block,
             size,
             uuid,
+            rotation,
         };
         let max = BlockPos(*anchor + size.as_ivec3() - IVec3::ONE);
         for cell in BlockBox::from_corners(anchor, max).blocks() {
@@ -270,8 +411,8 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         for chunk in changes.chunk_changes() {
             for cell in &chunk.cells {
                 let key = if undo { cell.before } else { cell.after };
-                let block = &chunk.palette[usize::from(key)];
-                match self.write_raw(cell_pos(chunk.pos, cell.index), block) {
+                let (block, state) = &chunk.palette[key];
+                match self.write_raw(cell_pos(chunk.pos, cell.index), block, *state) {
                     Write::Changed => self.changed += 1,
                     Write::Unchanged => {}
                     Write::Clipped => self.clipped += 1,
@@ -279,13 +420,13 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             }
         }
         for record in put {
-            self.place(record.anchor, &record.block, record.uuid);
+            self.place(record.anchor, &record.block, record.uuid, record.rotation);
         }
     }
 
     /// Writes a block without recording it. Cells held by a fixed actor are
     /// left alone.
-    fn write_raw(&mut self, pos: BlockPos, block: &Handle<Block>) -> Write {
+    fn write_raw(&mut self, pos: BlockPos, block: &Handle<Block>, state: u16) -> Write {
         let Some(chunk) = self.world.get_chunk(pos.chunk_pos()) else {
             return Write::Clipped;
         };
@@ -293,10 +434,12 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
             return Write::Clipped;
         };
         let local = pos.local_pos();
-        if writer.get_fixed_actor(local).is_some() || writer.get_block(local) == block {
+        if writer.get_fixed_actor(local).is_some()
+            || writer.get_block_with_state(local) == (block, state)
+        {
             return Write::Unchanged;
         }
-        writer.set_block(local, block);
+        writer.set_block_with_state(local, block, state);
         Write::Changed
     }
 

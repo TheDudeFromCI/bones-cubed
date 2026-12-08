@@ -1,5 +1,6 @@
 Block(
     name: "Glazed Vase",
+    allow_rotation: axis,
     properties: { "surface": "ceramic" },
     model: Custom(
         model: "<model:terrain:vase>",

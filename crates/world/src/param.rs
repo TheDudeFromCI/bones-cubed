@@ -6,10 +6,10 @@ use bones_cubed_block::asset::Block;
 #[cfg(feature = "render")]
 use bones_cubed_block::models::culling::Culling;
 
-use crate::chunk::BChunk;
 #[cfg(feature = "render")]
 use crate::chunk::BChunkCulling;
-use crate::fixed_actor::{FixedActorTypes, Footprint, spawn_fixed_actor};
+use crate::chunk::{BChunk, Composition};
+use crate::fixed_actor::{FixedActorRotation, FixedActorTypes, Footprint, spawn_fixed_actor};
 #[cfg(feature = "render")]
 use crate::pos::BlockFace;
 use crate::pos::{BlockPos, LocalPos};
@@ -41,9 +41,19 @@ impl<'w, 's> BChunkReader<'w, 's> {
     ///
     /// Returns `None` if the chunk containing the position is not loaded.
     pub fn get_block(&self, world: &BWorld, pos: BlockPos) -> Option<&Handle<Block>> {
+        self.get_block_with_state(world, pos)
+            .map(|(block, _)| block)
+    }
+
+    /// Gets the block handle and state at a loaded world position.
+    pub fn get_block_with_state(
+        &self,
+        world: &BWorld,
+        pos: BlockPos,
+    ) -> Option<(&Handle<Block>, u16)> {
         let entity = world.get_chunk(pos.chunk_pos())?;
         let chunk = self.chunks.get(entity).ok()?;
-        Some(chunk.get_block(pos.local_pos()))
+        Some(chunk.get_block_with_state(pos.local_pos()))
     }
 
     /// Gets a reader for the specified chunk entity.
@@ -111,6 +121,16 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
         self.chunk.get_block(pos)
     }
 
+    /// Gets the block handle and state at a position in the chunk.
+    pub fn get_block_with_state(&self, pos: LocalPos) -> (&Handle<Block>, u16) {
+        self.chunk.get_block_with_state(pos)
+    }
+
+    /// The parts of one of the chunk's compositions.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.chunk.composition(index)
+    }
+
     /// Gets the live fixed actor at the given position, if one has spawned.
     pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
         self.chunk.get_fixed_actor(pos)
@@ -127,7 +147,7 @@ impl<'w, 'a> BChunkReaderInner<'w, 'a> {
     /// that the block type is not present in the `Assets<Block>` resource.
     pub fn is_loading(&self) -> bool {
         self.chunk
-            .unique_block_types()
+            .referenced_block_types()
             .any(|block_type| self.blocks.get(block_type).is_none())
     }
 }
@@ -178,10 +198,22 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         pos: BlockPos,
         block: &Handle<Block>,
     ) -> Option<()> {
+        self.set_block_with_state(world, pos, block, 0)
+    }
+
+    /// Sets the block handle and state at a loaded world position.
+    /// Updates the chunk mesh when either value changes.
+    pub fn set_block_with_state(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        state: u16,
+    ) -> Option<()> {
         let entity = world.get_chunk(pos.chunk_pos())?;
         self.chunk_mut(entity)
             .ok()?
-            .set_block(pos.local_pos(), block);
+            .set_block_with_state(pos.local_pos(), block, state);
         Some(())
     }
 
@@ -208,8 +240,15 @@ impl<'w, 's> BChunkWriter<'w, 's> {
                 .is_ok_and(|mut chunk| chunk.try_place_block(pos.local_pos(), block, air));
         };
         let actor = actor.clone();
-        self.place_fixed_actor(world, pos, block, air, (&actor, size), ActorUuid::default())
-            .is_some()
+        self.place_fixed_actor(
+            world,
+            pos,
+            block,
+            air,
+            (&actor, size, FixedActorRotation::None),
+            ActorUuid::default(),
+        )
+        .is_some()
     }
 
     /// Reserves the cells of a registered fixed actor and returns its entity.
@@ -223,10 +262,23 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         air: &Handle<Block>,
         uuid: ActorUuid,
     ) -> Option<Entity> {
+        self.try_place_rotated_fixed_actor(world, pos, block, air, uuid, FixedActorRotation::None)
+    }
+
+    /// Places a fixed actor at the minimum corner of its rotated footprint.
+    pub fn try_place_rotated_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        uuid: ActorUuid,
+        rotation: FixedActorRotation,
+    ) -> Option<Entity> {
         let types = self.fixed_types.as_deref()?;
         let actor = types.actor(block)?.clone();
         let size = types.size(block)?;
-        self.place_fixed_actor(world, pos, block, air, (&actor, size), uuid)
+        self.place_fixed_actor(world, pos, block, air, (&actor, size, rotation), uuid)
     }
 
     fn place_fixed_actor(
@@ -235,13 +287,14 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         pos: BlockPos,
         block: &Handle<Block>,
         air: &Handle<Block>,
-        (actor, size): (&Handle<Actor>, UVec3),
+        (actor, size, rotation): (&Handle<Actor>, UVec3, FixedActorRotation),
         uuid: ActorUuid,
     ) -> Option<Entity> {
         let anchor_chunk = world.get_chunk(pos.chunk_pos())?;
         if block == air {
             return None;
         }
+        let size = rotation.size(size);
         let footprint = Footprint::plan(pos.0, size, air, |cell| {
             let cell = BlockPos::from(cell);
             let entity = world.get_chunk(cell.chunk_pos())?;
@@ -255,7 +308,7 @@ impl<'w, 's> BChunkWriter<'w, 's> {
             anchor_chunk,
             pos.local_pos(),
             actor,
-            size,
+            (size, rotation),
             Some(footprint),
             uuid,
         );
@@ -342,6 +395,14 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.chunks.get(self.chunk_entity).unwrap().get_block(pos)
     }
 
+    /// Gets the block handle and state at a position in the chunk.
+    pub fn get_block_with_state(&self, pos: LocalPos) -> (&Handle<Block>, u16) {
+        self.chunks
+            .get(self.chunk_entity)
+            .unwrap()
+            .get_block_with_state(pos)
+    }
+
     /// Gets the live fixed actor at the given position, if one has spawned.
     pub fn get_fixed_actor(&self, pos: LocalPos) -> Option<Entity> {
         self.chunks
@@ -381,7 +442,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
                 self.chunk_entity,
                 pos,
                 actor,
-                size,
+                (size, FixedActorRotation::None),
                 Some(footprint),
                 ActorUuid::default(),
             );
@@ -412,21 +473,45 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         }
     }
 
-    /// Sets the block at the given position in the chunk to the given block
-    /// type. Writing the current block type leaves the chunk unchanged.
+    /// Sets the block at the given position with its default state.
+    pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
+        self.set_block_with_state(pos, block, 0);
+    }
+
+    /// The parts of one of the chunk's compositions.
+    pub fn composition(&self, index: u16) -> Option<&[(Handle<Block>, u16)]> {
+        self.chunks
+            .get(self.chunk_entity)
+            .unwrap()
+            .composition(index)
+    }
+
+    /// Adds a composition to the chunk's list, or finds an equal one, and
+    /// returns the state for a composite block that shows it. See
+    /// [`BChunk::add_composition`]. Set a composite block with this state to
+    /// show it.
+    pub fn add_composition(&mut self, parts: Composition) -> Option<u16> {
+        self.chunks
+            .get_mut(self.chunk_entity)
+            .unwrap()
+            .bypass_change_detection()
+            .add_composition(parts)
+    }
+
+    /// Sets the block handle and state at the given position in the chunk.
     ///
     /// Updates culling for the block and its neighbours, including across
     /// chunk borders in the parent world. Marks affected rendered chunks dirty
-    /// when the block type changes.
+    /// when the block handle or state changes.
     ///
     /// If the chunk contains blocks that are still loading, culling information
     /// will be marked as `UNKNOWN`, and calculated during the next chunk
     /// remesh.
-    pub fn set_block(&mut self, pos: LocalPos, block: &Handle<Block>) {
+    pub fn set_block_with_state(&mut self, pos: LocalPos, block: &Handle<Block>, state: u16) {
         let mut chunk = self.chunks.get_mut(self.chunk_entity).unwrap();
         if !chunk
             .bypass_change_detection()
-            .set_block_unchecked(pos, block)
+            .set_block_with_state_unchecked(pos, block, state)
         {
             return;
         }
@@ -491,7 +576,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
         self.chunks
             .get(self.chunk_entity)
             .unwrap()
-            .unique_block_types()
+            .referenced_block_types()
             .any(|block_type| self.blocks.get(block_type).is_none())
     }
 }

@@ -113,6 +113,10 @@ name = "block_placing"
 required-features = ["render"]
 
 [[example]]
+name = "block_rotation"
+required-features = ["render"]
+
+[[example]]
 name = "chunk"
 required-features = ["render"]
 
@@ -126,6 +130,14 @@ required-features = ["render"]
 
 [[example]]
 name = "rainbow_shader"
+required-features = ["render"]
+
+[[example]]
+name = "house"
+required-features = ["render"]
+
+[[example]]
+name = "composite_stress"
 required-features = ["render"]
 
 [[example]]

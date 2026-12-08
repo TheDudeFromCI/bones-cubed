@@ -25,8 +25,8 @@ use crate::schematic::Schematic;
 ///    block is written. Removing an actor clears its whole footprint, cells
 ///    kept by a marker included.
 ///
-/// Then the schematic's fixed actors are placed, each with the size and
-/// marker block it is registered with in
+/// Then the schematic's fixed actors are placed, each with its rotation and
+/// the base size and marker block it is registered with in
 /// [`FixedActorTypes`](bones_cubed_world::fixed_actor::FixedActorTypes).
 /// An actor that is not registered is skipped with a warning, and one whose
 /// footprint is not all air is skipped.
@@ -88,7 +88,7 @@ impl Edit for PasteSchematic {
                 .fixed_types
                 .marker(&actor.actor)
                 .and_then(|block| context.fixed_types.size(block))
-                .unwrap_or(actor.size);
+                .map_or(actor.size, |size| actor.rotation.size(size));
             let min = BlockPos(*self.origin + actor.anchor.as_ivec3());
             let max = BlockPos(*min + size.as_ivec3() - IVec3::ONE);
             chunks.extend(BlockBox::from_corners(min, max).chunks());
@@ -105,16 +105,21 @@ impl Edit for PasteSchematic {
             .into_iter()
             .collect();
         let mut writes = Vec::new();
-        for (pos, block, _) in schematic.cells() {
+        for (pos, block, state, _) in schematic.cells_with_states() {
             if !kept.contains(&pos) {
-                writes.push((BlockPos(*self.origin + pos.as_ivec3()), block));
+                writes.push((BlockPos(*self.origin + pos.as_ivec3()), block, state));
             }
         }
-        for &(pos, _) in &writes {
+        for &(pos, ..) in &writes {
             writer.remove_fixed_actor(pos);
         }
-        for (pos, block) in writes {
-            writer.set_block(pos, block);
+        for (pos, block, state) in writes {
+            if block == writer.composite() {
+                let parts = schematic.composition(state).unwrap_or_default().to_vec();
+                writer.set_composite(pos, parts);
+            } else {
+                writer.set_block_with_state(pos, block, state);
+            }
         }
 
         for actor in schematic.actors() {
@@ -126,7 +131,7 @@ impl Edit for PasteSchematic {
                 continue;
             };
             let anchor = BlockPos(*self.origin + actor.anchor.as_ivec3());
-            writer.place_fixed_actor(anchor, &block);
+            writer.place_rotated_fixed_actor(anchor, &block, actor.rotation);
         }
     }
 }

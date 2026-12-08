@@ -447,7 +447,8 @@ pub(crate) fn apply_edits(
         }
         let Active { id, work, .. } = queue.active.take().unwrap();
         let air = queue.air.as_ref().unwrap_or(builtin.air()).clone();
-        let mut writer = EditWriter::new(world, &mut params, &air, queue.limit);
+        let mut writer =
+            EditWriter::new(world, &mut params, &air, builtin.composite(), queue.limit);
         match work {
             Ready::Edit(edit) => {
                 edit.apply(&mut writer);

@@ -8,6 +8,7 @@ use bones_cubed::actor::asset::Actor;
 use bones_cubed::actor::blockbench::BlockbenchModel;
 use bones_cubed::block::asset::Block;
 use bones_cubed::block::models::culling::Culling;
+use bones_cubed::block::shape::{Corner, Edge, Ramp, ShapeKind, ShapeProperties, Slab, Stairs};
 use bones_cubed::common::mesh::TerrainMesh;
 use bones_cubed::tileset::Tileset;
 use bones_cubed::tileset::material::UseTileset;
@@ -128,9 +129,31 @@ pub(crate) fn render_icons(
 fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
     let tileset = block.model().tileset()?.clone();
     let mut terrain = TerrainMesh::new();
+    // Shapes show at a size that reads well as an icon.
+    let state = match block.shape_kind() {
+        Some(ShapeKind::Slab) => ShapeProperties::Slab(Slab {
+            height: 3,
+            centered: false,
+        }),
+        Some(ShapeKind::Ramp) => ShapeProperties::Ramp(Ramp::default()),
+        Some(ShapeKind::Edge) => ShapeProperties::Edge(Edge {
+            thickness: 7,
+            face: true,
+            center: false,
+        }),
+        Some(ShapeKind::Corner) => ShapeProperties::Corner(Corner {
+            thickness: 7,
+            edge: true,
+            face: true,
+            center: false,
+        }),
+        Some(ShapeKind::Stairs) => ShapeProperties::Stairs(Stairs::default()),
+        None => ShapeProperties::Slab(Slab::default()),
+    }
+    .apply(0);
     block
         .model()
-        .append_model(Culling::empty(), Transform::IDENTITY, &mut terrain);
+        .append_model(state, Culling::empty(), Transform::IDENTITY, &mut terrain);
     (terrain.tri_count() > 0).then(|| (terrain.into(), IconMaterial::Tileset(tileset)))
 }
 

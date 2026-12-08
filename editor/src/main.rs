@@ -10,6 +10,7 @@ mod palette;
 mod recent;
 mod save_indicator;
 mod schematic_doc;
+mod shape_tools;
 mod tools;
 mod world_panels;
 
@@ -470,6 +471,13 @@ mod tests {
         set(&mut app, vec![("palette-groups", groups("any_solid"))]);
         let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
         assert!(shape > open, "shape tools show their mode and height");
+        for tool in ["slab", "ramp", "edge", "corner", "stairs"] {
+            let shown = set(&mut app, vec![("tool", Value::from(tool))]);
+            assert!(shown > open, "the {tool} tool shows its settings");
+        }
+        let combine = set(&mut app, vec![("tool", Value::from("composite"))]);
+        assert_eq!(combine, open, "the composite tool has no settings");
+        set(&mut app, vec![("tool", Value::from("sphere"))]);
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
         assert!(searched < shape, "the palette lists only matches");
         set(

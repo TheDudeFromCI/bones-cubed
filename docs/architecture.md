@@ -53,7 +53,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
@@ -90,15 +90,32 @@ and clipboard read them.
 
 With `render` enabled, a block edit follows this path.
 
-1. `BChunkWriterInner::set_block` stores the new handle and recalculates culling
-   for the block and its six neighbours. It uses the parent `BWorld` to find
-   neighbours across chunk borders and marks affected rendered chunks dirty.
+1. `BChunkWriterInner::set_block_with_state` stores the handle and state and
+   recalculates culling for the block and its six neighbours. A neighbour's
+   face hides the block only if its shape, at its state, covers the whole
+   face; a composite covers it if any of its parts does. It looks up
+   neighbours across chunk borders in the parent `BWorld` and marks affected
+   rendered chunks dirty.
 2. `find_dirty_chunks` waits until every block type in the chunk has loaded,
+   including the parts of its compositions,
    then marks the chunk with `NeedsRemesh`.
-3. `remesh_chunks` rebuilds marked chunks in parallel. Each block's model
-   appends geometry to the `TerrainMesh` of its tileset. Each tileset's mesh goes
-   on a `ChunkSubMesh` child entity with `UseTileset`. Sub-meshes for tilesets
-   no longer in the chunk are despawned.
+3. `remesh_chunks` rebuilds marked chunks in parallel. Each block appends
+   geometry at its state's orientation to the `TerrainMesh` of its tileset.
+   Shapes build their boxes or ramp from the state's property bits. A
+   composite cell meshes every part of its composition, each with its own
+   state and the cell's culling, into a mesh of its own. Each later part
+   then cuts the faces it covers in the same plane out of the earlier parts
+   (`TerrainMesh::slice_under`). `TerrainMesh::close_seams` then welds
+   nearby vertices and splits every triangle with another part's corner
+   inside one of its edges, so the cuts leave no T-junction cracks. The
+   parts are appended to their tilesets' meshes. The meshes of each
+   composite recipe (its parts and culling) are kept in a cache local to
+   `remesh_chunks` and reused by later cells and runs, up to
+   `CompositeCacheSettings::capacity`; see
+   [Composite blocks](worlds-and-chunks.md#composite-blocks).
+   Each tileset's mesh goes on a `ChunkSubMesh` child entity with
+   `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
+   geometry in the chunk.
 4. The tileset systems give each sub-mesh its tileset's material.
 5. The material's shader samples the tileset texture array, using the layer
    index stored on each vertex.
@@ -106,6 +123,14 @@ With `render` enabled, a block edit follows this path.
 ## Known limitations
 
 - Custom block geometry is static and skips per-face culling.
+- The composite cache only helps while the distinct composite recipes being
+  remeshed fit in `CompositeCacheSettings::capacity`. Past it, the recipes
+  that do not fit are sliced again on every remesh. Changing or removing any
+  block asset clears the whole cache. See
+  [Composite cache](worlds-and-chunks.md#composite-cache).
+- A chunk's composition list only grows. Compositions no cell uses any more
+  stay in it, and are saved with it, until the chunk is rebuilt. A chunk holds
+  at most 65536 compositions.
 - There is no greedy meshing. Each visible cube face contributes one quad.
 - Each edit queue runs at most one edit, undo or redo per frame, so commands
   from fixed actor edits apply before the next one. Chunk edits use the same
@@ -114,11 +139,8 @@ With `render` enabled, a block edit follows this path.
   fixed actors with a footprint in the chunk.
 - Undo entries keep every changed cell in memory (6 bytes per cell, plus a
   palette per chunk) until they fall out of the history.
-- Schematics cannot rotate fixed actors. A turned schematic keeps each
-  actor's size and moves it to the center of its turned footprint, and
-  drops actors that no longer fit.
-- Undoing a fixed actor removal restores its blocks and `ActorUuid`, not its
-  other components such as actor state.
+- Undoing a fixed actor removal restores its footprint, orientation and
+  `ActorUuid`. Gameplay state is discarded with the removed instance.
 - World generators run on the main thread, in `Last`, when
   `SqliteWorld::request_chunk` creates a chunk.
 - In an open SQLite world, despawning a chunk directly discards its unsaved
@@ -160,18 +182,18 @@ chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 3. The version also appears in `PRAGMA user_version`. Versions 1 and 2 are migrated when they open. |
+| `meta` | Single row with format version 6. The version also appears in `PRAGMA user_version`. Versions 1 through 5 migrate when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
-| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The data holds little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. |
-| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, and a JSON object of registered gameplay state. |
+| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 6) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
+| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, and a JSON object of registered gameplay state. |
 
 The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load
 query uses equality on all three columns. Fixed actor markers are rebuilt
-from actor definitions and anchors as their footprint chunks become
-available. Chunk palettes use content IDs through the catalog and contain
+from actor definitions, anchors and orientations as their footprint chunks
+become available. Chunk palettes use content IDs through the catalog and contain
 no runtime block indices. Each chunk load reads only the catalog entries for
 that chunk's palette. It uses the missing content found during open to handle
 forced substitutions and deletions.

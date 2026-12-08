@@ -6,25 +6,27 @@ use semver::Version;
 
 use super::WorldFileError;
 use crate::common::{ContentId, ContentKind};
+use crate::world::fixed_actor::FixedActorRotation;
 use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 6;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 3);
+    INSERT INTO meta VALUES (1, 6);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
     );
     CREATE TABLE chunks (
         x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
-        palette BLOB NOT NULL, indices BLOB NOT NULL,
+        palette BLOB NOT NULL, indices BLOB NOT NULL, block_states BLOB NOT NULL DEFAULT X'',
+        compositions BLOB NOT NULL DEFAULT X'',
         PRIMARY KEY (x, y, z)
     ) WITHOUT ROWID;
     CREATE TABLE actors (
@@ -34,6 +36,7 @@ const SCHEMA: &str = "
         transform BLOB NOT NULL CHECK (length(transform) = 40),
         anchor_x INTEGER, anchor_y INTEGER, anchor_z INTEGER, replacement TEXT,
         state TEXT NOT NULL CHECK (json_valid(state) AND json_type(state) = 'object'),
+        fixed_turn INTEGER NOT NULL DEFAULT 0 CHECK (fixed_turn BETWEEN 0 AND 3),
         CHECK (
             (anchor_x IS NULL AND anchor_y IS NULL AND anchor_z IS NULL AND replacement IS NULL)
             OR
@@ -63,23 +66,23 @@ const MANIFEST_SCHEMA: &str = "
 ";
 
 const CHUNK_ACTORS: &str = "
-    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state
+    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state, fixed_turn
     FROM actors INDEXED BY actors_by_chunk
     WHERE chunk_x = ?1 AND chunk_y = ?2 AND chunk_z = ?3
 ";
 const WRITE_ACTOR: &str = "
-    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
     ON CONFLICT(uuid) DO UPDATE SET
         content_id = excluded.content_id,
         chunk_x = excluded.chunk_x, chunk_y = excluded.chunk_y, chunk_z = excluded.chunk_z,
         transform = excluded.transform,
         anchor_x = excluded.anchor_x, anchor_y = excluded.anchor_y, anchor_z = excluded.anchor_z,
-        replacement = excluded.replacement, state = excluded.state
+        replacement = excluded.replacement, state = excluded.state, fixed_turn = excluded.fixed_turn
     WHERE (actors.content_id, actors.chunk_x, actors.chunk_y, actors.chunk_z, actors.transform,
-           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state)
+           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state, actors.fixed_turn)
        IS NOT
           (excluded.content_id, excluded.chunk_x, excluded.chunk_y, excluded.chunk_z, excluded.transform,
-           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state)
+           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state, excluded.fixed_turn)
 ";
 
 pub(super) struct Storage(Connection);
@@ -111,8 +114,10 @@ pub(super) type Settings = BTreeMap<String, Option<String>>;
 
 pub(super) struct ChunkRow {
     pub pos: ChunkPos,
-    pub palette: Vec<ContentId>,
+    pub palette: Vec<(ContentId, u16)>,
     pub cells: Vec<u16>,
+    /// The chunk's compositions, in order, as palette indices.
+    pub compositions: Vec<Vec<u16>>,
 }
 
 #[derive(Clone)]
@@ -122,6 +127,7 @@ pub(super) struct ActorRow {
     pub chunk: ChunkPos,
     pub pose: [f32; 10],
     pub anchor: Option<(BlockPos, ContentId)>,
+    pub fixed_rotation: FixedActorRotation,
     pub state: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -163,7 +169,7 @@ impl Storage {
                 tx.execute_batch(SETTINGS_SCHEMA)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
-            1 | 2 | VERSION => {
+            1 ..= VERSION => {
                 let meta_version: i64 =
                     tx.query_row("SELECT format_version FROM meta WHERE id = 1", [], |row| {
                         row.get(0)
@@ -176,6 +182,15 @@ impl Storage {
                 }
                 if version <= 2 {
                     migrate_settings(&tx)?;
+                }
+                if version <= 3 {
+                    migrate_block_states(&tx)?;
+                }
+                if version <= 4 {
+                    migrate_fixed_rotation(&tx)?;
+                }
+                if version <= 5 {
+                    migrate_compositions(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -288,16 +303,18 @@ impl Storage {
         };
         let tx = self.0.transaction_with_behavior(behavior)?;
         let [x, y, z] = pos.to_array();
-        let (palette, data): (Vec<u8>, Vec<u8>) = tx
+        let (palette, data, states, compositions): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = tx
             .query_row(
-                "SELECT palette, indices FROM chunks WHERE x = ?1 AND y = ?2 AND z = ?3",
+                "SELECT palette, indices, block_states, compositions FROM chunks
+                 WHERE x = ?1 AND y = ?2 AND z = ?3",
                 [x, y, z],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?
             .ok_or(WorldFileError::MissingChunk(pos))?;
-        let palette = read_palette(&tx, &palette)?;
+        let palette = read_palette(&tx, &palette, &states)?;
         let cells = read_cells(&data, palette.len())?;
+        let compositions = read_compositions(&compositions, palette.len())?;
         let mut actors = Vec::new();
         let mut deleted_actors = Vec::new();
         {
@@ -324,6 +341,7 @@ impl Storage {
                 pos,
                 palette,
                 cells,
+                compositions,
             },
             actors,
         })
@@ -353,7 +371,7 @@ fn delete_chunk(tx: &Transaction<'_>, pos: ChunkPos, kept: &HashSet<[u8; 16]>) -
 
 fn check_existing_version(version: i64) -> Result<()> {
     match version {
-        1 | 2 | VERSION => Ok(()),
+        1 ..= VERSION => Ok(()),
         _ => Err(WorldFileError::Version(version)),
     }
 }
@@ -397,6 +415,36 @@ fn migrate_manifest(tx: &Transaction<'_>) -> Result<()> {
 fn migrate_settings(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(SETTINGS_SCHEMA)?;
     tx.execute_batch("UPDATE meta SET format_version = 3;")?;
+    tx.pragma_update(None, "user_version", 3)?;
+    Ok(())
+}
+
+fn migrate_block_states(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE chunks ADD COLUMN block_states BLOB NOT NULL DEFAULT X'';
+         UPDATE meta SET format_version = 4;",
+    )?;
+    tx.pragma_update(None, "user_version", 4)?;
+    Ok(())
+}
+
+/// Version 5 stores the fixed actor's placed orientation.
+fn migrate_fixed_rotation(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE actors ADD COLUMN fixed_turn INTEGER NOT NULL DEFAULT 0
+         CHECK (fixed_turn BETWEEN 0 AND 3);
+         UPDATE meta SET format_version = 5;",
+    )?;
+    tx.pragma_update(None, "user_version", 5)?;
+    Ok(())
+}
+
+/// Version 6 adds each chunk's list of compositions.
+fn migrate_compositions(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE chunks ADD COLUMN compositions BLOB NOT NULL DEFAULT X'';
+         UPDATE meta SET format_version = 6;",
+    )?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -453,7 +501,7 @@ fn read_id(value: String, expected: ContentKind) -> Result<ContentId> {
 
 fn write_chunk(tx: &Transaction<'_>, chunk: &ChunkRow) -> Result<()> {
     let mut palette = Vec::with_capacity(chunk.palette.len() * 8);
-    for id in &chunk.palette {
+    for (id, _) in &chunk.palette {
         let id = id.to_string();
         tx.execute(
             "INSERT INTO block_types (content_id) VALUES (?1) ON CONFLICT DO NOTHING",
@@ -466,14 +514,69 @@ fn write_chunk(tx: &Transaction<'_>, chunk: &ChunkRow) -> Result<()> {
         )?;
         palette.extend(key.to_le_bytes());
     }
+    let states: Vec<_> = if chunk.palette.iter().any(|(_, state)| *state != 0) {
+        chunk
+            .palette
+            .iter()
+            .flat_map(|(_, state)| state.to_le_bytes())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let [x, y, z] = chunk.pos.to_array();
     tx.execute(
-        "INSERT INTO chunks VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(x, y, z) DO UPDATE SET palette = excluded.palette, indices = excluded.indices
-         WHERE chunks.palette <> excluded.palette OR chunks.indices <> excluded.indices",
-        params![x, y, z, palette, write_cells(&chunk.cells)],
+        "INSERT INTO chunks (x, y, z, palette, indices, block_states, compositions)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(x, y, z) DO UPDATE SET
+             palette = excluded.palette, indices = excluded.indices,
+             block_states = excluded.block_states, compositions = excluded.compositions
+         WHERE chunks.palette <> excluded.palette OR chunks.indices <> excluded.indices
+             OR chunks.block_states <> excluded.block_states
+             OR chunks.compositions <> excluded.compositions",
+        params![
+            x,
+            y,
+            z,
+            palette,
+            write_cells(&chunk.cells),
+            states,
+            write_compositions(&chunk.compositions)
+        ],
     )?;
     Ok(())
+}
+
+/// Each composition is a `u16` part count, then one `u16` palette index per
+/// part, all little-endian.
+fn write_compositions(compositions: &[Vec<u16>]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for parts in compositions {
+        bytes.extend((parts.len() as u16).to_le_bytes());
+        for part in parts {
+            bytes.extend(part.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+fn read_compositions(bytes: &[u8], palette_len: usize) -> Result<Vec<Vec<u16>>> {
+    let invalid = || WorldFileError::Invalid("invalid chunk compositions");
+    let mut values = bytes.as_chunks::<2>();
+    if !values.1.is_empty() {
+        return Err(invalid());
+    }
+    let mut compositions = Vec::new();
+    while let Some((count, rest)) = values.0.split_first() {
+        let count = usize::from(u16::from_le_bytes(*count));
+        let (parts, rest) = rest.split_at_checked(count).ok_or_else(invalid)?;
+        let parts: Vec<u16> = parts.iter().map(|&part| u16::from_le_bytes(part)).collect();
+        if parts.iter().any(|&part| usize::from(part) >= palette_len) {
+            return Err(invalid());
+        }
+        compositions.push(parts);
+        values.0 = rest;
+    }
+    Ok(compositions)
 }
 
 fn write_cells(cells: &[u16]) -> Vec<u8> {
@@ -485,23 +588,33 @@ fn write_cells(cells: &[u16]) -> Vec<u8> {
     bytes
 }
 
-fn read_palette(tx: &Transaction<'_>, bytes: &[u8]) -> Result<Vec<ContentId>> {
+fn read_palette(
+    tx: &Transaction<'_>,
+    bytes: &[u8],
+    states: &[u8],
+) -> Result<Vec<(ContentId, u16)>> {
     if bytes.is_empty() || bytes.len() % 8 != 0 || bytes.len() / 8 > CELL_COUNT {
         return Err(WorldFileError::Invalid("invalid chunk palette length"));
     }
+    if !states.is_empty() && states.len() != bytes.len() / 4 {
+        return Err(WorldFileError::Invalid("invalid chunk block states length"));
+    }
+    let states = states.as_chunks::<2>().0;
     let mut block = tx.prepare_cached("SELECT content_id FROM block_types WHERE id = ?1")?;
     bytes
         .as_chunks::<8>()
         .0
         .iter()
-        .map(|&key| {
+        .enumerate()
+        .map(|(index, &key)| {
             let id = block
                 .query_row([i64::from_le_bytes(key)], |row| row.get::<_, String>(0))
                 .optional()?
                 .ok_or(WorldFileError::Invalid(
                     "chunk palette refers to an unknown block type key",
                 ))?;
-            read_id(id, ContentKind::Block)
+            let state = states.get(index).copied().map_or(0, u16::from_le_bytes);
+            Ok((read_id(id, ContentKind::Block)?, state))
         })
         .collect()
 }
@@ -555,6 +668,7 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow) -> Result<()> {
             az,
             replacement,
             state,
+            actor.fixed_rotation.turns(),
         ],
     )?;
     Ok(())
@@ -581,7 +695,12 @@ fn read_actor(row: &Row<'_>, chunk: ChunkPos) -> Result<ActorRow> {
         }
         None => None,
     };
+    let turns: i32 = row.get(8)?;
+    if !(0 ..= 3).contains(&turns) {
+        return Err(WorldFileError::Invalid("invalid fixed actor orientation"));
+    }
     Ok(ActorRow {
+        fixed_rotation: FixedActorRotation::new(turns),
         uuid: row.get(0)?,
         id: read_id(row.get(1)?, ContentKind::Actor)?,
         chunk,
@@ -600,6 +719,16 @@ pub(super) fn copy_world(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compositions_round_trip() {
+        let compositions = vec![vec![1, 2], vec![], vec![3]];
+        let bytes = write_compositions(&compositions);
+        assert_eq!(read_compositions(&bytes, 4).unwrap(), compositions);
+        assert!(read_compositions(&bytes, 3).is_err());
+        assert!(read_compositions(&bytes[.. bytes.len() - 1], 4).is_err());
+        assert!(read_compositions(&[], 1).unwrap().is_empty());
+    }
 
     #[test]
     fn chunk_actor_lookup_uses_index() {

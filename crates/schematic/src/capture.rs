@@ -33,6 +33,8 @@ impl SchematicCapture<'_, '_> {
     ///   [`SchematicMarker::Any`] marker, so pasting leaves it alone.
     /// - A cell held by a fixed actor becomes air. The actor becomes an
     ///   [`ActorConstructor`] only if its whole footprint is inside the box.
+    /// - A composite block's composition is copied into the schematic's own
+    ///   list.
     pub fn capture(&self, world: Entity, bounds: BlockBox) -> Option<Schematic> {
         let world = self.worlds.get(world).ok()?;
         crate::format::cell_count(bounds.size()).ok()?;
@@ -54,9 +56,16 @@ impl SchematicCapture<'_, '_> {
                 actors.insert(actor);
                 continue;
             }
-            let block = chunk.get_block(local);
-            if self.fixed_types.actor(block).is_none() {
-                schematic.set_block(cell, block);
+            let (block, mut state) = chunk.get_block_with_state(local);
+            if block == self.builtin.composite() {
+                // Chunk and schematic each have their own composition list.
+                let parts = chunk.composition(state).unwrap_or_default().to_vec();
+                state = schematic.add_composition(parts)?;
+            }
+            if self.fixed_types.actor(block).is_none()
+                && !schematic.set_block_with_state(cell, block, state)
+            {
+                return None;
             }
         }
 
@@ -80,6 +89,7 @@ impl SchematicCapture<'_, '_> {
         Some(ActorConstructor {
             anchor: (*anchor - *bounds.min()).as_uvec3(),
             size: fixed.size(),
+            rotation: fixed.rotation(),
             actor: self.fixed_types.actor(marker)?.clone(),
         })
     }

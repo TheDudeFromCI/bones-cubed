@@ -105,12 +105,14 @@ not listed.
 | ---- | ------------------ |
 | **Place** | Places the selected block or fixed actor against the face under the pointer. |
 | **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
-| **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. Blocks the palette does not list are reported instead. |
+| **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. A slab, ramp, edge, corner or stairs block switches to its block shape tool instead, with the picked sizes. Blocks the palette does not list, such as composite blocks, are reported instead. |
 | **Flood fill** | Replaces the clicked block, and every block like it joined to it by a face, with the selected block. Inside the selection, the fill stays in it. Otherwise it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and does not create chunks. |
 | **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
 | **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
 | **Line** | Drag from one block to another to draw a line between them with the selected block. **[** and **]** make lines thinner and thicker, from 1 to 16 blocks, before or during a drag. While dragging, scroll to raise or lower the far end, or hold **Ctrl** and scroll to raise or lower both ends. Thick lines are round across and at their ends. Once a line is drawn, clicking draws another segment from its end to the block clicked, at the current thickness, for as long as the latest edit is a line; the outline shows the segment first. |
 | **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
+| **Slab**, **Ramp**, **Edge**, **Corner**, **Stairs** | Block shape tools. Places the selected block against the face under the pointer, with the sizes in the tool's panel. The block must be of the tool's shape (its `model` in the [block file](assets.md#shapes)). Ctrl+click a block of that shape to give it the panel's sizes instead. |
+| **Composite** | Adds the selected block, with the current shape sizes, to the block under the pointer. The two become one composite block, and later clicks add more parts. Each new part is drawn over the parts before it where their faces meet in the same plane, so add a glass pane before the frame that crosses it. Erasing a composite block removes all its parts. |
 
 Shape tools have three modes, shown under the shapes in the rail while one
 is chosen: **Filled**, **Hollow** (a one block thick surface) and **Walls
@@ -120,6 +122,25 @@ Scrolling down lowers the top back to the dragged area, then lowers the
 bottom, and scrolling up again raises the bottom first. The camera does not
 zoom during a drag, and the status bar shows the shape's size. Shapes
 cannot be filled with fixed actors.
+
+With **Place** and a fixed actor selected, use the turn buttons in the tool
+rail or press **[** to turn left and **]** to turn right. Each turn is 90°
+and the outline shows the footprint the actor will occupy.
+
+Each block shape tool shows a panel under the rail while chosen:
+
+| Tool | Settings |
+| ---- | -------- |
+| **Slab** | Height in eighths of a block (1–8), and **Centered**, which centres the slab instead of resting it on the face. |
+| **Ramp** | Start height (0–7) and end height (1–8) in eighths, at the south and north faces. **Profile** picks whether **Size** (1–8 eighths) sets the ramp's thickness under the slope or its width. |
+| **Edge** | Thickness in sixteenths (1–16), **Face**, which moves it to the middle of a face, and **Center**, which moves it to the middle of the block. |
+| **Corner** | Thickness in sixteenths (1–16), and **Edge**, **Face** and **Center**, which move it to the middle of an edge, a face or the block. |
+| **Stairs** | Step count (2, 3, 4 or 6), and **Inner** or **Outer** for corner stairs. |
+
+Placed blocks that can turn face away from the clicked face. **R** turns the
+block under the pointer a quarter turn around Y, **Shift+R** around X and
+**Ctrl+R** around Z. Blocks that cannot turn that way are left alone, and a
+composite block turns all its parts.
 
 Hold **Shift** to erase with **Place**, **Line** or a shape tool, or to flood
 fill with air. An outline shows
@@ -156,8 +177,10 @@ temporary world and pastes at that spot as one undoable edit. **Cancel** or
 Where a [schematic marker](schematics.md#markers) keeps the world's block,
 the preview cell is empty, so the world shows through. Every other cell
 shows the block the paste writes. The preview is worked out again each
-time the paste moves, turns or mirrors, and after an undo or redo. Fixed actors do not rotate: a turned actor keeps its
-size (see [Schematics](schematics.md#rotating-and-mirroring)).
+time the paste moves, turns or mirrors, and after an undo or redo. Turning a
+paste also turns its block models and fixed actors, including their
+footprints. Mirroring a paste mirrors its block models too, textures
+included; fixed actors only move with their footprints. See [Schematics](schematics.md#rotating-and-mirroring).
 
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.

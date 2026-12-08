@@ -156,11 +156,27 @@ footprint. Every footprint cell becomes the actor's replacement block, or
 air. The actor is despawned with `MarkedForDeletion`, so an open
 `SqliteWorld` deletes it from the file.
 
-Undoing a removal places the actor again with the same `ActorUuid`. Other
-components on the actor, such as its actor state, are not restored.
+Use `PlaceFixedActor::with_rotation` to set an orientation when queueing a
+placement. The anchor is the minimum corner of the rotated footprint.
+
+Undoing a removal places the actor again with the same orientation and
+`ActorUuid`. The new instance starts with its initial gameplay state.
 
 The queue uses the built-in `<block:bones3:air>` as air. For worlds with
 another air block, use `EditQueue::default().with_air(air)`.
+
+## Block states, rotation and composites
+
+Region edits write state `0`. These edits in `bones_cubed::edit::edit` work
+on one cell and keep or set its state:
+
+| Edit | Does |
+| ---- | ---- |
+| `SetBlock { pos, block, state }` | Sets one block with a state, such as a [shape](assets.md#shapes) with its size and orientation. |
+| `RotateBlock { pos, axis }` | Turns the block 90 degrees around a chunk axis (`RotationAxis::X`, `Y` or `Z`) within its rotation mode. A composite block turns every part. |
+| `AddToComposite { pos, block, state }` | Adds a block to the cell and keeps what is there: the cell becomes a [composite block](worlds-and-chunks.md#composite-blocks) of its old blocks and the new one, last in the list, so it is drawn over the others. Adding to air places the block. |
+
+Like region edits, they leave cells held by fixed actors alone.
 
 ## Undo and redo
 
@@ -183,10 +199,9 @@ redoing back gives the earlier state again. `clear_history` keeps the
 state. Undoing never comes back to a state whose entry fell out of the
 history, and with a history limit of `0` every change gives a new state.
 
-Each entry stores only the cells that changed, with a palette per chunk:
-6 bytes per cell plus one handle per distinct block in each chunk. Undo and
-redo write the recorded blocks back, so a redo is exact even for random
-filters.
+Each entry stores the cells that changed, with a palette of block handles
+and states per chunk. Undo and redo restore both values, including edits
+made with random filters.
 
 ## Writing your own edits
 
@@ -237,7 +252,15 @@ impl Edit for Pillar {
 | `fixed_actor_at(pos)` | The fixed actor occupying a cell. |
 | `modify(pos, choose)` | Writes the block `choose` returns for the current one. Same rules as region edits. |
 | `set_block(pos, block)` | `modify` with a fixed block. |
+| `modify_with_state(pos, choose)` | Reads the block and state and writes the pair returned by `choose`. |
+| `set_block_with_state(pos, block, state)` | Writes the block and state as one change. |
+| `get_block_with_state(pos)` | The block and state at a position, or `None` if its chunk is not loaded. |
+| `parts_at(pos)` | The blocks in a cell: a composite block's parts, the cell's own block and state, or an empty list for air. |
+| `set_composite(pos, parts)` | Fills a cell with several blocks. It adds the composition to the cell's chunk and writes the composite block. No parts writes air and one part writes that block. Composite parts are replaced by their own parts and air is left out. |
+| `rotate(pos, axis)` | Like `RotateBlock`. |
+| `composite()` | The composite block, `<block:bones3:composite>`. |
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
+| `place_rotated_fixed_actor(anchor, block, rotation)` | Places an actor with the given orientation. |
 | `remove_fixed_actor(pos)` | Like `RemoveFixedActor`. |
 | `air()` | The queue's air block. |
 | `block_asset(block)` | The block's definition, or `None` if it is not loaded. Use it for `Block::is_solid`. |

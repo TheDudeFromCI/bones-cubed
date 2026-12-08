@@ -154,12 +154,14 @@ impl SliceWorld {
         let chunk = world.get::<BChunk>(source).unwrap();
         let pos = chunk.pos();
         let mut copy = BChunk::new(pos, air.clone());
-        for (local, block) in chunk
-            .blocks()
-            .filter(|(local, _)| i64::from(local.y) + y <= height)
+        for (local, block, state) in chunk
+            .blocks_with_states()
+            .filter(|(local, _, _)| i64::from(local.y) + y <= height)
         {
-            copy.set_block_unchecked(local, block);
+            copy.set_block_with_state_unchecked(local, block, state);
         }
+        // Composite cells point into the chunk's compositions.
+        copy.set_compositions_unchecked(chunk.compositions().to_vec());
         // Replacing the copy also invalidates the edges of its sliced
         // neighbours.
         if let Some(old) = self.copies.remove(&source) {

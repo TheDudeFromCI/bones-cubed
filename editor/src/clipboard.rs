@@ -90,7 +90,7 @@ impl Paste {
 
     /// Applies a button of the paste panel. Returns `false` for an unknown
     /// one.
-    fn apply(&mut self, action: &str) -> bool {
+    fn apply(&mut self, action: &str, blocks: &Assets<Block>) -> bool {
         let step = match action {
             "x-" => -IVec3::X,
             "x+" => IVec3::X,
@@ -99,23 +99,23 @@ impl Paste {
             "z-" => -IVec3::Z,
             "z+" => IVec3::Z,
             "rotate-left" => {
-                self.transform(|schematic| schematic.rotated(1));
+                self.transform(|schematic| schematic.rotated(1, blocks));
                 return true;
             }
             "rotate-right" => {
-                self.transform(|schematic| schematic.rotated(-1));
+                self.transform(|schematic| schematic.rotated(-1, blocks));
                 return true;
             }
             "mirror-x" => {
-                self.transform(|schematic| schematic.mirrored(Axis::X));
+                self.transform(|schematic| schematic.mirrored(Axis::X, blocks));
                 return true;
             }
             "mirror-y" => {
-                self.transform(|schematic| schematic.mirrored(Axis::Y));
+                self.transform(|schematic| schematic.mirrored(Axis::Y, blocks));
                 return true;
             }
             "mirror-z" => {
-                self.transform(|schematic| schematic.mirrored(Axis::Z));
+                self.transform(|schematic| schematic.mirrored(Axis::Z, blocks));
                 return true;
             }
             _ => return false,
@@ -419,7 +419,7 @@ pub(crate) fn use_clipboard(
                 if let Some(action) = action.strip_prefix("paste-")
                     && let Some(paste) = &mut clipboard.paste
                 {
-                    paste.apply(action);
+                    paste.apply(action, &world_cells.blocks);
                 }
             }
         }
@@ -481,19 +481,29 @@ impl WorldCells<'_, '_> {
 }
 
 /// Writes cells of a preview world.
-struct SetCells(Vec<(BlockPos, Handle<Block>)>);
+/// Composite cells point into the schematic's compositions, the second
+/// field.
+struct SetCells(
+    Vec<(BlockPos, Handle<Block>, u16)>,
+    Vec<Vec<(Handle<Block>, u16)>>,
+);
 
 impl Edit for SetCells {
     fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
-        let mut chunks: Vec<ChunkPos> = self.0.iter().map(|(pos, _)| pos.chunk_pos()).collect();
+        let mut chunks: Vec<ChunkPos> = self.0.iter().map(|(pos, ..)| pos.chunk_pos()).collect();
         chunks.sort_by_key(|chunk| chunk.to_array());
         chunks.dedup();
         chunks
     }
 
     fn apply(&self, writer: &mut EditWriter) {
-        for (pos, block) in &self.0 {
-            writer.set_block(*pos, block);
+        for (pos, block, state) in &self.0 {
+            if block == writer.composite() {
+                let parts = self.1.get(usize::from(*state)).cloned();
+                writer.set_composite(*pos, parts.unwrap_or_default());
+            } else {
+                writer.set_block_with_state(*pos, block, *state);
+            }
         }
     }
 }
@@ -518,13 +528,18 @@ fn resolve_markers(
     SetCells(
         paste
             .schematic
-            .cells()
-            .filter(|(_, _, marker)| marker.is_some())
-            .map(|(pos, block, _)| {
-                let shown = if kept.contains(&pos) { air } else { block };
-                (BlockPos(pos.as_ivec3()), shown.clone())
+            .cells_with_states()
+            .filter(|(.., marker)| marker.is_some())
+            .map(|(pos, block, state, _)| {
+                let (shown, state) = if kept.contains(&pos) {
+                    (air, 0)
+                } else {
+                    (block, state)
+                };
+                (BlockPos(pos.as_ivec3()), shown.clone(), state)
             })
             .collect(),
+        paste.schematic.compositions().to_vec(),
     )
 }
 
@@ -648,35 +663,45 @@ pub(crate) fn show_clipboard(clipboard: Res<Clipboard>, mut toolbar: Single<&mut
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bones_cubed::block::models::BlockModel;
+    use bones_cubed::block::rotation::BlockRotation;
 
-    fn paste(size: UVec3) -> Paste {
-        Paste::new(
-            Arc::new(Schematic::new(size, Handle::default())),
-            BlockPos::new(10, 5, 10),
-        )
-    }
+    use super::*;
 
     #[test]
     fn buttons_move_turn_and_mirror_the_paste() {
-        let mut paste = paste(UVec3::new(4, 2, 2));
+        let mut blocks = Assets::default();
+        let block =
+            blocks.add(Block::new("Turnable", BlockModel::Empty).with_rotation(BlockRotation::Y));
+        let mut paste = Paste::new(
+            Arc::new(Schematic::new(UVec3::new(4, 2, 2), block.clone())),
+            BlockPos::new(10, 5, 10),
+        );
         for action in ["x+", "x+", "y-", "z+"] {
-            assert!(paste.apply(action));
+            assert!(paste.apply(action, &blocks));
         }
         assert_eq!(paste.origin, BlockPos::new(12, 4, 11));
-        assert!(!paste.apply("jump"));
+        assert!(!paste.apply("jump", &blocks));
 
         // Turning keeps the center: 4 wide by 2 deep becomes 2 by 4.
         paste.rebuild = false;
-        assert!(paste.apply("rotate-left"));
+        assert!(paste.apply("rotate-left", &blocks));
         assert!(paste.rebuild);
         assert_eq!(paste.schematic.size(), UVec3::new(2, 2, 4));
         assert_eq!(paste.origin, BlockPos::new(13, 4, 10));
-        assert!(paste.apply("rotate-right"));
+        assert_eq!(
+            paste.schematic.block_with_state(UVec3::ZERO),
+            Some((&block, 3))
+        );
+        assert!(paste.apply("rotate-right", &blocks));
         assert_eq!(paste.schematic.size(), UVec3::new(4, 2, 2));
+        assert_eq!(
+            paste.schematic.block_with_state(UVec3::ZERO),
+            Some((&block, 0))
+        );
         assert_eq!(paste.origin, BlockPos::new(12, 4, 11));
 
-        assert!(paste.apply("mirror-x"));
+        assert!(paste.apply("mirror-x", &blocks));
         assert_eq!(
             paste.origin,
             BlockPos::new(12, 4, 11),

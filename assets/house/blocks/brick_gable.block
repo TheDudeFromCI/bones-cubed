@@ -1,0 +1,14 @@
+Block(
+    name: "Brick gable",
+    allow_rotation: full,
+    model: Ramp(
+        tileset: "<tileset:house:interior/interior>",
+
+        top: (tile: "brick"),
+        bottom: (tile: "brick"),
+        north: (tile: "brick"),
+        east: (tile: "wallpaper"),
+        south: (tile: "brick"),
+        west: (tile: "brick"),
+    ),
+)

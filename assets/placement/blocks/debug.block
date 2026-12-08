@@ -1,5 +1,6 @@
 Block(
     name: "Debug",
+    allow_rotation: full,
     model: Cube(
         tileset: "<tileset:placement:debug/debug>",
 

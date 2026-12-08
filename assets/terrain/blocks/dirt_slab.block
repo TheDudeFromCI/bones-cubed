@@ -1,0 +1,27 @@
+Block(
+    name: "Dirt Slab",
+    allow_rotation: full,
+    properties: { "surface": "soil" },
+    model: Slab(
+        tileset: "<tileset:terrain:overworld/overworld>",
+
+        top: (
+            tile: "dirt",
+        ),
+        bottom: (
+            tile: "dirt",
+        ),
+        north: (
+            tile: "dirt"
+        ),
+        east: (
+            tile: "dirt"
+        ),
+        south: (
+            tile: "dirt"
+        ),
+        west: (
+            tile: "dirt"
+        ),
+    ),
+)
