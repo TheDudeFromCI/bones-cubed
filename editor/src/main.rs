@@ -145,10 +145,11 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
         .id();
     commands.spawn((
         DirectionalLight {
-            illuminance: 12_000.0,
+            illuminance: 11_000.0,
+            shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(4.0, 8.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
     commands.insert_resource(schematic_doc::MarkerBlocks::load(&assets));

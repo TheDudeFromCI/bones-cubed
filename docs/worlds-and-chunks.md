@@ -404,7 +404,7 @@ use bevy::prelude::*;
 use bones_cubed::sqlite::SqliteWorld;
 
 fn open(mut commands: Commands, world: Entity) {
-    let file = SqliteWorld::open("world.sqlite").expect("start SQLite worker");
+    let file = SqliteWorld::open("world.b3world").expect("start SQLite worker");
     commands.entity(world).insert(file);
 }
 ```

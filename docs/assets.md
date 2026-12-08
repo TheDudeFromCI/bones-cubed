@@ -66,8 +66,16 @@ Tileset(
 | `name`       | yes      | Display name. |
 | `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
 | `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. `Tileset::alpha_mode()` reads it back. |
-| `material`   | no       | Name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
+| `material`   | no       | A `<shader:pack:path>` content ID or the name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
 | `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` content ID. Every texture must be square and `size` × `size`. |
+
+A pack shader uses the terrain vertex layout and the default tileset prepass.
+Its material group provides the `texture_2d_array<f32>` at binding 0, the
+sampler at binding 1, and elapsed seconds as an `f32` uniform at binding 2.
+See [Pack shaders](custom-materials.md#pack-shaders) for the shader entry
+points and alpha behavior. An unavailable shader or unknown material name
+uses the default material and logs a warning. Headless apps load the tile
+names without constructing rendering materials.
 
 Tile indices follow the order of the `tiles` list and do not change after
 loading. `Tileset::tile_index(name)` is a linear search, so cache the result if
@@ -192,8 +200,9 @@ Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 
 A shape model is textured like a cube: it takes `tileset` and the six face
 fields. Each face of the shape shows the part of the matching cube face's
-tile that a full cube would show at the same spot. A ramp's slope uses the
-`top` tile.
+tile that a full cube would show at the same spot. The shape's local face
+selects the tile, and its placed orientation determines the UV axes, so
+side textures face upright by default. A ramp's slope uses the `top` tile.
 
 ```ron
 Block(
@@ -302,7 +311,7 @@ The name is required and must match the pack folder name. It cannot contain
 | `blocks` | Block content IDs. |
 | `actors` | Actor content IDs. |
 | `tilesets` | Tileset content IDs. Blocks also load the tilesets they reference directly. |
-| `assets` | Additional content IDs, such as models, textures and shaders. Bevy exposes each entry through `LoadedUntypedAsset`. |
+| `assets` | Additional content IDs, such as models, textures and shaders. Bevy exposes loaded entries through `LoadedUntypedAsset`. A missing or unreadable shader does not prevent the pack from loading. |
 
 Read `bones_cubed::world::pack::ContentRegistry` to look up handles by
 content ID or IDs by Bevy asset ID. Only assets listed by a loaded manifest

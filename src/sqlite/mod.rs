@@ -27,6 +27,9 @@ use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
+/// The default file extension for SQLite worlds, without the leading dot.
+pub const EXTENSION: &str = "b3world";
+
 #[derive(Debug, thiserror::Error)]
 pub enum WorldFileError {
     #[error("SQLite world I/O: {0}")]

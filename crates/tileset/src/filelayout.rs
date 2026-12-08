@@ -23,8 +23,8 @@ pub struct TilesetFileLayout {
     #[serde(default)]
     pub alpha_mode: AlphaModeLayout,
 
-    /// The name of the material to use for the tileset. If not specified, the
-    /// default material is used.
+    /// A registered material name or a `<shader:pack:path>` content ID.
+    /// Defaults to the built-in material when omitted or unavailable.
     #[serde(default)]
     pub material: Option<String>,
 

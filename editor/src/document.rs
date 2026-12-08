@@ -9,8 +9,14 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
 use bevy::window::WindowCloseRequested;
 use bones_cubed::edit::queue::EditQueue;
-use bones_cubed::schematic::format::EXTENSION;
-use bones_cubed::sqlite::{RequestId, SqliteWorld, Unsaved, WorldFileEvent};
+use bones_cubed::schematic::format::EXTENSION as SCHEMATIC_EXTENSION;
+use bones_cubed::sqlite::{
+    EXTENSION as WORLD_EXTENSION,
+    RequestId,
+    SqliteWorld,
+    Unsaved,
+    WorldFileEvent,
+};
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::generator::WorldGenerator;
@@ -28,6 +34,7 @@ use crate::schematic_doc::{Layer, SchematicDocument, open_schematic};
 use crate::{EditorAssets, camera_transform, orbit_camera};
 
 const MAX_IN_FLIGHT: usize = 32;
+const WORLD_EXTENSIONS: [&str; 5] = [WORLD_EXTENSION, "sqlite", "sqlite3", "db", "world"];
 
 /// The panel shown under the toolbar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,23 +370,20 @@ pub(crate) fn choose_world(
 /// Asks for a file to open, or to create a world in, starting in
 /// `directory`.
 async fn select_file(create: Option<NewWorld>, directory: Option<PathBuf>) -> Option<Selection> {
-    let dialog = AsyncFileDialog::new()
-        // Zenity 4 rejects filter names with non-ASCII characters, such as
-        // "Bones³", and the dialog then fails without showing.
-        .add_filter("World files", &["sqlite", "sqlite3", "db", "world"])
-        .add_filter("All files", &["*"]);
+    // Zenity 4 rejects filter names with non-ASCII characters, such as
+    // "Bones³", and the dialog then fails without showing.
+    let dialog = AsyncFileDialog::new();
     // A schematic can be opened, but not created, here.
     let dialog = if create.is_some() {
-        dialog
+        dialog.add_filter("World files", &WORLD_EXTENSIONS)
     } else {
-        AsyncFileDialog::new()
-            .add_filter(
-                "Worlds and schematics",
-                &["sqlite", "sqlite3", "db", "world", EXTENSION],
-            )
-            .add_filter("Schematic files", &[EXTENSION])
-            .add_filter("All files", &["*"])
-    };
+        let mut extensions = WORLD_EXTENSIONS.to_vec();
+        extensions.push(SCHEMATIC_EXTENSION);
+        dialog
+            .add_filter("Worlds and schematics", &extensions)
+            .add_filter("Schematic files", &[SCHEMATIC_EXTENSION])
+    }
+    .add_filter("All files", &["*"]);
     let dialog = match directory {
         Some(directory) => dialog.set_directory(directory),
         None => dialog,
@@ -387,17 +391,23 @@ async fn select_file(create: Option<NewWorld>, directory: Option<PathBuf>) -> Op
     let file = if create.is_some() {
         dialog
             .set_title("Create World")
-            .set_file_name("untitled.sqlite")
+            .set_file_name(format!("untitled.{WORLD_EXTENSION}"))
             .save_file()
             .await
     } else {
         dialog.set_title("Open World").pick_file().await
     };
     let mut path = file?.path().to_path_buf();
-    if create.is_some() && path.extension().is_none() {
-        path.set_extension("sqlite");
+    if create.is_some() {
+        add_world_extension(&mut path);
     }
     Some(Selection { path, create })
+}
+
+fn add_world_extension(path: &mut PathBuf) {
+    if path.extension().is_none() {
+        path.set_extension(WORLD_EXTENSION);
+    }
 }
 
 /// Notes that the window was asked to close. The editor closes once the
@@ -620,7 +630,11 @@ fn open_selection(
     selection: Selection,
 ) -> Result<(), String> {
     let Selection { path, create } = selection;
-    if create.is_none() && path.extension().is_some_and(|ext| ext == EXTENSION) {
+    if create.is_none()
+        && path
+            .extension()
+            .is_some_and(|ext| ext == SCHEMATIC_EXTENSION)
+    {
         return open_schematic(world, editor, path);
     }
     if create.is_some() {
@@ -818,8 +832,6 @@ pub(crate) fn file_name(path: &Path) -> String {
 }
 
 pub(crate) fn despawn_world(world: &mut World, root: Entity) {
-    // Chunk removal observers still need the BWorld while its children despawn.
-    world.entity_mut(root).despawn_related::<Children>();
     world.despawn(root);
 }
 
@@ -1272,7 +1284,9 @@ mod tests {
     #[test]
     fn new_worlds_use_the_dialog_settings_and_reopen() {
         let dir = temp_dir();
-        let path = dir.join("new.sqlite");
+        let mut path = dir.join("new");
+        add_world_extension(&mut path);
+        assert_eq!(path, dir.join("new.b3world"));
         let mut app = editor();
         let grass = "<block:terrain:grass>";
         select(

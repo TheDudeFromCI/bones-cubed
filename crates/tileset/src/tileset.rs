@@ -3,7 +3,7 @@ use std::fmt;
 use bevy::prelude::*;
 
 #[cfg(feature = "render")]
-use crate::material::TilesetMaterial;
+use crate::material::{ShaderTilesetMaterial, TilesetMaterial};
 
 /// The tile names and, with rendering enabled, the material of a tileset.
 #[derive(Clone, Asset, TypePath)]
@@ -23,6 +23,10 @@ pub struct Tileset {
     /// type is incorrect.
     #[cfg(feature = "render")]
     material_name: Box<str>,
+
+    /// The default material to use if a pack shader fails to compile.
+    #[cfg(feature = "render")]
+    fallback: Option<(UntypedHandle, bool)>,
 
     /// How the material blends, which says whether the tileset's faces hide
     /// what is behind them.
@@ -44,6 +48,7 @@ impl Tileset {
             tile_names,
             material: material.into(),
             material_name: M::name().into(),
+            fallback: None,
             alpha_mode: AlphaMode::Opaque,
         }
     }
@@ -62,6 +67,7 @@ impl Tileset {
             tile_names,
             material,
             material_name,
+            fallback: None,
             alpha_mode: AlphaMode::Opaque,
         }
     }
@@ -96,13 +102,39 @@ impl Tileset {
     /// Get the material of the tileset.
     #[cfg(feature = "render")]
     pub fn material(&self) -> &UntypedHandle {
-        &self.material
+        match &self.fallback {
+            Some((material, true)) => material,
+            _ => &self.material,
+        }
     }
 
     /// Get the name of the material type of the tileset.
     #[cfg(feature = "render")]
     pub fn material_name(&self) -> &str {
-        &self.material_name
+        if matches!(self.fallback, Some((_, true))) {
+            "default"
+        } else {
+            &self.material_name
+        }
+    }
+
+    #[cfg(feature = "render")]
+    pub(super) fn with_fallback(mut self, material: Option<UntypedHandle>) -> Self {
+        self.fallback = material.map(|material| (material, false));
+        self
+    }
+
+    #[cfg(feature = "render")]
+    pub(super) fn pack_shader(&self) -> Option<(AssetId<ShaderTilesetMaterial>, bool)> {
+        let (_, using_fallback) = self.fallback.as_ref()?;
+        Some((self.material.id().typed(), *using_fallback))
+    }
+
+    #[cfg(feature = "render")]
+    pub(super) fn set_pack_shader_fallback(&mut self, use_fallback: bool) {
+        if let Some((_, using_fallback)) = &mut self.fallback {
+            *using_fallback = use_fallback;
+        }
     }
 
     /// Sets the alpha mode the tileset's material renders with. Tilesets

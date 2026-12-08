@@ -3,8 +3,7 @@
 Source: hands-on test of the editor after PR #44. Each `stage-*.md` file is a
 self-contained handout for one Codex task, and one pull request into `main`.
 
-Delete this folder in the PR of whichever stage merges last, so it does not
-linger the way `EDITOR_GOALS.md` did (stage 1 removes that file).
+Delete this folder in the PR of whichever stage merges last.
 
 ## Rules for every stage
 
@@ -62,7 +61,7 @@ feedback & gizmos     ghost & move         Edit block tools    fly camera
 
 | Feedback item | Stage |
 | ------------- | ----- |
-| `EDITOR_GOALS.md` is obsolete | 1 |
+| Remove the obsolete editor goals list | 1 |
 | `World entity … does not have a BWorld component` spam | 1 |
 | Rainbow asset pack fails to load (pack shaders must register automatically) | 1 |
 | Lighting doesn't work in editor | 1 |

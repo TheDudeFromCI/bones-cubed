@@ -10,11 +10,18 @@ use bevy::image::{
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDataOrder, TextureDimension, TextureFormat};
-use bones_cubed_common::{ContentIdError, ContentKind};
+use bones_cubed_common::{ContentId, ContentIdError, ContentKind};
 use serde::{Deserialize, Serialize};
+use wesl::syntax::{Attribute, GlobalDeclaration, TranslationUnit};
 
 use crate::filelayout::TilesetFileLayout;
-use crate::material::{DefaultTilesetMaterial, Tileset, TilesetMaterialSettings};
+use crate::material::{
+    DefaultTilesetMaterial,
+    ShaderTilesetMaterial,
+    Tileset,
+    TilesetMaterial,
+    TilesetMaterialSettings,
+};
 
 pub(crate) type MaterialInitializer =
     Box<dyn Fn(TilesetMaterialSettings, &mut LoadContext<'_>) -> UntypedHandle + Send + Sync>;
@@ -25,20 +32,6 @@ pub(crate) type MaterialInitializer =
 #[type_path = "bones_cubed::tileset::asset"]
 pub struct TilesetLoader {
     pub(super) materials: HashMap<Box<str>, MaterialInitializer>,
-}
-
-impl TilesetLoader {
-    /// Gets the material for the tileset, using the configured material type if
-    /// it is set, or the default material if it is not set.
-    fn get(
-        &self,
-        name: &str,
-        ctx: &mut LoadContext<'_>,
-        settings: TilesetMaterialSettings,
-    ) -> Option<UntypedHandle> {
-        let constructor = self.materials.get(name)?;
-        Some(constructor(settings, ctx))
-    }
 }
 
 impl AssetLoader for TilesetLoader {
@@ -57,7 +50,7 @@ impl AssetLoader for TilesetLoader {
 
         let layout = TilesetFileLayout::parse(&bytes)?;
 
-        let material_name = layout.material.unwrap_or("default".to_string());
+        let mut material_name = layout.material.unwrap_or_else(|| "default".to_owned());
         let alpha_mode: AlphaMode = layout.alpha_mode.into();
 
         validate_size(layout.size)?;
@@ -112,18 +105,43 @@ impl AssetLoader for TilesetLoader {
         let texture_array = image(image_data, layout.size, layer_count);
         let img_handle = ctx.add_labeled_asset("texture".to_owned(), texture_array);
 
-        let Some(material) = self.get(
-            &material_name,
-            ctx,
-            TilesetMaterialSettings {
-                texture: img_handle,
-                alpha_mode,
-            },
-        ) else {
-            return Err(TilesetLoaderError::UnknownMaterial(material_name));
+        let settings = TilesetMaterialSettings {
+            texture: img_handle,
+            alpha_mode,
+        };
+        let mut fallback = None;
+        let material = if let Some(constructor) = self.materials.get(material_name.as_str()) {
+            constructor(settings, ctx)
+        } else {
+            let default_material = DefaultTilesetMaterial::init(settings.clone());
+            match load_shader(&material_name, ctx).await {
+                Ok(shader) => {
+                    fallback = Some(
+                        ctx.add_labeled_asset("fallback_material".to_owned(), default_material)
+                            .untyped(),
+                    );
+                    ctx.add_labeled_asset(
+                        "material".to_owned(),
+                        ShaderTilesetMaterial::new(settings, shader),
+                    )
+                    .untyped()
+                }
+                Err(error) => {
+                    warn!(
+                        "Tileset '{}' ({}) could not use material '{}': {error}. Using the default material",
+                        layout.name,
+                        ctx.path(),
+                        material_name,
+                    );
+                    material_name = "default".to_owned();
+                    ctx.add_labeled_asset("material".to_owned(), default_material)
+                        .untyped()
+                }
+            }
         };
 
         let tileset = Tileset::new_untyped(layout.name, tiles, material, material_name.into())
+            .with_fallback(fallback)
             .with_alpha_mode(alpha_mode);
 
         info!(
@@ -140,6 +158,144 @@ impl AssetLoader for TilesetLoader {
 
     fn extensions(&self) -> &[&str] {
         &["tiles"]
+    }
+}
+
+async fn load_shader(name: &str, ctx: &mut LoadContext<'_>) -> Result<Handle<Shader>, String> {
+    if !name.starts_with('<') {
+        return Err("unknown material name".into());
+    }
+    let id = name
+        .parse::<ContentId>()
+        .map_err(|error| error.to_string())?;
+    let path = id
+        .resolve(ctx, ContentKind::Shader)
+        .map_err(|error| error.to_string())?;
+    // Check the load before adding a dependency. A missing or unreadable
+    // shader must not put its tileset into Bevy's dependency-failed state.
+    let shader = ctx
+        .load_builder()
+        .load_value::<Shader>(&path)
+        .await
+        .map_err(|error| error.to_string())?
+        .take();
+    let module: TranslationUnit = shader
+        .source
+        .as_str()
+        .parse()
+        .map_err(|error| format!("invalid WESL: {error}"))?;
+    for (name, stage) in [
+        ("vertex", Attribute::Vertex),
+        ("fragment", Attribute::Fragment),
+    ] {
+        if !module.global_declarations.iter().any(|declaration| {
+            matches!(&**declaration, GlobalDeclaration::Function(function)
+                if function.ident.name().as_str() == name
+                    && function.attributes.iter().any(|attribute| **attribute == stage))
+        }) {
+            return Err(format!("missing @{name} fn {name} entry point"));
+        }
+    }
+    Ok(ctx.load(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::AssetPlugin;
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
+    use bevy::image::CompressedImageFormats;
+    use bevy::shader::ShaderLoader;
+
+    use super::*;
+    use crate::TilesetPlugin;
+
+    #[test]
+    fn tileset_loader_resolves_pack_shaders_and_falls_back_to_default() {
+        let root = Dir::default();
+        root.insert_asset(
+            Path::new("sample/textures/tile.png"),
+            include_bytes!("../../../assets/rainbow/textures/rainbow/white.png").as_slice(),
+        );
+        root.insert_asset_text(
+            Path::new("sample/shaders/tile.wesl"),
+            include_str!("../../../assets/rainbow/shaders/rainbow.wesl"),
+        );
+        root.insert_asset(Path::new("sample/shaders/bad.wesl"), [0xff].as_slice());
+        root.insert_asset_text(
+            Path::new("sample/shaders/no_entry.wesl"),
+            "const value = 1.0;",
+        );
+        let cases = [
+            ("shader", "<shader:sample:tile>"),
+            ("unknown", "uncatalogued"),
+            ("missing", "<shader:sample:missing>"),
+            ("bad", "<shader:sample:bad>"),
+            ("no_entry", "<shader:sample:no_entry>"),
+        ];
+        for (name, material) in cases {
+            root.insert_asset_text(
+                Path::new(&format!("sample/tilesets/{name}.tiles")),
+                &format!(
+                    r#"Tileset(name: "{name}", size: 16, alpha_mode: Blend, material: "{material}",
+                    tiles: [(name: "tile", texture: "<texture:sample:tile>")])"#
+                ),
+            );
+        }
+
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+        )
+        .add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_asset::<Shader>()
+        .init_asset_loader::<ShaderLoader>()
+        .register_asset_loader(bevy::image::ImageLoader::new(
+            CompressedImageFormats::empty(),
+        ))
+        .add_plugins(TilesetPlugin);
+
+        let server = app.world().resource::<AssetServer>().clone();
+        let handles =
+            cases.map(|(name, _)| server.load::<Tileset>(format!("sample/tilesets/{name}.tiles")));
+        let start = Instant::now();
+        while !handles
+            .iter()
+            .all(|handle| server.is_loaded_with_dependencies(handle.id()))
+        {
+            app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "tilesets did not load"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tilesets = app.world().resource::<Assets<Tileset>>();
+        let materials = app.world().resource::<Assets<ShaderTilesetMaterial>>();
+        let loaded = tilesets.get(&handles[0]).unwrap();
+        let material = materials.get(loaded.material().id().typed()).unwrap();
+        assert_eq!(
+            material.shader(),
+            &server.load::<Shader>("sample/shaders/tile.wesl")
+        );
+        assert_eq!(material.alpha_mode(), AlphaMode::Blend);
+        for handle in &handles[1 ..] {
+            let loaded = tilesets.get(handle).unwrap();
+            assert_eq!(loaded.material_name(), "default");
+            let defaults = app.world().resource::<Assets<DefaultTilesetMaterial>>();
+            assert_eq!(
+                defaults
+                    .get(loaded.material().id().typed())
+                    .unwrap()
+                    .alpha_mode(),
+                AlphaMode::Blend
+            );
+        }
     }
 }
 
@@ -364,7 +520,8 @@ pub enum TilesetLoaderError {
     #[error("Tile size must be a power of two, found {0}")]
     SizeNotPowerOfTwo(u32),
 
-    /// The tileset specifies a material that was not registered.
+    /// Legacy error for an unregistered material. The loader now falls back
+    /// to the default material in this case.
     #[error("Tileset specifies unknown material '{0}'")]
     UnknownMaterial(String),
 }

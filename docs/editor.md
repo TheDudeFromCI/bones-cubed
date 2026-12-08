@@ -1,8 +1,8 @@
 # World editor
 
 The world editor (`editor/`, the `bones-cubed-editor` package) is a desktop
-app for making and editing worlds and `.b3schem` schematics. Worlds are
-SQLite files in the same format games load at runtime (see
+app for making and editing worlds and `.b3schem` schematics. `.b3world` files
+use the same SQLite format games load at runtime (see
 [Saving and loading SQLite worlds](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)).
 It places blocks and fixed actors only.
 
@@ -34,12 +34,17 @@ the left holds the tools. The status bar along the bottom shows the latest
 message on the left and the mouse and key controls for the current tool on
 the right.
 
-Use **Open** to load a SQLite world and every chunk it has. The camera then
-frames the chunks that hold more than air. Opening another file closes the
-current world first. If the editor has packs the
+New worlds default to `untitled.b3world`. If you omit an extension, the
+editor adds `.b3world`. **Open** also accepts existing `.sqlite`, `.sqlite3`,
+`.db`, and `.world` files. It loads the world and every chunk it has. The
+camera then frames the chunks that hold more than air. Opening another file
+closes the current world first. If the editor has packs the
 world's manifest does not list, it asks before opening, because saving
 content from them adds them to the manifest. Packs or content the world
 needs but the editor lacks are an error.
+
+The world view uses directional lighting and shadow maps for terrain. Palette
+icons are rendered with their own lighting.
 
 **Recent files** lists the last 10 worlds and schematics opened, newest
 first. Click one to open it. Files that no longer exist are not listed. The
@@ -186,9 +191,12 @@ Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.
 
 On Linux the file chooser uses an XDG desktop portal, or Zenity without
-one. Packs that use custom materials
-need their material plugins registered in the editor, just as they do in a
-game.
+one.
+
+Packs can supply [tileset shaders](custom-materials.md#pack-shaders) that
+the editor loads automatically. The sample rainbow pack adds an animated
+Rainbow block to the palette. Materials implemented in Rust require the
+editor build to register their material plugins.
 
 ## Editing schematics
 

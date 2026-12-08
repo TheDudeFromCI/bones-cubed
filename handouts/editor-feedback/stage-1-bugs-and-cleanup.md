@@ -4,14 +4,12 @@ Branch: `codex/editor-feedback-1-bugs`. Can run in parallel with stage 2.
 
 Fix each item below with a test where one is feasible. Keep each fix small.
 
-## 1.1 Remove `EDITOR_GOALS.md`
+## 1.1 Remove the obsolete editor goals list
 
 It was a temporary working list (its own header says to delete it when the
 editor branch merges). It merged.
 
-- Delete `EDITOR_GOALS.md`.
-- `grep -rn EDITOR_GOALS` over the repo (excluding `target/`) and remove any
-  references to it.
+- Delete the temporary editor goals file and remove references to it.
 
 ## 1.2 `World entity <id> does not have a BWorld component` spam
 
