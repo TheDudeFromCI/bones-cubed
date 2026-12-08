@@ -105,16 +105,16 @@ impl Edit for PasteSchematic {
             .into_iter()
             .collect();
         let mut writes = Vec::new();
-        for (pos, block, _) in schematic.cells() {
+        for (pos, block, state, _) in schematic.cells_with_states() {
             if !kept.contains(&pos) {
-                writes.push((BlockPos(*self.origin + pos.as_ivec3()), block));
+                writes.push((BlockPos(*self.origin + pos.as_ivec3()), block, state));
             }
         }
-        for &(pos, _) in &writes {
+        for &(pos, ..) in &writes {
             writer.remove_fixed_actor(pos);
         }
-        for (pos, block) in writes {
-            writer.set_block(pos, block);
+        for (pos, block, state) in writes {
+            writer.set_block_with_state(pos, block, state);
         }
 
         for actor in schematic.actors() {

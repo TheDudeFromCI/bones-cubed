@@ -21,7 +21,7 @@ pub const MAGIC: &[u8; 8] = b"B3SCHEM\0";
 
 /// The format version this version of Bones³ writes. It reads this version
 /// and older ones.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
 
 /// The file extension of schematics, without the dot.
 pub const EXTENSION: &str = "b3schem";
@@ -90,6 +90,8 @@ pub struct SchematicFile {
     pub packs: BTreeMap<String, Version>,
     /// Block content IDs.
     pub palette: Vec<ContentId>,
+    /// One block state per palette entry.
+    pub states: Vec<u16>,
     /// One palette index per cell.
     pub cells: Vec<u16>,
     /// One optional marker per cell.
@@ -106,6 +108,9 @@ impl SchematicFile {
         }
         if self.palette.is_empty() || self.palette.len() > MAX_PALETTE {
             return Err(invalid("the palette must have 1 to 65536 entries"));
+        }
+        if self.states.len() != self.palette.len() {
+            return Err(invalid("state count does not match the palette"));
         }
         if self
             .cells
@@ -159,8 +164,9 @@ impl SchematicFile {
             put_str(&mut body, &version.to_string());
         }
         put_len(&mut body, self.palette.len());
-        for id in &self.palette {
+        for (id, state) in self.palette.iter().zip(&self.states) {
             put_str(&mut body, &id.to_string());
+            body.extend(state.to_le_bytes());
         }
         if self.palette.len() <= 256 {
             body.extend(self.cells.iter().map(|&cell| cell as u8));
@@ -231,9 +237,18 @@ impl SchematicFile {
         if palette_len == 0 || palette_len > MAX_PALETTE {
             return Err(invalid("the palette must have 1 to 65536 entries"));
         }
-        let palette = (0 .. palette_len)
-            .map(|_| reader.content_id())
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut palette = Vec::with_capacity(palette_len);
+        let mut states = Vec::with_capacity(palette_len);
+        for _ in 0 .. palette_len {
+            palette.push(reader.content_id()?);
+            let state = if version >= 2 {
+                let bytes = reader.take(2)?;
+                u16::from_le_bytes([bytes[0], bytes[1]])
+            } else {
+                0
+            };
+            states.push(state);
+        }
         let cells: Vec<u16> = if palette_len <= 256 {
             reader
                 .take(cells)?
@@ -276,6 +291,7 @@ impl SchematicFile {
             size,
             packs,
             palette,
+            states,
             cells,
             markers,
             actors,
@@ -365,6 +381,7 @@ mod tests {
                     index => id(&format!("<block:terrain:block_{index}>")),
                 })
                 .collect(),
+            states: (0 .. palette).map(|index| (index % 24) as u16).collect(),
             cells: (0 .. cells)
                 .map(|cell| (cell * 7 % palette) as u16)
                 .collect(),
@@ -388,6 +405,28 @@ mod tests {
             assert_eq!(bytes[8 .. 10], FORMAT_VERSION.to_le_bytes());
             assert_eq!(SchematicFile::decode(&bytes).unwrap(), file, "{palette}");
         }
+    }
+
+    #[test]
+    fn version_one_palettes_load_with_default_states() {
+        let mut body = Vec::new();
+        for dimension in [1, 1, 1] {
+            put_u32(&mut body, dimension);
+        }
+        put_u32(&mut body, 1);
+        put_str(&mut body, "bones3");
+        put_str(&mut body, "0.1.0");
+        put_u32(&mut body, 1);
+        put_str(&mut body, "<block:bones3:air>");
+        body.extend([0, 0]); // cell index and marker
+        put_u32(&mut body, 0); // actor count
+        let mut header = MAGIC.to_vec();
+        header.extend(1u16.to_le_bytes());
+        let mut encoder = ZlibEncoder::new(header, Compression::default());
+        encoder.write_all(&body).unwrap();
+        let file = SchematicFile::decode(&encoder.finish().unwrap()).unwrap();
+        assert_eq!(file.palette, [id("<block:bones3:air>")]);
+        assert_eq!(file.states, [0]);
     }
 
     #[test]

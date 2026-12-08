@@ -481,19 +481,19 @@ impl WorldCells<'_, '_> {
 }
 
 /// Writes cells of a preview world.
-struct SetCells(Vec<(BlockPos, Handle<Block>)>);
+struct SetCells(Vec<(BlockPos, Handle<Block>, u16)>);
 
 impl Edit for SetCells {
     fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
-        let mut chunks: Vec<ChunkPos> = self.0.iter().map(|(pos, _)| pos.chunk_pos()).collect();
+        let mut chunks: Vec<ChunkPos> = self.0.iter().map(|(pos, ..)| pos.chunk_pos()).collect();
         chunks.sort_by_key(|chunk| chunk.to_array());
         chunks.dedup();
         chunks
     }
 
     fn apply(&self, writer: &mut EditWriter) {
-        for (pos, block) in &self.0 {
-            writer.set_block(*pos, block);
+        for (pos, block, state) in &self.0 {
+            writer.set_block_with_state(*pos, block, *state);
         }
     }
 }
@@ -518,11 +518,15 @@ fn resolve_markers(
     SetCells(
         paste
             .schematic
-            .cells()
-            .filter(|(_, _, marker)| marker.is_some())
-            .map(|(pos, block, _)| {
-                let shown = if kept.contains(&pos) { air } else { block };
-                (BlockPos(pos.as_ivec3()), shown.clone())
+            .cells_with_states()
+            .filter(|(.., marker)| marker.is_some())
+            .map(|(pos, block, state, _)| {
+                let (shown, state) = if kept.contains(&pos) {
+                    (air, 0)
+                } else {
+                    (block, state)
+                };
+                (BlockPos(pos.as_ivec3()), shown.clone(), state)
             })
             .collect(),
     )

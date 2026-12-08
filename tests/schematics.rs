@@ -35,7 +35,7 @@ use bones_cubed::schematic::schematic::Schematic;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
 use bones_cubed::world::pack::{ContentRegistry, Pack};
-use bones_cubed::world::pos::{BlockPos, ChunkPos};
+use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::world::BWorld;
 
 #[derive(Resource)]
@@ -450,6 +450,7 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
             "<block:bones3:air>".parse().unwrap(),
             "<block:terrain:dirt>".parse().unwrap(),
         ],
+        states: vec![0, 2],
         cells: vec![1, 0, 1, 0],
         markers: vec![None; 4],
         actors: vec![ActorConstructorData {
@@ -476,7 +477,7 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
         .unwrap()
         .clone();
     let (dirt, air) = (block(&app, "dirt"), air(&app));
-    assert_eq!(schematic.block(UVec3::ZERO), Some(&dirt));
+    assert_eq!(schematic.block_with_state(UVec3::ZERO), Some((&dirt, 2)));
     assert_eq!(schematic.block(UVec3::X), Some(&air));
     assert_eq!(schematic.marker(UVec3::Y), Some(SchematicMarker::AnyNonAir));
     let door: Handle<Actor> = server.load("placement/actors/door.actor");
@@ -500,9 +501,25 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
     let summary = paste(&mut app, world, &schematic, [4, 4, 4]);
     assert_eq!(summary.changed, 3, "two dirt blocks and the door");
     assert_eq!(get(&app, world, [4, 4, 4]), dirt);
+    assert_eq!(
+        chunk(&app, world).get_block_with_state(LocalPos::new(4, 4, 4)),
+        (&dirt, 2)
+    );
     assert_eq!(get(&app, world, [4, 5, 4]), dirt);
     let actor = actor_at(&app, world, [5, 4, 4]).expect("the door is placed");
     assert_eq!(actor_at(&app, world, [5, 5, 4]), Some(actor));
+
+    let mut copy = capture(&mut app, world, [4, 4, 4], [4, 4, 4]);
+    assert_eq!(copy.block_with_state(UVec3::ZERO), Some((&dirt, 2)));
+    copy.set_block_with_state(UVec3::ZERO, &dirt, 1);
+    assert_eq!(paste(&mut app, world, &copy, [4, 4, 4]).changed, 1);
+    queue(&mut app, world).undo();
+    assert!(matches!(event(&mut app, world), EditEvent::Undone(..)));
+    let local = LocalPos::new(4, 4, 4);
+    assert_eq!(chunk(&app, world).get_block_with_state(local), (&dirt, 2));
+    queue(&mut app, world).redo();
+    assert!(matches!(event(&mut app, world), EditEvent::Redone(..)));
+    assert_eq!(chunk(&app, world).get_block_with_state(local), (&dirt, 1));
 }
 
 #[test]

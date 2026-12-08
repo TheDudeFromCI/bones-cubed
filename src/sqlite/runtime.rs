@@ -1313,8 +1313,8 @@ pub(super) fn snapshot(
         let mut palette = Vec::new();
         let mut keys = HashMap::new();
         let mut cells = Vec::with_capacity(4096);
-        for (local, block) in chunk.blocks() {
-            let block = if types.actor(block).is_some() {
+        for (local, block, state) in chunk.blocks_with_states() {
+            let (block, state) = if types.actor(block).is_some() {
                 let entity = chunk.get_fixed_actor(local).ok_or(WorldFileError::Invalid(
                     "fixed actor backing block has no live actor before save",
                 ))?;
@@ -1324,16 +1324,17 @@ pub(super) fn snapshot(
                         footprint_chunks(anchor, actor.size())?.filter(|p| !selected.contains(p)),
                     );
                 }
-                actor.replacement_block().unwrap_or(air)
+                (actor.replacement_block().unwrap_or(air), 0)
             } else {
-                block
+                (block, state)
             };
-            let key = match keys.get(&block.id()) {
+            let entry = (block.id(), state);
+            let key = match keys.get(&entry) {
                 Some(&key) => key,
                 None => {
                     let key = palette.len() as u16;
-                    palette.push(content_id(registry, block)?);
-                    keys.insert(block.id(), key);
+                    palette.push((content_id(registry, block)?, state));
+                    keys.insert(entry, key);
                     key
                 }
             };
@@ -1380,7 +1381,7 @@ fn snapshot_manifest(
 ) -> Result<Manifest> {
     let ids = chunks
         .iter()
-        .flat_map(|chunk| &chunk.palette)
+        .flat_map(|chunk| chunk.palette.iter().map(|(id, _)| id))
         .chain(actors.iter().flat_map(|actor| {
             std::iter::once(&actor.id).chain(actor.anchor.iter().map(|(_, air)| air))
         }));
@@ -1526,12 +1527,12 @@ pub(super) fn prepare_chunk(
         return Err(WorldFileError::AlreadyLoaded(chunk.pos));
     }
     let registry = ecs.resource::<ContentRegistry>();
-    let palette = chunk
+    let mut palette = chunk
         .palette
         .iter()
-        .map(|id| block_handle(registry, file, id))
+        .map(|(id, state)| Ok((block_handle(registry, file, id)?, *state)))
         .collect::<Result<Vec<_>>>()?;
-    for (id, block) in chunk.palette.iter().zip(&palette) {
+    for ((id, _), (block, _)) in chunk.palette.iter().zip(&palette) {
         if !asset_ready(ecs, id, block)? {
             return Ok(None);
         }
@@ -1576,19 +1577,21 @@ pub(super) fn prepare_chunk(
     let OpenState::Ready(force_missing) = &file.open_state else {
         unreachable!()
     };
-    for id in &chunk.palette {
+    for ((id, _), (_, state)) in chunk.palette.iter().zip(&mut palette) {
         if force_missing.contains(id) {
             warn!(
                 "Replaced missing block {id} with air in chunk {}",
                 chunk.pos
             );
+            *state = 0;
         }
     }
-    let mut loaded = BChunk::new(chunk.pos, palette[0].clone());
+    let mut loaded = BChunk::new(chunk.pos, palette[0].0.clone());
     for (index, &key) in chunk.cells.iter().enumerate() {
         let index = index as i32;
         let local = LocalPos::new(index % 16, index / 16 % 16, index / 256);
-        loaded.set_block_unchecked(local, &palette[usize::from(key)]);
+        let (block, state) = &palette[usize::from(key)];
+        loaded.set_block_with_state_unchecked(local, block, *state);
     }
     Ok(Some((loaded, free, fixed)))
 }

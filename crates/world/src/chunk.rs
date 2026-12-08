@@ -12,7 +12,7 @@ use crate::pos::{ChunkPos, LocalPos};
 use crate::world::BWorld;
 
 /// A chunk of blocks in the world, represented as a 16x16x16 grid of block
-/// types.
+/// handles and states.
 #[derive(Debug, Component, Reflect)]
 #[type_path = "bones_cubed::world::chunk"]
 #[require(Transform)]
@@ -27,7 +27,7 @@ pub struct BChunk {
     /// The blocks in this chunk, stored as a flat vector of length 4096
     /// (16x16x16).
     #[reflect(ignore)]
-    blocks: Vec<Handle<Block>>,
+    blocks: Vec<(Handle<Block>, u16)>,
 
     #[reflect(ignore)]
     pub(crate) fixed_actors: HashMap<LocalPos, Entity>,
@@ -51,7 +51,7 @@ impl BChunk {
                     map
                 },
             },
-            blocks: vec![fill; 16 * 16 * 16],
+            blocks: vec![(fill, 0); 16 * 16 * 16],
             fixed_actors: HashMap::default(),
             removed_fixed_actors: HashSet::default(),
         }
@@ -64,8 +64,13 @@ impl BChunk {
 
     /// Gets the block at the given position in this chunk.
     pub fn get_block(&self, pos: LocalPos) -> &Handle<Block> {
-        let index = index(pos);
-        &self.blocks[index]
+        self.get_block_with_state(pos).0
+    }
+
+    /// Gets the block handle and state at the given position.
+    pub fn get_block_with_state(&self, pos: LocalPos) -> (&Handle<Block>, u16) {
+        let (block, state) = &self.blocks[index(pos)];
+        (block, *state)
     }
 
     /// Gets the fixed actor occupying this slot. After an edit, the world
@@ -74,10 +79,9 @@ impl BChunk {
         self.fixed_actors.get(&pos).copied()
     }
 
-    /// Sets the block at the given position to the given block type.
+    /// Sets the block at the given position with its default state.
     ///
-    /// Returns `true` if the block was changed, or `false` if the block was
-    /// already of the given block type.
+    /// Returns `true` if either the handle or state changed.
     ///
     /// When rendering, use [`BChunkWriter`](crate::param::BChunkWriter) to
     /// update culling and mark live chunks for remeshing. The first remesh
@@ -85,17 +89,29 @@ impl BChunk {
     /// Use the writer's placement methods to reserve a multi-cell actor's
     /// full footprint.
     pub fn set_block_unchecked(&mut self, pos: LocalPos, block: &Handle<Block>) -> bool {
+        self.set_block_with_state_unchecked(pos, block, 0)
+    }
+
+    /// Sets the block handle and state without updating the chunk mesh.
+    /// Returns `true` if either value changed. Use the chunk writer on live
+    /// chunks to schedule a remesh.
+    pub fn set_block_with_state_unchecked(
+        &mut self,
+        pos: LocalPos,
+        block: &Handle<Block>,
+        state: u16,
+    ) -> bool {
         let index = index(pos);
-
-        if self.blocks[index] == *block {
-            return false;
+        let (current, current_state) = &mut self.blocks[index];
+        if current == block {
+            return std::mem::replace(current_state, state) != state;
         }
-
         if let Some(entity) = self.fixed_actors.remove(&pos) {
             self.removed_fixed_actors.insert(entity);
         }
-        self.unique.decrement(&self.blocks[index]);
-        self.blocks[index] = block.clone();
+        self.unique.decrement(current);
+        *current = block.clone();
+        *current_state = state;
         self.unique.increment(block);
         true
     }
@@ -103,13 +119,24 @@ impl BChunk {
     /// Visits all cells in storage order, with X changing fastest, then Y and
     /// Z.
     pub fn blocks(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>)> {
-        self.blocks.iter().enumerate().map(|(index, block)| {
-            let index = index as i32;
-            (
-                LocalPos::new(index % 16, index / 16 % 16, index / 256),
-                block,
-            )
-        })
+        self.blocks_with_states()
+            .map(|(pos, block, _)| (pos, block))
+    }
+
+    /// Visits all cells with their states, with X changing fastest, then Y
+    /// and Z.
+    pub fn blocks_with_states(&self) -> impl Iterator<Item = (LocalPos, &Handle<Block>, u16)> {
+        self.blocks
+            .iter()
+            .enumerate()
+            .map(|(index, (block, state))| {
+                let index = index as i32;
+                (
+                    LocalPos::new(index % 16, index / 16 % 16, index / 256),
+                    block,
+                    *state,
+                )
+            })
     }
 
     /// Gets an iterator over the unique block types present in this chunk.

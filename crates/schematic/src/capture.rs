@@ -54,9 +54,11 @@ impl SchematicCapture<'_, '_> {
                 actors.insert(actor);
                 continue;
             }
-            let block = chunk.get_block(local);
-            if self.fixed_types.actor(block).is_none() {
-                schematic.set_block(cell, block);
+            let (block, state) = chunk.get_block_with_state(local);
+            if self.fixed_types.actor(block).is_none()
+                && !schematic.set_block_with_state(cell, block, state)
+            {
+                return None;
             }
         }
 

@@ -10,21 +10,21 @@ use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 3);
+    INSERT INTO meta VALUES (1, 4);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
     );
     CREATE TABLE chunks (
         x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
-        palette BLOB NOT NULL, indices BLOB NOT NULL,
+        palette BLOB NOT NULL, indices BLOB NOT NULL, block_states BLOB NOT NULL DEFAULT X'',
         PRIMARY KEY (x, y, z)
     ) WITHOUT ROWID;
     CREATE TABLE actors (
@@ -111,7 +111,7 @@ pub(super) type Settings = BTreeMap<String, Option<String>>;
 
 pub(super) struct ChunkRow {
     pub pos: ChunkPos,
-    pub palette: Vec<ContentId>,
+    pub palette: Vec<(ContentId, u16)>,
     pub cells: Vec<u16>,
 }
 
@@ -163,7 +163,7 @@ impl Storage {
                 tx.execute_batch(SETTINGS_SCHEMA)?;
                 tx.pragma_update(None, "user_version", VERSION)?;
             }
-            1 | 2 | VERSION => {
+            1 ..= VERSION => {
                 let meta_version: i64 =
                     tx.query_row("SELECT format_version FROM meta WHERE id = 1", [], |row| {
                         row.get(0)
@@ -176,6 +176,9 @@ impl Storage {
                 }
                 if version <= 2 {
                     migrate_settings(&tx)?;
+                }
+                if version <= 3 {
+                    migrate_block_states(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -288,15 +291,15 @@ impl Storage {
         };
         let tx = self.0.transaction_with_behavior(behavior)?;
         let [x, y, z] = pos.to_array();
-        let (palette, data): (Vec<u8>, Vec<u8>) = tx
+        let (palette, data, states): (Vec<u8>, Vec<u8>, Vec<u8>) = tx
             .query_row(
-                "SELECT palette, indices FROM chunks WHERE x = ?1 AND y = ?2 AND z = ?3",
+                "SELECT palette, indices, block_states FROM chunks WHERE x = ?1 AND y = ?2 AND z = ?3",
                 [x, y, z],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
             .ok_or(WorldFileError::MissingChunk(pos))?;
-        let palette = read_palette(&tx, &palette)?;
+        let palette = read_palette(&tx, &palette, &states)?;
         let cells = read_cells(&data, palette.len())?;
         let mut actors = Vec::new();
         let mut deleted_actors = Vec::new();
@@ -353,7 +356,7 @@ fn delete_chunk(tx: &Transaction<'_>, pos: ChunkPos, kept: &HashSet<[u8; 16]>) -
 
 fn check_existing_version(version: i64) -> Result<()> {
     match version {
-        1 | 2 | VERSION => Ok(()),
+        1 ..= VERSION => Ok(()),
         _ => Err(WorldFileError::Version(version)),
     }
 }
@@ -397,6 +400,15 @@ fn migrate_manifest(tx: &Transaction<'_>) -> Result<()> {
 fn migrate_settings(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(SETTINGS_SCHEMA)?;
     tx.execute_batch("UPDATE meta SET format_version = 3;")?;
+    tx.pragma_update(None, "user_version", 3)?;
+    Ok(())
+}
+
+fn migrate_block_states(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE chunks ADD COLUMN block_states BLOB NOT NULL DEFAULT X'';
+         UPDATE meta SET format_version = 4;",
+    )?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -453,7 +465,7 @@ fn read_id(value: String, expected: ContentKind) -> Result<ContentId> {
 
 fn write_chunk(tx: &Transaction<'_>, chunk: &ChunkRow) -> Result<()> {
     let mut palette = Vec::with_capacity(chunk.palette.len() * 8);
-    for id in &chunk.palette {
+    for (id, _) in &chunk.palette {
         let id = id.to_string();
         tx.execute(
             "INSERT INTO block_types (content_id) VALUES (?1) ON CONFLICT DO NOTHING",
@@ -466,12 +478,23 @@ fn write_chunk(tx: &Transaction<'_>, chunk: &ChunkRow) -> Result<()> {
         )?;
         palette.extend(key.to_le_bytes());
     }
+    let states: Vec<_> = if chunk.palette.iter().any(|(_, state)| *state != 0) {
+        chunk
+            .palette
+            .iter()
+            .flat_map(|(_, state)| state.to_le_bytes())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let [x, y, z] = chunk.pos.to_array();
     tx.execute(
-        "INSERT INTO chunks VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(x, y, z) DO UPDATE SET palette = excluded.palette, indices = excluded.indices
-         WHERE chunks.palette <> excluded.palette OR chunks.indices <> excluded.indices",
-        params![x, y, z, palette, write_cells(&chunk.cells)],
+        "INSERT INTO chunks (x, y, z, palette, indices, block_states) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(x, y, z) DO UPDATE SET
+             palette = excluded.palette, indices = excluded.indices, block_states = excluded.block_states
+         WHERE chunks.palette <> excluded.palette OR chunks.indices <> excluded.indices
+             OR chunks.block_states <> excluded.block_states",
+        params![x, y, z, palette, write_cells(&chunk.cells), states],
     )?;
     Ok(())
 }
@@ -485,23 +508,33 @@ fn write_cells(cells: &[u16]) -> Vec<u8> {
     bytes
 }
 
-fn read_palette(tx: &Transaction<'_>, bytes: &[u8]) -> Result<Vec<ContentId>> {
+fn read_palette(
+    tx: &Transaction<'_>,
+    bytes: &[u8],
+    states: &[u8],
+) -> Result<Vec<(ContentId, u16)>> {
     if bytes.is_empty() || bytes.len() % 8 != 0 || bytes.len() / 8 > CELL_COUNT {
         return Err(WorldFileError::Invalid("invalid chunk palette length"));
     }
+    if !states.is_empty() && states.len() != bytes.len() / 4 {
+        return Err(WorldFileError::Invalid("invalid chunk block states length"));
+    }
+    let states = states.as_chunks::<2>().0;
     let mut block = tx.prepare_cached("SELECT content_id FROM block_types WHERE id = ?1")?;
     bytes
         .as_chunks::<8>()
         .0
         .iter()
-        .map(|&key| {
+        .enumerate()
+        .map(|(index, &key)| {
             let id = block
                 .query_row([i64::from_le_bytes(key)], |row| row.get::<_, String>(0))
                 .optional()?
                 .ok_or(WorldFileError::Invalid(
                     "chunk palette refers to an unknown block type key",
                 ))?;
-            read_id(id, ContentKind::Block)
+            let state = states.get(index).copied().map_or(0, u16::from_le_bytes);
+            Ok((read_id(id, ContentKind::Block)?, state))
         })
         .collect()
 }

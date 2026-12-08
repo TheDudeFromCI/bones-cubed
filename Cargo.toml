@@ -113,6 +113,10 @@ name = "block_placing"
 required-features = ["render"]
 
 [[example]]
+name = "block_rotation"
+required-features = ["render"]
+
+[[example]]
 name = "chunk"
 required-features = ["render"]
 

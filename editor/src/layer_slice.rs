@@ -154,11 +154,11 @@ impl SliceWorld {
         let chunk = world.get::<BChunk>(source).unwrap();
         let pos = chunk.pos();
         let mut copy = BChunk::new(pos, air.clone());
-        for (local, block) in chunk
-            .blocks()
-            .filter(|(local, _)| i64::from(local.y) + y <= height)
+        for (local, block, state) in chunk
+            .blocks_with_states()
+            .filter(|(local, _, _)| i64::from(local.y) + y <= height)
         {
-            copy.set_block_unchecked(local, block);
+            copy.set_block_with_state_unchecked(local, block, state);
         }
         // Replacing the copy also invalidates the edges of its sliced
         // neighbours.

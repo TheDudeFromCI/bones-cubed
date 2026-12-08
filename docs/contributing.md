@@ -32,6 +32,7 @@ See [World editor](editor.md) for its options, tools and shortcuts.
 | Example          | Command                                   | Shows |
 | ---------------- | ----------------------------------------- | ----- |
 | `block`          | `cargo run --example block`               | A single `RenderedBlock`. |
+| `block_rotation` | `cargo run --example block_rotation`      | Directional cubes and Blockbench vases rotated with per-cell states. |
 | `chunk`          | `cargo run --example chunk`               | A static terrain chunk with a Blockbench vase. |
 | `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
@@ -44,8 +45,8 @@ See [World editor](editor.md) for its options, tools and shortcuts.
 Add `--features gizmos-all` to a rendered example to see chunk borders and the hovered
 block outline.
 
-The examples use `bevy_panorbit_camera`: left-drag to orbit, right-drag to pan,
-scroll to zoom.
+Most rendered examples use `bevy_panorbit_camera`. Left-drag to orbit,
+right-drag to pan, and scroll to zoom.
 
 ## Tests
 

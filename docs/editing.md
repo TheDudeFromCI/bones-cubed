@@ -183,10 +183,9 @@ redoing back gives the earlier state again. `clear_history` keeps the
 state. Undoing never comes back to a state whose entry fell out of the
 history, and with a history limit of `0` every change gives a new state.
 
-Each entry stores only the cells that changed, with a palette per chunk:
-6 bytes per cell plus one handle per distinct block in each chunk. Undo and
-redo write the recorded blocks back, so a redo is exact even for random
-filters.
+Each entry stores the cells that changed, with a palette of block handles
+and states per chunk. Undo and redo restore both values, including edits
+made with random filters.
 
 ## Writing your own edits
 
@@ -237,6 +236,8 @@ impl Edit for Pillar {
 | `fixed_actor_at(pos)` | The fixed actor occupying a cell. |
 | `modify(pos, choose)` | Writes the block `choose` returns for the current one. Same rules as region edits. |
 | `set_block(pos, block)` | `modify` with a fixed block. |
+| `modify_with_state(pos, choose)` | Reads the block and state and writes the pair returned by `choose`. |
+| `set_block_with_state(pos, block, state)` | Writes the block and state as one change. |
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
 | `remove_fixed_actor(pos)` | Like `RemoveFixedActor`. |
 | `air()` | The queue's air block. |

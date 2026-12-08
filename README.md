@@ -189,7 +189,8 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
 ```
 
 Run the bundled examples with `cargo run --example <name>`: `block`, `chunk`,
-`chunk_updates`, `block_placing`, `rainbow_shader`, `actors`, `fixed_actors`.
+`chunk_updates`, `block_placing`, `block_rotation`, `rainbow_shader`,
+`actors`, `fixed_actors`.
 
 Use `cargo run --features sqlite --example save_load` for the SQLite demo with auto-save on new files
 or `cargo run --no-default-features --features sqlite --example headless_server`

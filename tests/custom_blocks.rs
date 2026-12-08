@@ -6,6 +6,8 @@ use bevy::asset::io::memory::{Dir, MemoryAssetReader};
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::{AssetPlugin, LoadState};
 #[cfg(feature = "render")]
+use bevy::ecs::system::RunSystemOnce;
+#[cfg(feature = "render")]
 use bevy::image::{CompressedImageFormats, ImageLoader};
 #[cfg(feature = "render")]
 use bevy::mesh::{MeshPlugin, VertexAttributeValues};
@@ -24,6 +26,8 @@ use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, Tileset, UseTileset};
 use bones_cubed::world::WorldPlugin;
 #[cfg(feature = "render")]
 use bones_cubed::world::chunk::BChunk;
+#[cfg(feature = "render")]
+use bones_cubed::world::param::BChunkWriter;
 #[cfg(feature = "render")]
 use bones_cubed::world::pos::{ChunkPos, LocalPos};
 #[cfg(feature = "render")]
@@ -105,7 +109,7 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
     chunk.set_block_unchecked(LocalPos::new(4, 3, 5), &dirt);
     chunk.set_block_unchecked(LocalPos::new(4, 4, 5), &vase);
-    chunk.set_block_unchecked(LocalPos::new(7, 4, 5), &vase);
+    chunk.set_block_with_state_unchecked(LocalPos::new(7, 4, 5), &vase, 1);
     let parent = world.spawn(BWorld::default()).id();
     let chunk_id = world
         .spawn((chunk, RenderedChunk::default(), ChildOf(parent)))
@@ -146,9 +150,9 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     let dirt = blocks.get(&dirt).unwrap();
     assert!(dirt.is_solid());
     assert_eq!(dirt.get_property("surface"), Some("soil"));
-    let vase = blocks.get(&vase).unwrap();
-    assert!(vase.is_solid());
-    assert_eq!(vase.get_property("surface"), Some("ceramic"));
+    let vase_asset = blocks.get(&vase).unwrap();
+    assert!(vase_asset.is_solid());
+    assert_eq!(vase_asset.get_property("surface"), Some("ceramic"));
 
     let tilesets = world.resource::<Assets<Tileset>>();
     let tileset_asset = tilesets.get(&tileset).unwrap();
@@ -186,9 +190,26 @@ fn vase_and_cube_share_a_chunk_mesh_with_their_tileset_layers() {
     assert_eq!(first.len(), second.len());
     for (a, b) in first.into_iter().zip(second) {
         assert!((4.0 .. 5.0).contains(&a.y) && (5.0 .. 6.0).contains(&a.z));
-        assert!((a + 3.0 * Vec3::X).abs_diff_eq(b, 1e-5));
+        let rotated = Vec3::new(a.x + 3.0, 10.0 - a.z, a.y + 1.0);
+        assert!(rotated.abs_diff_eq(b, 1e-5));
     }
     let indices = mesh.indices().unwrap();
     assert!(indices.iter().all(|i| i < positions.len()));
     assert!(indices.iter().any(|i| positions[i][0] > 7.0));
+
+    let previous_mesh = mesh_handle.id();
+    app.world_mut()
+        .run_system_once(move |mut writer: BChunkWriter| {
+            writer.chunk_mut(chunk_id).unwrap().set_block_with_state(
+                LocalPos::new(7, 4, 5),
+                &vase,
+                2,
+            );
+        })
+        .unwrap();
+    app.update();
+    assert_ne!(
+        app.world().get::<Mesh3d>(sub_mesh).unwrap().0.id(),
+        previous_mesh
+    );
 }

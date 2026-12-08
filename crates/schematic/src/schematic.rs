@@ -39,7 +39,8 @@ pub struct ActorConstructor {
 pub struct Schematic {
     size: UVec3,
     palette: Vec<Handle<Block>>,
-    lookup: HashMap<AssetId<Block>, u16>,
+    states: Vec<u16>,
+    lookup: HashMap<(AssetId<Block>, u16), u16>,
     cells: Vec<u16>,
     markers: Vec<Option<SchematicMarker>>,
     actors: Vec<ActorConstructor>,
@@ -67,8 +68,9 @@ impl Schematic {
         let cells = cell_count(size).unwrap_or_else(|error| panic!("{error}"));
         Self {
             size,
-            lookup: HashMap::from([(fill.id(), 0)]),
+            lookup: HashMap::from([((fill.id(), 0), 0)]),
             palette: vec![fill],
+            states: vec![0],
             cells: vec![0; cells],
             markers: vec![None; cells],
             actors: Vec::new(),
@@ -100,25 +102,37 @@ impl Schematic {
 
     /// The block of a cell, or `None` outside the schematic.
     pub fn block(&self, pos: UVec3) -> Option<&Handle<Block>> {
-        let index = self.index(pos)?;
-        Some(&self.palette[usize::from(self.cells[index])])
+        self.block_with_state(pos).map(|(block, _)| block)
+    }
+
+    /// The block and state of a cell, or `None` outside the schematic.
+    pub fn block_with_state(&self, pos: UVec3) -> Option<(&Handle<Block>, u16)> {
+        let entry = usize::from(self.cells[self.index(pos)?]);
+        Some((&self.palette[entry], self.states[entry]))
     }
 
     /// Sets the block of a cell. Returns `false` outside the schematic, or if
     /// the palette is full (65536 blocks).
     pub fn set_block(&mut self, pos: UVec3, block: &Handle<Block>) -> bool {
+        self.set_block_with_state(pos, block, 0)
+    }
+
+    /// Sets a cell's block and state. Returns `false` outside the schematic
+    /// or when the palette has 65536 distinct block and state pairs.
+    pub fn set_block_with_state(&mut self, pos: UVec3, block: &Handle<Block>, state: u16) -> bool {
         let Some(index) = self.index(pos) else {
             return false;
         };
-        let Some(entry) = self.palette_entry(block) else {
+        let Some(entry) = self.palette_entry(block, state) else {
             return false;
         };
         self.cells[index] = entry;
         true
     }
 
-    fn palette_entry(&mut self, block: &Handle<Block>) -> Option<u16> {
-        if let Some(&entry) = self.lookup.get(&block.id()) {
+    fn palette_entry(&mut self, block: &Handle<Block>, state: u16) -> Option<u16> {
+        let key = (block.id(), state);
+        if let Some(&entry) = self.lookup.get(&key) {
             return Some(entry);
         }
         if self.palette.len() >= MAX_PALETTE {
@@ -126,7 +140,8 @@ impl Schematic {
         }
         let entry = self.palette.len() as u16;
         self.palette.push(block.clone());
-        self.lookup.insert(block.id(), entry);
+        self.states.push(state);
+        self.lookup.insert(key, entry);
         Some(entry)
     }
 
@@ -147,6 +162,14 @@ impl Schematic {
 
     /// Every cell with its block and marker, in file order.
     pub fn cells(&self) -> impl Iterator<Item = (UVec3, &Handle<Block>, Option<SchematicMarker>)> {
+        self.cells_with_states()
+            .map(|(pos, block, _, marker)| (pos, block, marker))
+    }
+
+    /// Every cell with its block, state and marker, in file order.
+    pub fn cells_with_states(
+        &self,
+    ) -> impl Iterator<Item = (UVec3, &Handle<Block>, u16, Option<SchematicMarker>)> {
         let size = self.size;
         self.cells
             .iter()
@@ -159,7 +182,8 @@ impl Schematic {
                     index / (size.x * size.z),
                     index / size.x % size.z,
                 );
-                (pos, &self.palette[usize::from(cell)], marker)
+                let entry = usize::from(cell);
+                (pos, &self.palette[entry], self.states[entry], marker)
             })
     }
 
@@ -227,6 +251,7 @@ impl Schematic {
         let mut out = Self {
             size,
             palette: self.palette.clone(),
+            states: self.states.clone(),
             lookup: self.lookup.clone(),
             cells: self.cells.clone(),
             markers: self.markers.clone(),
@@ -312,6 +337,7 @@ impl Schematic {
     pub fn to_file(&self, registry: &ContentRegistry) -> Result<SchematicFile, SchematicError> {
         let mut used = vec![None; self.palette.len()];
         let mut palette = Vec::new();
+        let mut states = Vec::new();
         let mut cells = Vec::with_capacity(self.cells.len());
         for &cell in &self.cells {
             let entry = &mut used[usize::from(cell)];
@@ -321,6 +347,7 @@ impl Schematic {
                     let block = &self.palette[usize::from(cell)];
                     let id = registry.id(block).ok_or(SchematicError::Unregistered)?;
                     palette.push(id.clone());
+                    states.push(self.states[usize::from(cell)]);
                     let index = (palette.len() - 1) as u16;
                     *entry = Some(index);
                     index
@@ -358,6 +385,7 @@ impl Schematic {
             size: self.size,
             packs,
             palette,
+            states,
             cells,
             markers: self.markers.clone(),
             actors,
@@ -422,16 +450,21 @@ impl Schematic {
         palette: Vec<Handle<Block>>,
         actors: Vec<ActorConstructor>,
     ) -> Self {
-        // Two IDs can resolve to one block; their cells then share an entry.
+        // Two IDs can resolve to one block. Their cells can share an entry
+        // when the states also match.
         let mut lookup = HashMap::new();
         let remap: Vec<u16> = palette
             .iter()
+            .zip(&file.states)
             .enumerate()
-            .map(|(index, block)| *lookup.entry(block.id()).or_insert(index as u16))
+            .map(|(index, (block, &state))| {
+                *lookup.entry((block.id(), state)).or_insert(index as u16)
+            })
             .collect();
         Self {
             size: file.size,
             palette,
+            states: file.states.clone(),
             lookup,
             cells: file
                 .cells

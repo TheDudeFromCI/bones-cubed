@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 #[cfg(feature = "render")]
 use crate::models::face::TextureRotation;
+use crate::rotation::BlockRotation;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename = "Block")]
@@ -17,6 +18,10 @@ pub struct BlockFileLayout {
 
     /// Overrides the default solidity of the model.
     pub solid: Option<bool>,
+
+    /// The orientations allowed for instances of this block.
+    #[serde(default)]
+    pub allow_rotation: BlockRotation,
 
     /// Custom metadata for the block type.
     #[serde(default)]
@@ -134,4 +139,30 @@ pub enum TextureRotationLayout {
     /// Rotate the texture 270 degrees clockwise.
     #[serde(rename = "270")]
     Rotate270,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_file_parses_rotation_modes() {
+        for (field, expected) in [
+            ("", BlockRotation::Fixed),
+            ("allow_rotation: false,", BlockRotation::Fixed),
+            ("allow_rotation: axis,", BlockRotation::Axis),
+            ("allow_rotation: y,", BlockRotation::Y),
+            ("allow_rotation: full,", BlockRotation::Full),
+        ] {
+            let layout: BlockFileLayout =
+                ron::from_str(&format!(r#"Block(name: "Test", model: Empty, {field})"#)).unwrap();
+            assert_eq!(layout.allow_rotation, expected);
+        }
+        assert!(
+            ron::from_str::<BlockFileLayout>(
+                r#"Block(name: "Test", model: Empty, allow_rotation: true)"#
+            )
+            .is_err()
+        );
+    }
 }
