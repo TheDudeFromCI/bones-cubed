@@ -2,11 +2,12 @@ use std::any::TypeId;
 
 use bevy::asset::AsAssetId;
 use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
+use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, StandardMaterialFlags};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     AsBindGroup,
     RenderPipelineDescriptor,
+    ShaderType,
     SpecializedMeshPipelineError,
 };
 use bevy::shader::ShaderRef;
@@ -50,6 +51,7 @@ pub struct TilesetMaterialSettings {
 /// prepass shader.
 #[derive(Debug, Default, Clone, Asset, TypePath, AsBindGroup)]
 #[type_path = "bones_cubed::tileset::material"]
+#[uniform(2, TilesetSurface)]
 pub struct DefaultTilesetMaterial {
     /// The tileset texture image of the material.
     #[texture(0, dimension = "2d_array")]
@@ -58,6 +60,36 @@ pub struct DefaultTilesetMaterial {
 
     /// The alpha mode of the material.
     alpha_mode: AlphaMode,
+}
+
+#[derive(ShaderType)]
+struct TilesetSurface {
+    flags: u32,
+    alpha_cutoff: f32,
+}
+
+impl From<&DefaultTilesetMaterial> for TilesetSurface {
+    fn from(material: &DefaultTilesetMaterial) -> Self {
+        use StandardMaterialFlags as Flags;
+
+        let alpha_flag = match material.alpha_mode {
+            AlphaMode::Opaque => Flags::ALPHA_MODE_OPAQUE,
+            AlphaMode::Mask(_) => Flags::ALPHA_MODE_MASK,
+            AlphaMode::Blend => Flags::ALPHA_MODE_BLEND,
+            AlphaMode::Premultiplied => Flags::ALPHA_MODE_PREMULTIPLIED,
+            AlphaMode::Add => Flags::ALPHA_MODE_ADD,
+            AlphaMode::Multiply => Flags::ALPHA_MODE_MULTIPLY,
+            AlphaMode::AlphaToCoverage => Flags::ALPHA_MODE_ALPHA_TO_COVERAGE,
+        };
+        let alpha_cutoff = match material.alpha_mode {
+            AlphaMode::Mask(cutoff) => cutoff,
+            _ => 0.5,
+        };
+        Self {
+            flags: (Flags::FOG_ENABLED | alpha_flag).bits(),
+            alpha_cutoff,
+        }
+    }
 }
 
 impl Material for DefaultTilesetMaterial {
@@ -95,6 +127,14 @@ impl Material for DefaultTilesetMaterial {
             Mesh::ATTRIBUTE_COLOR.at_shader_location(4),
         ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
+        // Custom materials can reuse the prepass without binding TilesetSurface.
+        descriptor
+            .vertex
+            .shader_defs
+            .push("DEFAULT_TILESET_MATERIAL".into());
+        if let Some(fragment) = &mut descriptor.fragment {
+            fragment.shader_defs.push("DEFAULT_TILESET_MATERIAL".into());
+        }
         Ok(())
     }
 }

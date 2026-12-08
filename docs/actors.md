@@ -48,7 +48,9 @@ commands.spawn((
 `ActorInstance` adds `Transform`, `Visibility` and `ActorAnimation`
 automatically. When the actor and its model have loaded, a child entity is
 created with one skinned mesh, one joint entity per bone, and an alpha-cutout
-`StandardMaterial` using the model's texture atlas.
+`StandardMaterial` using the model's texture atlas. It responds to Bevy lights,
+including point lights, and casts and receives shadows from lights with
+`shadow_maps_enabled`.
 
 To inspect a loaded model, use `Actor::model()` to get the
 `Handle<BlockbenchModel>`. The model provides:
