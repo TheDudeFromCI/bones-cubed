@@ -19,6 +19,7 @@ use bevy::prelude::*;
 use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
+use bones_cubed::block::rotation::RotationAxis;
 use bones_cubed::edit::edit::PlaceFixedActor;
 use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue, EditSummary};
 use bones_cubed::edit::shape::BlockBox;
@@ -33,7 +34,7 @@ use bones_cubed::schematic::marker::SchematicMarker;
 use bones_cubed::schematic::paste::PasteSchematic;
 use bones_cubed::schematic::schematic::Schematic;
 use bones_cubed::world::chunk::BChunk;
-use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
+use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::world::BWorld;
@@ -457,6 +458,7 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
             anchor: UVec3::new(1, 0, 0),
             size: UVec3::new(1, 2, 1),
             actor: "<actor:placement:door>".parse().unwrap(),
+            rotation: FixedActorRotation::Right,
         }],
     };
     file.markers[2] = Some(SchematicMarker::AnyNonAir);
@@ -508,6 +510,10 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
     assert_eq!(get(&app, world, [4, 5, 4]), dirt);
     let actor = actor_at(&app, world, [5, 4, 4]).expect("the door is placed");
     assert_eq!(actor_at(&app, world, [5, 5, 4]), Some(actor));
+    assert_eq!(
+        app.world().get::<FixedActor>(actor).unwrap().rotation(),
+        FixedActorRotation::Right,
+    );
 
     let mut copy = capture(&mut app, world, [4, 4, 4], [4, 4, 4]);
     assert_eq!(copy.block_with_state(UVec3::ZERO), Some((&dirt, 2)));
@@ -526,15 +532,35 @@ fn b3schem_files_load_and_paste_their_fixed_actors() {
 fn rotated_and_mirrored_schematics_paste_turned() {
     let mut app = application(&[]);
     let world = world(&mut app);
-    let (dirt, grass, air) = (block(&app, "dirt"), block(&app, "grass"), air(&app));
-    // An L of dirt along +X with grass at its east end.
+    let (dirt, air) = (block(&app, "dirt"), air(&app));
+    let debug: Handle<Block> = app
+        .world()
+        .resource::<AssetServer>()
+        .load("placement/blocks/debug.block");
+    let blocks = app.world().resource::<Assets<Block>>();
+    let model = blocks.get(&debug).unwrap();
+    // Start with a tilted block so the schematic must turn about world Y.
+    let tilted = model.rotate_around(0, RotationAxis::X);
+    let turned = (0 .. 3).fold(tilted, |state, _| {
+        model.rotate_around(state, RotationAxis::Y)
+    });
+    assert_ne!(turned, tilted);
     let mut schematic = Schematic::new(UVec3::new(3, 1, 1), dirt.clone());
-    schematic.set_block(UVec3::new(2, 0, 0), &grass);
+    schematic.set_block_with_state(UVec3::new(2, 0, 0), &debug, tilted);
+    let rotated = schematic.rotated(1, blocks);
+    assert_eq!(
+        rotated
+            .rotated(-1, blocks)
+            .block_with_state(UVec3::new(2, 0, 0)),
+        Some((&debug, tilted)),
+    );
 
-    paste(&mut app, world, &schematic.rotated(1), [4, 0, 4]);
-    // East turns to north: the grass is at the north end.
+    paste(&mut app, world, &rotated, [4, 0, 4]);
     assert_eq!(get(&app, world, [4, 0, 4]), dirt);
-    assert_eq!(get(&app, world, [4, 0, 6]), grass);
+    assert_eq!(
+        chunk(&app, world).get_block_with_state(LocalPos::new(4, 0, 6)),
+        (&debug, turned),
+    );
     assert_eq!(get(&app, world, [5, 0, 4]), air);
 
     paste(
@@ -550,6 +576,49 @@ fn rotated_and_mirrored_schematics_paste_turned() {
         &schematic.mirrored(bones_cubed::edit::shape::Axis::X),
         [8, 1, 8],
     );
-    assert_eq!(get(&app, world, [8, 1, 8]), grass);
+    assert_eq!(get(&app, world, [8, 1, 8]), debug);
     assert_eq!(get(&app, world, [10, 1, 8]), dirt);
+}
+
+#[test]
+fn rotated_schematic_pastes_a_rotated_actor_and_its_footprint() {
+    let mut app = application(&[]);
+    let world = world(&mut app);
+    let marker = app
+        .world_mut()
+        .resource_scope(|world, mut types: Mut<FixedActorTypes>| {
+            types.register_sized(
+                &mut world.resource_mut::<Assets<Block>>(),
+                Handle::default(),
+                "Wide actor",
+                UVec3::new(1, 1, 2),
+            )
+        });
+    let id = queue(&mut app, world).push(
+        PlaceFixedActor {
+            anchor: BlockPos::new(1, 0, 1),
+            block: marker,
+        }
+        .with_rotation(FixedActorRotation::Left),
+    );
+    assert_eq!(applied(&mut app, world, id).changed, 1);
+
+    let schematic = capture(&mut app, world, [1, 0, 1], [2, 0, 1]);
+    assert_eq!(schematic.actors()[0].rotation, FixedActorRotation::Left);
+    assert_eq!(schematic.actors()[0].size, UVec3::new(2, 1, 1));
+    let rotated = schematic.rotated(1, app.world().resource::<Assets<Block>>());
+    assert_eq!(paste(&mut app, world, &rotated, [4, 0, 4]).changed, 1);
+    let actor = actor_at(&app, world, [4, 0, 4]).unwrap();
+    assert_eq!(actor_at(&app, world, [4, 0, 5]), Some(actor));
+    assert_eq!(actor_at(&app, world, [5, 0, 4]), None);
+    let fixed = app.world().get::<FixedActor>(actor).unwrap();
+    assert_eq!(fixed.rotation(), FixedActorRotation::Half);
+    assert_eq!(fixed.size(), UVec3::new(1, 1, 2));
+    let transform = app.world().get::<Transform>(actor).unwrap();
+    assert!(
+        transform
+            .translation
+            .abs_diff_eq(Vec3::new(4.5, 0.0, 5.0), 0.0001)
+    );
+    assert!((transform.rotation * Vec3::X).abs_diff_eq(Vec3::NEG_X, 0.0001));
 }

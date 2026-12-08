@@ -4,6 +4,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bones_cubed_actor::ActorUuid;
 use bones_cubed_block::asset::Block;
+use bones_cubed_world::fixed_actor::FixedActorRotation;
 use bones_cubed_world::pos::{BlockPos, ChunkPos, LocalPos};
 
 /// The blocks and fixed actors one edit changed: one undo entry.
@@ -43,6 +44,7 @@ pub(crate) struct FixedActorRecord {
     pub block: Handle<Block>,
     pub size: UVec3,
     pub uuid: ActorUuid,
+    pub rotation: FixedActorRotation,
 }
 
 impl FixedActorRecord {

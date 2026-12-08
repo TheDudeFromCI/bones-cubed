@@ -156,8 +156,11 @@ footprint. Every footprint cell becomes the actor's replacement block, or
 air. The actor is despawned with `MarkedForDeletion`, so an open
 `SqliteWorld` deletes it from the file.
 
-Undoing a removal places the actor again with the same `ActorUuid`. Other
-components on the actor, such as its actor state, are not restored.
+Use `PlaceFixedActor::with_rotation` to set an orientation when queueing a
+placement. The anchor is the minimum corner of the rotated footprint.
+
+Undoing a removal places the actor again with the same orientation and
+`ActorUuid`. The new instance starts with its initial gameplay state.
 
 The queue uses the built-in `<block:bones3:air>` as air. For worlds with
 another air block, use `EditQueue::default().with_air(air)`.
@@ -239,6 +242,7 @@ impl Edit for Pillar {
 | `modify_with_state(pos, choose)` | Reads the block and state and writes the pair returned by `choose`. |
 | `set_block_with_state(pos, block, state)` | Writes the block and state as one change. |
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
+| `place_rotated_fixed_actor(anchor, block, rotation)` | Places an actor with the given orientation. |
 | `remove_fixed_actor(pos)` | Like `RemoveFixedActor`. |
 | `air()` | The queue's air block. |
 | `block_asset(block)` | The block's definition, or `None` if it is not loaded. Use it for `Block::is_solid`. |

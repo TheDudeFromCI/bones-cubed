@@ -6,18 +6,19 @@ use semver::Version;
 
 use super::WorldFileError;
 use crate::common::{ContentId, ContentKind};
+use crate::world::fixed_actor::FixedActorRotation;
 use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 4);
+    INSERT INTO meta VALUES (1, 5);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
@@ -34,6 +35,7 @@ const SCHEMA: &str = "
         transform BLOB NOT NULL CHECK (length(transform) = 40),
         anchor_x INTEGER, anchor_y INTEGER, anchor_z INTEGER, replacement TEXT,
         state TEXT NOT NULL CHECK (json_valid(state) AND json_type(state) = 'object'),
+        fixed_turn INTEGER NOT NULL DEFAULT 0 CHECK (fixed_turn BETWEEN 0 AND 3),
         CHECK (
             (anchor_x IS NULL AND anchor_y IS NULL AND anchor_z IS NULL AND replacement IS NULL)
             OR
@@ -63,23 +65,23 @@ const MANIFEST_SCHEMA: &str = "
 ";
 
 const CHUNK_ACTORS: &str = "
-    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state
+    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state, fixed_turn
     FROM actors INDEXED BY actors_by_chunk
     WHERE chunk_x = ?1 AND chunk_y = ?2 AND chunk_z = ?3
 ";
 const WRITE_ACTOR: &str = "
-    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
     ON CONFLICT(uuid) DO UPDATE SET
         content_id = excluded.content_id,
         chunk_x = excluded.chunk_x, chunk_y = excluded.chunk_y, chunk_z = excluded.chunk_z,
         transform = excluded.transform,
         anchor_x = excluded.anchor_x, anchor_y = excluded.anchor_y, anchor_z = excluded.anchor_z,
-        replacement = excluded.replacement, state = excluded.state
+        replacement = excluded.replacement, state = excluded.state, fixed_turn = excluded.fixed_turn
     WHERE (actors.content_id, actors.chunk_x, actors.chunk_y, actors.chunk_z, actors.transform,
-           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state)
+           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state, actors.fixed_turn)
        IS NOT
           (excluded.content_id, excluded.chunk_x, excluded.chunk_y, excluded.chunk_z, excluded.transform,
-           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state)
+           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state, excluded.fixed_turn)
 ";
 
 pub(super) struct Storage(Connection);
@@ -122,6 +124,7 @@ pub(super) struct ActorRow {
     pub chunk: ChunkPos,
     pub pose: [f32; 10],
     pub anchor: Option<(BlockPos, ContentId)>,
+    pub fixed_rotation: FixedActorRotation,
     pub state: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -179,6 +182,9 @@ impl Storage {
                 }
                 if version <= 3 {
                     migrate_block_states(&tx)?;
+                }
+                if version <= 4 {
+                    migrate_fixed_rotation(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -409,6 +415,17 @@ fn migrate_block_states(tx: &Transaction<'_>) -> Result<()> {
         "ALTER TABLE chunks ADD COLUMN block_states BLOB NOT NULL DEFAULT X'';
          UPDATE meta SET format_version = 4;",
     )?;
+    tx.pragma_update(None, "user_version", 4)?;
+    Ok(())
+}
+
+/// Version 5 stores the fixed actor's placed orientation.
+fn migrate_fixed_rotation(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE actors ADD COLUMN fixed_turn INTEGER NOT NULL DEFAULT 0
+         CHECK (fixed_turn BETWEEN 0 AND 3);
+         UPDATE meta SET format_version = 5;",
+    )?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -588,6 +605,7 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow) -> Result<()> {
             az,
             replacement,
             state,
+            actor.fixed_rotation.turns(),
         ],
     )?;
     Ok(())
@@ -614,7 +632,12 @@ fn read_actor(row: &Row<'_>, chunk: ChunkPos) -> Result<ActorRow> {
         }
         None => None,
     };
+    let turns: i32 = row.get(8)?;
+    if !(0 ..= 3).contains(&turns) {
+        return Err(WorldFileError::Invalid("invalid fixed actor orientation"));
+    }
     Ok(ActorRow {
+        fixed_rotation: FixedActorRotation::new(turns),
         uuid: row.get(0)?,
         id: read_id(row.get(1)?, ContentKind::Actor)?,
         chunk,

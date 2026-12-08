@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 
 use bevy::math::UVec3;
 use bones_cubed_common::{ContentId, ContentKind};
+use bones_cubed_world::fixed_actor::FixedActorRotation;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -21,7 +22,7 @@ pub const MAGIC: &[u8; 8] = b"B3SCHEM\0";
 
 /// The format version this version of Bones³ writes. It reads this version
 /// and older ones.
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 /// The file extension of schematics, without the dot.
 pub const EXTENSION: &str = "b3schem";
@@ -77,6 +78,8 @@ pub struct ActorConstructorData {
     pub size: UVec3,
     /// The actor's content ID.
     pub actor: ContentId,
+    /// The actor orientation relative to its definition.
+    pub rotation: FixedActorRotation,
 }
 
 /// A schematic as stored in a file.
@@ -191,6 +194,7 @@ impl SchematicFile {
                 put_u32(&mut body, axis);
             }
             put_str(&mut body, &actor.actor.to_string());
+            body.push(actor.rotation.turns());
         }
 
         let mut file = Vec::with_capacity(body.len() / 4 + 16);
@@ -282,6 +286,15 @@ impl SchematicFile {
                 anchor,
                 size,
                 actor: reader.content_id()?,
+                rotation: if version >= 3 {
+                    let turns = reader.take(1)?[0];
+                    if turns > 3 {
+                        return Err(invalid(format!("unknown fixed actor rotation {turns}")));
+                    }
+                    FixedActorRotation::new(i32::from(turns))
+                } else {
+                    FixedActorRotation::None
+                },
             });
         }
         if !reader.bytes.is_empty() {
@@ -392,6 +405,7 @@ mod tests {
                 anchor: UVec3::new(1, 0, 2),
                 size: UVec3::new(1, 2, 1),
                 actor: id("<actor:terrain:door>"),
+                rotation: FixedActorRotation::Right,
             }],
         }
     }
@@ -427,6 +441,27 @@ mod tests {
         let file = SchematicFile::decode(&encoder.finish().unwrap()).unwrap();
         assert_eq!(file.palette, [id("<block:bones3:air>")]);
         assert_eq!(file.states, [0]);
+    }
+
+    #[test]
+    fn version_two_actors_load_with_default_rotation() {
+        let mut file = sample(3);
+        let bytes = file.encode().unwrap();
+        let mut body = Vec::new();
+        ZlibDecoder::new(&bytes[10 ..])
+            .read_to_end(&mut body)
+            .unwrap();
+        body.pop(); // Version 2 ends after the actor ID.
+
+        let mut header = MAGIC.to_vec();
+        header.extend(2_u16.to_le_bytes());
+        let mut encoder = ZlibEncoder::new(header, Compression::default());
+        encoder.write_all(&body).unwrap();
+        file.actors[0].rotation = FixedActorRotation::None;
+        assert_eq!(
+            SchematicFile::decode(&encoder.finish().unwrap()).unwrap(),
+            file
+        );
     }
 
     #[test]
@@ -484,7 +519,8 @@ mod tests {
         ZlibDecoder::new(&bytes[10 ..])
             .read_to_end(&mut body)
             .unwrap();
-        let markers_start = body.len() - 4 - (12 + 4 + 20) - 24;
+        let actor_len = 6 * 4 + 4 + file.actors[0].actor.to_string().len() + 1;
+        let markers_start = body.len() - actor_len - 4 - file.cells.len();
         body[markers_start] = 9;
         let mut corrupt = bytes[.. 10].to_vec();
         let mut encoder = ZlibEncoder::new(&mut corrupt, Compression::default());

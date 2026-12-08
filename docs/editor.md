@@ -121,6 +121,10 @@ bottom, and scrolling up again raises the bottom first. The camera does not
 zoom during a drag, and the status bar shows the shape's size. Shapes
 cannot be filled with fixed actors.
 
+With **Place** and a fixed actor selected, use the turn buttons in the tool
+rail or press **[** to turn left and **]** to turn right. Each turn is 90°
+and the outline shows the footprint the actor will occupy.
+
 Hold **Shift** to erase with **Place**, **Line** or a shape tool, or to flood
 fill with air. An outline shows
 what a click or drag changes: white to place, red to erase, yellow to pick.
@@ -156,8 +160,9 @@ temporary world and pastes at that spot as one undoable edit. **Cancel** or
 Where a [schematic marker](schematics.md#markers) keeps the world's block,
 the preview cell is empty, so the world shows through. Every other cell
 shows the block the paste writes. The preview is worked out again each
-time the paste moves, turns or mirrors, and after an undo or redo. Fixed actors do not rotate: a turned actor keeps its
-size (see [Schematics](schematics.md#rotating-and-mirroring)).
+time the paste moves, turns or mirrors, and after an undo or redo. Turning a
+paste also turns its block models and fixed actors, including their
+footprints. See [Schematics](schematics.md#rotating-and-mirroring).
 
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.
