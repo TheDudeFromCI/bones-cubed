@@ -35,6 +35,7 @@ See [World editor](editor.md) for its options, tools and shortcuts.
 | `block_rotation` | `cargo run --example block_rotation`      | Directional cubes and Blockbench vases rotated with per-cell states. |
 | `house`          | `cargo run --example house`               | A small house of slab, ramp and edge blocks from `assets/house/house.pack`, with composite blocks at wall corners and windows, a roof of thin ramps over narrow, partly mirrored gable ramps, and the door fixed actor from `assets/placement/placement.pack`. **Left**/**Right** orbit, **Up**/**Down** raise the camera, **Space** toggles the roof. |
 | `chunk`          | `cargo run --example chunk`               | A static terrain chunk with a Blockbench vase. |
+| `composite_stress` | `cargo run --release --example composite_stress -- --cache latest-256` | A benchmark: 1024 seeded random composite blocks in one chunk, remeshed every frame and scattered again with the next seed every 10 seconds. After one minute it prints the average frame rate and mesher time, and exits. `--cache` is `none`, `latest-256`, `complex-256`, `latest-512`, `complex-512` or `all-1024`; `--seconds` changes the length. |
 | `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
 | `rainbow_shader` | `cargo run --example rainbow_shader`      | A custom `TilesetMaterial`. |

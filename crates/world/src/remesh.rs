@@ -12,6 +12,10 @@ use crate::picking::PickableChunk;
 use crate::pos::BlockFace;
 use crate::world::BWorld;
 
+mod cache;
+pub use cache::{CacheKeep, CompositeCacheSettings};
+use cache::{CompositeCache, Recipe};
+
 /// A simple component that indicates that a chunk should be rendered.
 ///
 /// Chunks without this component will be ignored by the rendering system,
@@ -119,6 +123,11 @@ pub(super) fn find_dirty_chunks(
 /// System that remeshes all chunks marked with [`NeedsRemesh`].
 pub(super) fn remesh_chunks(
     blocks: Res<Assets<Block>>,
+    // Optional so the mesher also runs in apps without the world plugin or
+    // the asset plugin.
+    cache_settings: Option<Res<CompositeCacheSettings>>,
+    block_events: Option<MessageReader<AssetEvent<Block>>>,
+    mut cache: Local<CompositeCache>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     mut chunks: Query<
         (
@@ -137,23 +146,47 @@ pub(super) fn remesh_chunks(
     par_commands: ParallelCommands,
     mut commands: Commands,
 ) {
+    // A changed block asset may mesh differently under the same ID.
+    let blocks_changed = block_events.is_some_and(|mut events| {
+        // Read every event, so none is left for the next run.
+        events.read().fold(false, |changed, event| {
+            changed
+                || matches!(
+                    event,
+                    AssetEvent::Modified { .. }
+                        | AssetEvent::Removed { .. }
+                        | AssetEvent::Unused { .. }
+                )
+        })
+    });
     if chunks.is_empty() {
+        if blocks_changed {
+            *cache = CompositeCache::default();
+        }
         return;
     }
+    let cache_settings = cache_settings.as_deref().copied().unwrap_or_default();
+    cache.begin(cache_settings, blocks_changed);
+    let use_cache = cache_settings.capacity > 0;
 
     for (entity, ..) in chunks.iter() {
         commands.entity(entity).remove::<NeedsRemesh>();
     }
 
     let mut queue: Parallel<Vec<(Entity, Mesh)>> = Parallel::default();
+    let mut compiled: Parallel<Vec<(Recipe, cache::Compiled)>> = Parallel::default();
+    let cached = &*cache;
 
     chunks
         .par_iter_mut()
         .batching_strategy(BatchingStrategy::fixed(1))
         .for_each_init(
-            || queue.borrow_local_mut(),
-            |out, (entity, chunk, mut chunk_culling, mut rendered, is_pickable, parent, edge)| {
+            || (queue.borrow_local_mut(), compiled.borrow_local_mut()),
+            |(out, new_recipes), (entity, chunk, mut chunk_culling, mut rendered, is_pickable, parent, edge)| {
                 let mut meshes = TilesetMeshesMap::default();
+                // Composite recipes first meshed in this chunk, which go into
+                // the cache after this run.
+                let mut made_here: HashMap<Recipe, cache::Compiled> = HashMap::default();
                 let world = parent.and_then(|parent| worlds.get(parent.parent()).ok());
                 if let Some(edge) = edge {
                     // The block writer caches culling against the data world.
@@ -198,16 +231,32 @@ pub(super) fn remesh_chunks(
                             }
 
                             if block.is_composite() {
-                                let parts: Vec<_> = chunk
-                                    .composition(state)
-                                    .unwrap_or_default()
+                                let composition = chunk.composition(state).unwrap_or_default();
+                                let parts: Vec<_> = composition
                                     .iter()
                                     .filter_map(|(part, state)| Some((blocks.get(part)?, *state)))
                                     .collect();
-                                for (tileset, part) in
-                                    mesh_composite(&parts, culling, pos.as_vec3())
-                                {
-                                    meshes.get(tileset).append(&part, Transform::IDENTITY);
+                                let at = Transform::from_translation(pos.as_vec3());
+                                let mut append = |compiled: &cache::Compiled| {
+                                    for (index, mesh) in compiled {
+                                        if let Some(tileset) = parts[*index].0.model().tileset() {
+                                            meshes.get(tileset).append(mesh, at);
+                                        }
+                                    }
+                                };
+                                // Only cache cells whose parts have all loaded.
+                                if use_cache && parts.len() == composition.len() {
+                                    let recipe = Recipe::new(composition, culling);
+                                    if let Some(hit) = cached.get(&recipe) {
+                                        append(hit);
+                                    } else {
+                                        let made = made_here
+                                            .entry(recipe)
+                                            .or_insert_with(|| mesh_composite(&parts, culling));
+                                        append(made);
+                                    }
+                                } else {
+                                    append(&mesh_composite(&parts, culling));
                                 }
                                 continue;
                             }
@@ -222,6 +271,7 @@ pub(super) fn remesh_chunks(
                     }
                 }
 
+                new_recipes.extend(made_here);
                 meshes.map.retain(|_, mesh| !mesh.indices().is_empty());
 
                 rendered
@@ -260,6 +310,8 @@ pub(super) fn remesh_chunks(
             },
         );
 
+    cache.insert(cache_settings, compiled.drain());
+
     for (entity, mesh) in queue.drain() {
         commands
             .entity(entity)
@@ -290,26 +342,23 @@ impl TilesetMeshesMap {
     }
 }
 
-/// Meshes the parts of a composite cell at `origin`, each with the cell's
-/// culling, and returns each part's mesh with its tileset. Parts listed later
+/// Meshes the parts of a composite cell at the origin, each with the cell's
+/// culling, and returns each part's mesh with its index. Parts listed later
 /// are drawn over earlier ones: where a later part has a face in the same
 /// plane as an earlier part's face, facing the same way, the earlier part's
 /// face is cut away under it, so the two never fight over which is in front.
 /// The parts then get vertices wherever another part's corner lies inside one
 /// of their edges, so the cuts leave no cracks. Parts without a tileset are
 /// left out.
-fn mesh_composite<'a>(
-    parts: &[(&'a Block, u16)],
-    culling: Culling,
-    origin: Vec3,
-) -> Vec<(&'a Handle<Tileset>, TerrainMesh)> {
+fn mesh_composite(parts: &[(&Block, u16)], culling: Culling) -> cache::Compiled {
     let mut meshes: Vec<_> = parts
         .iter()
-        .filter_map(|&(block, state)| {
-            let tileset = block.model().tileset()?;
+        .enumerate()
+        .filter(|(_, (block, _))| block.model().tileset().is_some())
+        .map(|(index, &(block, state))| {
             let mut mesh = TerrainMesh::default();
-            block.append_mesh(state, culling, origin, &mut mesh);
-            Some((tileset, mesh))
+            block.append_mesh(state, culling, Vec3::ZERO, &mut mesh);
+            (index, mesh)
         })
         .collect();
     for later in 1 .. meshes.len() {
@@ -442,7 +491,7 @@ mod tests {
         .apply(0);
         let wall = slab.facing(wall, IVec3::Z);
         let mesh = |parts: &[(&Block, u16)]| -> Vec<TerrainMesh> {
-            mesh_composite(parts, Culling::empty(), Vec3::ZERO)
+            mesh_composite(parts, Culling::empty())
                 .into_iter()
                 .map(|(_, mesh)| mesh)
                 .collect()
@@ -535,6 +584,81 @@ mod tests {
         set(&mut app, middle, &composite, index);
         assert_eq!(culling(&app, chunk, bottom), Culling::POS_Y);
         assert_eq!(face_count(&app, chunk), 5 + 5 + 6);
+    }
+
+    #[test]
+    fn cached_composites_mesh_like_fresh_ones() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::BlockRotation;
+        use bones_cubed_block::shape::{ShapeKind, ShapeProperties, Slab};
+
+        let positions = |capacity| {
+            let (mut app, parent, air, solid) = setup();
+            app.insert_resource(CompositeCacheSettings {
+                capacity,
+                keep: CacheKeep::Latest,
+            });
+            let BlockModel::Cube(cube) = cube_model() else {
+                unreachable!()
+            };
+            let mut blocks = app.world_mut().resource_mut::<Assets<Block>>();
+            let slab = blocks.add(
+                Block::new("Slab", BlockModel::Shape(ShapeKind::Slab, cube))
+                    .with_rotation(BlockRotation::Full),
+            );
+            let composite = blocks.add(Block::new("Composite", BlockModel::Composite));
+            let floor = ShapeProperties::Slab(Slab::default()).apply(0);
+            let wall = ShapeProperties::Slab(Slab {
+                height: 1,
+                centered: false,
+            })
+            .apply(0);
+            let wall = app
+                .world()
+                .resource::<Assets<Block>>()
+                .get(&slab)
+                .unwrap()
+                .facing(wall, IVec3::Z);
+            let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
+            chunk.set_block_unchecked(LocalPos::new(0, 0, 0), &solid);
+            let index = chunk
+                .add_composition(vec![(slab.clone(), floor), (slab, wall)])
+                .unwrap();
+            // Three cells with the same parts and culling, so the second and
+            // third come from the cache.
+            for x in [3, 6, 9] {
+                chunk.set_block_with_state_unchecked(LocalPos::new(x, 2, 2), &composite, index);
+            }
+            let entity = app
+                .world_mut()
+                .spawn((chunk, RenderedChunk::default(), ChildOf(parent)))
+                .id();
+            app.update();
+            let world = app.world();
+            let sub_meshes = world
+                .get::<RenderedChunk>(entity)
+                .unwrap()
+                .get_child_sub_meshes();
+            let mesh = &world
+                .get::<Mesh3d>(*sub_meshes.values().next().unwrap())
+                .unwrap()
+                .0;
+            let mesh = world.resource::<Assets<Mesh>>().get(mesh).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                unreachable!()
+            };
+            let mut positions: Vec<[i32; 3]> = positions
+                .iter()
+                .map(|p| p.map(|v| (v * 64.0).round() as i32))
+                .collect();
+            positions.sort();
+            positions
+        };
+        let fresh = positions(0);
+        assert!(!fresh.is_empty());
+        assert_eq!(positions(16), fresh);
     }
 
     #[test]

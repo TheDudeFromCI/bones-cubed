@@ -53,7 +53,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders before Bevy loads them. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
@@ -108,7 +108,11 @@ With `render` enabled, a block edit follows this path.
    (`TerrainMesh::slice_under`). `TerrainMesh::close_seams` then welds
    nearby vertices and splits every triangle with another part's corner
    inside one of its edges, so the cuts leave no T-junction cracks. The
-   parts are appended to their tilesets' meshes.
+   parts are appended to their tilesets' meshes. The meshes of each
+   composite recipe (its parts and culling) are kept in a cache local to
+   `remesh_chunks` and reused by later cells and runs, up to
+   `CompositeCacheSettings::capacity`; see
+   [Composite blocks](worlds-and-chunks.md#composite-blocks).
    Each tileset's mesh goes on a `ChunkSubMesh` child entity with
    `UseTileset`. The mesher despawns sub-meshes for tilesets that have no
    geometry in the chunk.

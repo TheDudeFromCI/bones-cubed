@@ -137,5 +137,9 @@ name = "house"
 required-features = ["render"]
 
 [[example]]
+name = "composite_stress"
+required-features = ["render"]
+
+[[example]]
 name = "headless_server"
 required-features = ["sqlite"]

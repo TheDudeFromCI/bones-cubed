@@ -185,6 +185,22 @@ shows on top. Faces count as in the same plane when they are within a
 thousandth of a block of it. Parts are only cut against other parts of the
 same cell.
 
+Meshing a composite cell costs far more than meshing a plain block, so the
+mesher keeps the meshes it builds for reuse. A cached mesh is found by its
+recipe: the parts, as block asset IDs and states, and the cell's culling. A
+cell with the same recipe, in any chunk, uses the cached mesh. The
+`CompositeCacheSettings` resource from `bones_cubed::world::remesh` sets how
+many recipes are kept:
+
+| Field | Default | Description |
+| ----- | ------- | ----------- |
+| `capacity` | `1024` | The most recipes to keep. `0` turns the cache off. |
+| `keep` | `CacheKeep::Latest` | Which recipes stay when there are more: `CacheKeep::Latest` keeps those used most recently, `CacheKeep::MostComplex` those whose meshes have the most triangles. |
+
+The cache forgets everything when a block asset changes or is removed.
+`cargo run --release --example composite_stress` measures the mesher with
+1024 composite blocks in one chunk.
+
 | API | Description |
 | --- | ----------- |
 | `BChunk::compositions()` | The chunk's list, indexed by composite block states. |
