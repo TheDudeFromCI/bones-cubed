@@ -3,6 +3,12 @@ Pack(
     version: "1.0.0",
     description: "Slab, ramp and edge blocks for building a small house",
     blocks: [
+        "<block:house:brick>",
+        "<block:house:brick#ramp>",
+        "<block:house:brick#slab>",
+        "<block:house:brick#edge>",
+        "<block:house:brick#corner>",
+        "<block:house:brick#stairs>",
         "<block:house:brick_gable>",
         "<block:house:brick_wall>",
         "<block:house:carpet>",

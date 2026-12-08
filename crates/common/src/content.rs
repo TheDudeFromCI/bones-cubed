@@ -43,12 +43,14 @@ impl fmt::Display for ContentKind {
     }
 }
 
-/// An asset identifier written as `<kind:pack:path>`.
+/// An asset identifier written as `<kind:pack:path>`, with an optional
+/// `#label` after the path for block sub-assets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentId {
     kind: ContentKind,
     pack: Box<str>,
     path: Box<str>,
+    label: Option<Box<str>>,
 }
 
 impl ContentId {
@@ -65,12 +67,21 @@ impl ContentId {
         &self.path
     }
 
+    /// The label of the sub-asset, if specified.
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
     pub fn asset_path(&self) -> AssetPath<'static> {
         let (_, folder, extension) = self.kind.layout();
-        AssetPath::from(format!(
+        let path = AssetPath::from(format!(
             "{}/{}/{}.{}",
             self.pack, folder, self.path, extension
-        ))
+        ));
+        match self.label() {
+            Some(label) => path.with_label(label.to_owned()),
+            None => path,
+        }
     }
 
     /// Resolves a reference in the same asset source as the file being loaded.
@@ -115,6 +126,13 @@ impl FromStr for ContentId {
             .into_iter()
             .find(|candidate| candidate.layout().0 == kind)
             .ok_or_else(malformed)?;
+        let (path, label) = match path.split_once('#') {
+            Some((path, label)) if kind == ContentKind::Block && valid_segment(label) => {
+                (path, Some(label.into()))
+            }
+            Some(_) => return Err(malformed()),
+            None => (path, None),
+        };
         if !valid_segment(pack) || !path.split('/').all(valid_segment) {
             return Err(malformed());
         }
@@ -122,13 +140,18 @@ impl FromStr for ContentId {
             kind,
             pack: pack.into(),
             path: path.into(),
+            label,
         })
     }
 }
 
 impl fmt::Display for ContentId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<{}:{}:{}>", self.kind, self.pack, self.path)
+        write!(f, "<{}:{}:{}", self.kind, self.pack, self.path)?;
+        if let Some(label) = self.label() {
+            write!(f, "#{label}")?;
+        }
+        f.write_str(">")
     }
 }
 
@@ -178,6 +201,24 @@ mod tests {
     }
 
     #[test]
+    fn block_labels_round_trip_and_resolve() {
+        let value = "<block:house:interior/brick#stairs>";
+        let id: ContentId = value.parse().unwrap();
+        assert_eq!(id.path(), "interior/brick");
+        assert_eq!(id.label(), Some("stairs"));
+        assert_eq!(id.to_string(), value);
+        assert_eq!(
+            id.asset_path().to_string(),
+            "house/blocks/interior/brick.block#stairs"
+        );
+        assert_ne!(id, "<block:house:interior/brick>".parse().unwrap());
+        assert_eq!(
+            ron::from_str::<ContentId>(&ron::to_string(&id).unwrap()).unwrap(),
+            id
+        );
+    }
+
+    #[test]
     fn malformed_ids_fail() {
         for value in [
             "block:pack:dirt",
@@ -189,7 +230,12 @@ mod tests {
             "<block:pack:../dirt>",
             "<block:pack:/dirt>",
             "<block:pack:dirt/>",
-            "<block:pack:dirt#label>",
+            "<block:pack:dirt#>",
+            "<block:pack:#slab>",
+            "<block:pack:dirt#ramp#slab>",
+            "<block:pack:../dirt#slab>",
+            "<block:pack:dirt#../slab>",
+            "<actor:pack:thing#slab>",
             "<block:pack:other:dirt>",
             "<block:pack:a//b>",
             "<block:pack:a\\b>",

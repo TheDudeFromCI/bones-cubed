@@ -29,6 +29,8 @@ References inside `.pack`, `.block`, `.actor` and `.tiles` files use
 `<kind:pack:path>` strings. The path is relative to the kind's folder,
 without the extension and with `/` between segments. For example,
 `<block:terrain:dirt>` resolves to `terrain/blocks/dirt.block`.
+Block IDs can include a sub-asset label. For example, `<block:house:brick#ramp>`
+resolves to `house/blocks/brick.block#ramp`.
 `ContentId` and `ContentKind` are in `bones_cubed::common`. For direct
 `AssetServer` calls, pass the resolved asset path.
 
@@ -105,7 +107,7 @@ Block(
         tileset: "<tileset:terrain:overworld/overworld>",
         top:    (tile: "grass"),
         bottom: (tile: "dirt"),
-        north:  (tile: "grass_side", rotation: "90"),
+        north:  (tile: "grass_side", rotation: r#90),
         east:   (tile: "grass_side", mirror_x: true),
         south:  (tile: "grass_side"),
         west:   (tile: "grass_side"),
@@ -178,28 +180,77 @@ and Z axes. In a mirrored state, local X points the other way.
 | -------- | ----------- |
 | `Empty`  | No geometry. Use it for air. Never culls neighbouring faces. |
 | `Cube(...)` | A full unit cube with one tile per face. Fully occludes neighbouring faces. |
+| `Generic(...)` | A `Cube` and five [shape variants](#generic-blocks) that share its tiles. |
 | `Custom(...)` | A static Blockbench shape baked into its tileset's chunk mesh. Its faces remain visible to the mesher regardless of neighboring blocks, and it leaves neighboring faces intact. |
 | `Slab(...)`, `Ramp(...)`, `Edge(...)`, `Corner(...)`, `Stairs(...)` | A [shape](#shapes) sized by each instance's state. Takes the same fields as `Cube`. Occludes a neighbouring face only where the shape covers that whole face. |
 | `Composite` | Several blocks in one cell. Only the built-in `<block:bones3:composite>` needs it. See [Composite blocks](worlds-and-chunks.md#composite-blocks). |
 
 ### Cube faces
 
-Each of `top`, `bottom`, `north`, `south`, `east` and `west` takes:
+`Cube`, `Generic`, and the shape models take a `tileset` content ID and
+textures for `top`, `bottom`, `north`, `south`, `east`, and `west`. Set `all`
+to supply a texture for every unspecified face. A specific face replaces
+the entire `all` entry for that face. Without `all`, provide all six faces.
+
+Each face and `all` use the same texture fields.
 
 | Field      | Default | Description |
 | ---------- | ------- | ----------- |
 | `tile`     | —       | Tile name in the cube's `tileset`. An unknown name is a load error. |
-| `rotation` | `"0"`   | Clockwise texture rotation: `"0"`, `"90"`, `"180"` or `"270"` (strings). |
+| `rotation` | `r#0`   | Clockwise texture rotation in degrees. Use `r#0`, `r#90`, `r#180`, or `r#270`. |
 | `mirror_x` | `false` | Mirror the texture horizontally. |
 | `mirror_y` | `false` | Mirror the texture vertically. |
 
 Directions: **north = +Z**, **south = −Z**, **east = +X**, **west = −X**,
 **top = +Y**, **bottom = −Y**.
 
+### Generic blocks
+
+The sample house pack defines a cube and five shapes in
+`assets/house/blocks/brick.block`.
+
+```ron
+Block(
+    name: "Brick",
+    allow_rotation: full,
+    model: Generic(
+        tileset: "<tileset:house:interior/interior>",
+        all: (tile: "brick"),
+    ),
+)
+```
+
+The cube is the main asset. Each shape is a labeled block asset. The cube
+and all five shapes use the file's `allow_rotation`, `solid`, and `properties`.
+
+| Display name | Model | Content ID |
+| ------------ | ----- | ---------- |
+| Brick | `Cube` | `<block:house:brick>` |
+| Brick Ramp | `Ramp` | `<block:house:brick#ramp>` |
+| Brick Slab | `Slab` | `<block:house:brick#slab>` |
+| Brick Edge | `Edge` | `<block:house:brick#edge>` |
+| Brick Corner | `Corner` | `<block:house:brick#corner>` |
+| Brick Stairs | `Stairs` | `<block:house:brick#stairs>` |
+
+List each ID you want to expose in the pack's `blocks` list. The editor adds
+the listed blocks to the palette. Saved worlds and schematic palettes use the
+same IDs, including the `#` and label for shapes.
+
+Use the path with its label to load a shape directly from Rust.
+
+```rust
+use bevy::prelude::{AssetServer, Handle};
+use bones_cubed::block::asset::Block;
+
+fn load_ramp(assets: &AssetServer) -> Handle<Block> {
+    assets.load("house/blocks/brick.block#ramp")
+}
+```
+
 ### Shapes
 
-A shape model is textured like a cube: it takes `tileset` and the six face
-fields. Each face of the shape shows the part of the matching cube face's
+A shape model takes the same [texture fields](#cube-faces) as a cube. Each
+face of the shape shows the part of the matching cube face's
 tile that a full cube would show at the same spot. The shape's local face
 selects the tile, and its placed orientation determines the UV axes, so
 side textures face upright by default. A ramp's slope uses the `top` tile.

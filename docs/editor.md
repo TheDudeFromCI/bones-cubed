@@ -106,6 +106,9 @@ display name in a tooltip, or click it to select the entry. The search box
 filters by name or pack. Empty blocks, such as air, and dynamic actors are
 not listed.
 
+The sample house pack lists Brick and five [shape variants](assets.md#generic-blocks).
+Each variant has its own icon and can be selected and placed like other blocks.
+
 | Tool | Left click or drag |
 | ---- | ------------------ |
 | **Place** | Places the selected block or fixed actor against the face under the pointer. |

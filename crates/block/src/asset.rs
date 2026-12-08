@@ -13,7 +13,7 @@ use bones_cubed_common::ContentKind;
 use bones_cubed_common::mesh::TerrainMesh;
 use ron::extensions::Extensions;
 
-use crate::filelayout::{BlockFileLayout, BlockModelLayout};
+use crate::filelayout::{BlockFileLayout, BlockModelLayout, CubePropertiesLayout};
 #[cfg(feature = "render")]
 use crate::models;
 use crate::models::BlockModel;
@@ -32,6 +32,7 @@ pub struct Block {
 
     /// The model for this block type, which determines how it is rendered and
     /// culled.
+    #[cfg_attr(feature = "render", dependency)]
     model: BlockModel,
 
     rotation: BlockRotation,
@@ -230,30 +231,18 @@ impl AssetLoader for BlockAssetLoader {
             .with_default_extension(Extensions::UNWRAP_VARIANT_NEWTYPES)
             .from_bytes(&bytes)?;
 
-        let shape = match layout.model.into_shape() {
-            #[cfg(feature = "render")]
-            Ok((kind, properties)) => match models::cube::load(properties, ctx).await? {
-                BlockModel::Cube(properties) => BlockModel::Shape(kind, properties),
-                _ => unreachable!("cube::load returns a cube model"),
-            },
-            #[cfg(not(feature = "render"))]
-            Ok((kind, properties)) => {
-                properties.tileset.resolve(ctx, ContentKind::Tileset)?;
-                BlockModel::Shape(kind)
-            }
-            Err(BlockModelLayout::Composite) => BlockModel::Composite,
+        let generic = matches!(layout.model, BlockModelLayout::Generic(_));
+        let model = match layout.model.into_shape() {
+            Ok((kind, properties)) => load_cube(properties, Some(kind), ctx).await?,
             Err(model) => match model {
                 BlockModelLayout::Empty => BlockModel::Empty,
-                #[cfg(feature = "render")]
-                BlockModelLayout::Cube(properties) => models::cube::load(properties, ctx).await?,
+                BlockModelLayout::Composite => BlockModel::Composite,
+                BlockModelLayout::Cube(properties) | BlockModelLayout::Generic(properties) => {
+                    load_cube(properties, None, ctx).await?
+                }
                 #[cfg(feature = "render")]
                 BlockModelLayout::Custom(properties) => {
                     models::custom::load(properties, ctx).await?
-                }
-                #[cfg(not(feature = "render"))]
-                BlockModelLayout::Cube(properties) => {
-                    properties.tileset.resolve(ctx, ContentKind::Tileset)?;
-                    BlockModel::Cube()
                 }
                 #[cfg(not(feature = "render"))]
                 BlockModelLayout::Custom(properties) => {
@@ -261,21 +250,65 @@ impl AssetLoader for BlockAssetLoader {
                     properties.model.resolve(ctx, ContentKind::Model)?;
                     BlockModel::Custom()
                 }
-                _ => unreachable!("shapes and composites are handled above"),
+                _ => unreachable!("shapes are handled above"),
             },
         };
 
         info!("Loaded block asset '{}' from {:?}", layout.name, ctx.path());
 
-        let mut block = Block::new(layout.name, shape).with_rotation(layout.allow_rotation);
+        let mut block = Block::new(layout.name, model).with_rotation(layout.allow_rotation);
         block.solid = layout.solid.unwrap_or(block.solid);
         block.properties = layout.properties.into_iter().collect();
+        if generic {
+            #[cfg(feature = "render")]
+            let BlockModel::Cube(properties) = &block.model else {
+                unreachable!("a generic block's main asset is a cube");
+            };
+            for kind in ShapeKind::ALL {
+                let label = kind.name();
+                let (initial, rest) = label.split_at(1);
+                let shape = Block {
+                    name: format!("{} {}{rest}", block.name(), initial.to_ascii_uppercase()).into(),
+                    model: BlockModel::Shape(
+                        kind,
+                        #[cfg(feature = "render")]
+                        properties.clone(),
+                    ),
+                    rotation: block.rotation,
+                    solid: block.solid,
+                    properties: block.properties.clone(),
+                };
+                ctx.add_labeled_asset(label, shape);
+            }
+        }
         Ok(block)
     }
 
     fn extensions(&self) -> &[&str] {
         &["block"]
     }
+}
+
+async fn load_cube(
+    properties: CubePropertiesLayout,
+    shape: Option<ShapeKind>,
+    ctx: &mut LoadContext<'_>,
+) -> Result<BlockModel, BlockLoaderError> {
+    #[cfg(feature = "render")]
+    let properties = models::cube::load(properties, ctx).await?;
+    #[cfg(not(feature = "render"))]
+    properties.tileset.resolve(ctx, ContentKind::Tileset)?;
+    Ok(match shape {
+        Some(kind) => BlockModel::Shape(
+            kind,
+            #[cfg(feature = "render")]
+            properties,
+        ),
+        None => BlockModel::Cube(
+            #[cfg(feature = "render")]
+            properties,
+        ),
+    })
 }
 
 /// Errors that can occur during block asset loading.
@@ -328,4 +361,124 @@ pub enum BlockLoaderError {
     /// An error occurred while resolving a content ID from the block file.
     #[error("Content reference error: {0}")]
     PathError(#[from] ContentIdError),
+}
+
+#[cfg(all(test, feature = "render"))]
+mod tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use bevy::asset::AssetPlugin;
+    use bevy::asset::io::memory::{Dir, MemoryAssetReader};
+    use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
+    use bevy::image::{CompressedImageFormats, ImageLoader};
+    use bones_cubed_tileset::{Tileset, TilesetPlugin};
+
+    use super::*;
+
+    #[test]
+    fn generic_loader_shares_textures_and_metadata_across_six_assets() {
+        let root = Dir::default();
+        root.insert_asset_text(
+            Path::new("test/blocks/stone.block"),
+            r#"Block(
+                name: "Stone",
+                solid: false,
+                allow_rotation: full,
+                properties: { "surface": "stone" },
+                model: Generic(
+                    tileset: "<tileset:test:stone>",
+                    all: (tile: "stone", mirror_y: true),
+                    top: (tile: "cap", rotation: r#90),
+                ),
+            )"#,
+        );
+        root.insert_asset_text(
+            Path::new("test/tilesets/stone.tiles"),
+            r#"Tileset(
+            name: "Stone", size: 16,
+            tiles: [(name: "stone", texture: "<texture:test:stone>"),
+                    (name: "cap", texture: "<texture:test:stone>")],
+        )"#,
+        );
+        root.insert_asset(
+            Path::new("test/textures/stone.png"),
+            include_bytes!("../../../assets/house/textures/interior/brick.png").as_slice(),
+        );
+
+        let mut app = App::new();
+        app.register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(move || Box::new(MemoryAssetReader { root: root.clone() })),
+        )
+        .add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+        .add_plugins(TilesetPlugin)
+        .init_asset::<Block>()
+        .init_asset_loader::<BlockAssetLoader>();
+
+        let server = app.world().resource::<AssetServer>().clone();
+        let cases = [
+            ("#ramp", "Stone Ramp", Some(ShapeKind::Ramp)),
+            ("#slab", "Stone Slab", Some(ShapeKind::Slab)),
+            ("#edge", "Stone Edge", Some(ShapeKind::Edge)),
+            ("#corner", "Stone Corner", Some(ShapeKind::Corner)),
+            ("#stairs", "Stone Stairs", Some(ShapeKind::Stairs)),
+            ("", "Stone", None),
+        ];
+        // A direct request for a shape must load and wait for its textures.
+        let ramp: Handle<Block> = server.load("test/blocks/stone.block#ramp");
+        let start = Instant::now();
+        while !server.is_loaded_with_dependencies(ramp.id()) {
+            app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Ramp did not load: {:?}",
+                server.get_load_states(ramp.id())
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let tileset = server.load::<Tileset>("test/tilesets/stone.tiles");
+        assert!(server.is_loaded_with_dependencies(tileset.id()));
+
+        let handles = cases
+            .map(|(suffix, ..)| server.load::<Block>(format!("test/blocks/stone.block{suffix}")));
+        while !handles
+            .iter()
+            .all(|handle| server.is_loaded_with_dependencies(handle.id()))
+        {
+            app.update();
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "Generic blocks did not load"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let assets = app.world().resource::<Assets<Block>>();
+        for ((_, name, kind), handle) in cases.into_iter().zip(handles) {
+            let block = assets.get(&handle).unwrap();
+            assert_eq!(block.name(), name);
+            assert_eq!(block.shape_kind(), kind);
+            assert_eq!(block.rotation(), BlockRotation::Full);
+            assert!(!block.is_solid());
+            assert_eq!(block.get_property("surface"), Some("stone"));
+            let (BlockModel::Cube(faces) | BlockModel::Shape(_, faces)) = block.model() else {
+                panic!("expected a cube or shape");
+            };
+            assert_eq!(faces.tileset, tileset);
+            assert_eq!(faces.top_face.texture_layer, 1);
+            assert!((faces.top_face.rotation.matrix * Vec2::X).abs_diff_eq(Vec2::Y, 1e-6));
+            for face in [
+                faces.bottom_face,
+                faces.north_face,
+                faces.south_face,
+                faces.east_face,
+                faces.west_face,
+            ] {
+                assert_eq!(face.texture_layer, 0);
+                assert_eq!(face.rotation.matrix * Vec2::Y, Vec2::NEG_Y);
+            }
+        }
+    }
 }
