@@ -51,7 +51,7 @@ fn pillar(stone: &Handle<Block>, air: Handle<Block>) -> Schematic {
 | `palette` | The blocks cells point to. It can hold blocks no cell uses any more. |
 | `compositions`, `composition`, `add_composition` | The schematic's own list of [compositions](worlds-and-chunks.md#composite-blocks). A cell holding `<block:bones3:composite>` shows the composition its state points to. `add_composition` reuses an equal entry and returns `None` when the list has 65536 entries. |
 | `actors`, `push_actor`, `remove_actor` | The actor constructors. `push_actor` refuses a footprint that is empty or not inside the box. |
-| `rotated(quarter_turns)` | A turned copy. See [Rotating and mirroring](#rotating-and-mirroring). |
+| `rotated(quarter_turns, &blocks)` | A turned copy. See [Rotating and mirroring](#rotating-and-mirroring). |
 | `mirrored(axis)` | A mirrored copy along an `Axis` from `bones_cubed::edit::shape`. |
 | `register_fixed_actors` | Registers the constructors' actors in `FixedActorTypes`. See [Fixed actors](#fixed-actors). |
 | `to_file`, `from_file` | Convert to and from `SchematicFile`. See [Files](#files). |
@@ -134,10 +134,12 @@ uses the same rules.
 
 An `ActorConstructor` has an `anchor` (the minimum corner of the footprint,
 from the schematic's minimum corner), the `size` of the footprint when the
-schematic was made, and the `actor` definition handle.
+schematic was made, the `actor` definition handle, and its `rotation` relative
+to that definition.
 
-Pasting places each actor with the marker block and size it is registered
-with in `FixedActorTypes`, through `EditWriter::place_fixed_actor`. So:
+Pasting uses the registered marker block and applies the saved rotation to
+the actor's current registered size through
+`EditWriter::place_rotated_fixed_actor`.
 
 - An actor that is not registered is skipped with a warning. Actors of a
   loaded pack are registered by `Pack::resolve_placement`. For others, call
@@ -185,21 +187,20 @@ fn copy(worlds: Query<Entity, With<BWorld>>, capture: SchematicCapture) {
 
 ## Rotating and mirroring
 
-`rotated(quarter_turns)` turns the schematic around +Y. A positive turn is
-counterclockwise seen from above: east (+X) turns to north (+Z). A turn swaps
-the X and Z sizes. Any number of turns is allowed; `rotated(-1)` equals
-`rotated(3)`.
+`rotated(quarter_turns, &blocks)` turns the schematic horizontally. A
+positive turn takes east (+X) to north (+Z). An odd number of turns swaps
+the X and Z dimensions. Pass the loaded `Assets<Block>` so
+`Block::rotate_around` can turn each block according to its rotation mode.
+Unavailable block assets keep their stored state. A composite block keeps
+its state, and the parts of its composition turn instead.
 
-Fixed actors cannot rotate in a world, so a turned constructor keeps its
-size and moves to the center of its turned footprint, clamped inside the
-box. A constructor that no longer fits, such as a 4×1×1 actor in a schematic
-turned to 1 cell wide, is left out.
+A fixed actor turns by the same amount and its anchor moves to the
+minimum corner of the rotated footprint.
 
 `mirrored(axis)` moves the cell at `x` to `size.x - 1 - x` for `Axis::X`,
-and likewise for Y and Z. Constructors move with their footprints.
-
-Each block state moves with its cell and keeps its stored orientation. The
-parts of compositions keep theirs too.
+and likewise for Y and Z. Blocks and fixed actors keep their orientation
+during a mirror, and actors move with their footprints. The parts of
+compositions keep theirs too.
 
 ## Files
 
@@ -260,7 +261,7 @@ A file starts with a header that is not compressed:
 | Bytes | Content |
 | ----- | ------- |
 | 8 | Magic bytes `B3SCHEM\0` (`format::MAGIC`). |
-| 2 | Format version, `u16` little-endian. This version writes `3` (`format::FORMAT_VERSION`). |
+| 2 | Format version, `u16` little-endian. This version writes `4` (`format::FORMAT_VERSION`). |
 
 The rest of the file is a zlib stream. Once decompressed, it holds, with
 every number little-endian and every string a `u32` byte length followed by
@@ -273,13 +274,13 @@ UTF-8:
 | Palette | `u32` count (1 to 65536), then a block content ID string and a `u16` block state per entry. Version 1 has only the content ID and loads with state `0`. |
 | Cells | One palette index per cell, in cell order: `u8` if the palette has 256 entries or fewer, else `u16`. |
 | Markers | One `u8` per cell, in cell order: `0` none, `1` `any`, `2` `any_solid`, `3` `any_non_solid`, `4` `any_non_air`. |
-| Actors | `u32` count, then per actor: anchor (3 × `u32`), size (3 × `u32`), actor content ID string. |
-| Compositions | Version 3 and later. `u32` count, then per composition a `u32` part count and one `u16` palette index per part. Palette entries can exist only for parts. |
+| Actors | `u32` count, then per actor the anchor (3 × `u32`), size (3 × `u32`), actor content ID string, and rotation (one `u8` from 0 to 3). Versions 1 and 2 omit actor rotations and load them with zero quarter turns. |
+| Compositions | Version 4 and later. `u32` count, then per composition a `u32` part count and one `u16` palette index per part. Palette entries can exist only for parts. |
 
 Readers check that cell and part indices are inside the palette, that palette IDs are
 blocks and actor IDs are actors, that every footprint is inside the box, and
-that every ID's pack is in the manifest. An unknown marker code or trailing
-data is an error. A decompressed body over 256 MiB is refused.
+that every ID's pack is in the manifest. Unknown marker and rotation codes
+or trailing data cause an error. A decompressed body over 256 MiB is refused.
 
 New markers or fields will raise the format version. A reader refuses files
 newer than it knows, and keeps reading older versions.

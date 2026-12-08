@@ -43,7 +43,7 @@ use bones_cubed::sqlite::{
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::deletion::MarkedForDeletion;
-use bones_cubed::world::fixed_actor::FixedActorTypes;
+use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
@@ -360,12 +360,13 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
             )>,
                   worlds: Query<&BWorld>,
                   mut chunks: BChunkWriter| {
-                chunks.try_place_fixed_actor(
+                chunks.try_place_rotated_fixed_actor(
                     worlds.get(parent).unwrap(),
                     anchor,
                     &marker,
                     &air,
                     uuid,
+                    FixedActorRotation::Left,
                 )
             },
             (parent, marker, air.clone(), fixed_uuid),
@@ -508,6 +509,11 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         ]
     );
     let fixed = base.get_fixed_actor(anchor.local_pos()).unwrap();
+    assert_eq!(
+        ecs.get::<FixedActor>(fixed).unwrap().rotation(),
+        FixedActorRotation::Left
+    );
+    assert!((ecs.get::<Transform>(fixed).unwrap().rotation * Vec3::X).abs_diff_eq(Vec3::Z, 0.0001));
     assert_eq!(
         ecs.get::<BChunk>(top).unwrap().get_fixed_actor(border),
         Some(fixed)
@@ -1624,6 +1630,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
          DROP TABLE world_settings;
          ALTER TABLE chunks DROP COLUMN block_states;
          ALTER TABLE chunks DROP COLUMN compositions;
+         ALTER TABLE actors DROP COLUMN fixed_turn;
          ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
          UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
          PRAGMA user_version = 1;",
@@ -1642,7 +1649,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 5);
+    assert_eq!(migrated_version, 6);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",

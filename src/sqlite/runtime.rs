@@ -38,7 +38,7 @@ use crate::common::{ContentId, ContentKind};
 use crate::world::builtin::BuiltinContent;
 use crate::world::chunk::BChunk;
 use crate::world::deletion::MarkedForDeletion;
-use crate::world::fixed_actor::{FixedActor, FixedActorTypes};
+use crate::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use crate::world::generator::WorldGenerators;
 use crate::world::pack::{ContentRegistry, Pack, version_is_compatible};
 use crate::world::param::BChunkWriter;
@@ -1461,6 +1461,7 @@ fn snapshot_actor(
         chunk,
         pose: pose(transform)?,
         anchor,
+        fixed_rotation: fixed.map_or(FixedActorRotation::None, |(_, actor)| actor.rotation()),
         id: content_id(registry, &actor.get::<ActorInstance>().unwrap().0)?,
         state: states.encode(&actor)?,
     })
@@ -1701,7 +1702,8 @@ pub(super) fn restore_fixed(
     let parent = ecs
         .get::<BWorld>(world)
         .ok_or(WorldFileError::MissingWorld(world))?;
-    if !footprint_chunks(fixed.anchor, fixed.size)?.all(|pos| parent.get_chunk(pos).is_some()) {
+    let size = fixed.row.fixed_rotation.size(fixed.size);
+    if !footprint_chunks(fixed.anchor, size)?.all(|pos| parent.get_chunk(pos).is_some()) {
         return Ok(None);
     }
     let definitions = ecs.resource::<Assets<Actor>>();
@@ -1732,6 +1734,7 @@ pub(super) fn restore_fixed(
                 marker,
                 fixed.replacement.clone(),
                 saved_uuid(&fixed.row),
+                fixed.row.fixed_rotation,
             ),
         )
         .map_err(|_| WorldFileError::MissingWorld(world))?;
@@ -1741,17 +1744,25 @@ pub(super) fn restore_fixed(
 }
 
 fn place_fixed(
-    In((world, anchor, marker, replacement, uuid)): In<(
+    In((world, anchor, marker, replacement, uuid, rotation)): In<(
         Entity,
         BlockPos,
         Handle<Block>,
         Handle<Block>,
         ActorUuid,
+        FixedActorRotation,
     )>,
     worlds: Query<&BWorld>,
     mut chunks: BChunkWriter,
 ) -> Option<Entity> {
-    chunks.try_place_fixed_actor(worlds.get(world).ok()?, anchor, &marker, &replacement, uuid)
+    chunks.try_place_rotated_fixed_actor(
+        worlds.get(world).ok()?,
+        anchor,
+        &marker,
+        &replacement,
+        uuid,
+        rotation,
+    )
 }
 
 fn pose(transform: Transform) -> Result<[f32; 10]> {

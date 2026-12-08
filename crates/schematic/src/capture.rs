@@ -89,6 +89,7 @@ impl SchematicCapture<'_, '_> {
         Some(ActorConstructor {
             anchor: (*anchor - *bounds.min()).as_uvec3(),
             size: fixed.size(),
+            rotation: fixed.rotation(),
             actor: self.fixed_types.actor(marker)?.clone(),
         })
     }

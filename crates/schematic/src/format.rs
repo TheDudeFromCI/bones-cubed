@@ -9,6 +9,7 @@ use std::io::{Read, Write};
 
 use bevy::math::UVec3;
 use bones_cubed_common::{ContentId, ContentKind};
+use bones_cubed_world::fixed_actor::FixedActorRotation;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -21,7 +22,7 @@ pub const MAGIC: &[u8; 8] = b"B3SCHEM\0";
 
 /// The format version this version of Bones³ writes. It reads this version
 /// and older ones.
-pub const FORMAT_VERSION: u16 = 3;
+pub const FORMAT_VERSION: u16 = 4;
 
 /// The file extension of schematics, without the dot.
 pub const EXTENSION: &str = "b3schem";
@@ -77,6 +78,8 @@ pub struct ActorConstructorData {
     pub size: UVec3,
     /// The actor's content ID.
     pub actor: ContentId,
+    /// The actor orientation relative to its definition.
+    pub rotation: FixedActorRotation,
 }
 
 /// A schematic as stored in a file.
@@ -203,6 +206,7 @@ impl SchematicFile {
                 put_u32(&mut body, axis);
             }
             put_str(&mut body, &actor.actor.to_string());
+            body.push(actor.rotation.turns());
         }
         put_len(&mut body, self.compositions.len());
         for parts in &self.compositions {
@@ -301,10 +305,19 @@ impl SchematicFile {
                 anchor,
                 size,
                 actor: reader.content_id()?,
+                rotation: if version >= 3 {
+                    let turns = reader.take(1)?[0];
+                    if turns > 3 {
+                        return Err(invalid(format!("unknown fixed actor rotation {turns}")));
+                    }
+                    FixedActorRotation::new(i32::from(turns))
+                } else {
+                    FixedActorRotation::None
+                },
             });
         }
         let mut compositions = Vec::new();
-        if version >= 3 {
+        if version >= 4 {
             let count = reader.u32()? as usize;
             if count > MAX_PALETTE {
                 return Err(invalid("too many compositions"));
@@ -435,6 +448,7 @@ mod tests {
                 anchor: UVec3::new(1, 0, 2),
                 size: UVec3::new(1, 2, 1),
                 actor: id("<actor:terrain:door>"),
+                rotation: FixedActorRotation::Right,
             }],
             compositions: vec![vec![0, (palette - 1) as u16]],
         }
@@ -471,6 +485,30 @@ mod tests {
         let file = SchematicFile::decode(&encoder.finish().unwrap()).unwrap();
         assert_eq!(file.palette, [id("<block:bones3:air>")]);
         assert_eq!(file.states, [0]);
+    }
+
+    #[test]
+    fn version_two_actors_load_with_default_rotation() {
+        let mut file = sample(3);
+        file.compositions.clear();
+        let bytes = file.encode().unwrap();
+        let mut body = Vec::new();
+        ZlibDecoder::new(&bytes[10 ..])
+            .read_to_end(&mut body)
+            .unwrap();
+        // Version 2 ends after the actor ID: drop the rotation and the
+        // composition count.
+        body.truncate(body.len() - 1 - 4);
+
+        let mut header = MAGIC.to_vec();
+        header.extend(2_u16.to_le_bytes());
+        let mut encoder = ZlibEncoder::new(header, Compression::default());
+        encoder.write_all(&body).unwrap();
+        file.actors[0].rotation = FixedActorRotation::None;
+        assert_eq!(
+            SchematicFile::decode(&encoder.finish().unwrap()).unwrap(),
+            file
+        );
     }
 
     #[test]
@@ -530,7 +568,8 @@ mod tests {
             .unwrap();
         // The compositions: a count, then one with a count and two parts.
         let compositions = 4 + 4 + 2 * 2;
-        let markers_start = body.len() - compositions - 4 - (12 + 4 + 20) - 24;
+        let actor_len = 6 * 4 + 4 + file.actors[0].actor.to_string().len() + 1;
+        let markers_start = body.len() - compositions - actor_len - 4 - file.cells.len();
         body[markers_start] = 9;
         let mut corrupt = bytes[.. 10].to_vec();
         let mut encoder = ZlibEncoder::new(&mut corrupt, Compression::default());

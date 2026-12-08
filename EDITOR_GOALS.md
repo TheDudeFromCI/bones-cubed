@@ -355,7 +355,7 @@ does not turn fixed actors; turned constructors are re-centered or dropped.
       whose parts are listed in the chunk (and schematic) header. Editor
       tools for each shape and for composites, with R / Shift+R / Ctrl+R to
       turn the block under the pointer.
-- [ ] Turn block states when a schematic or paste is rotated or mirrored.
+- [ ] Mirror block states when a schematic or paste is mirrored.
 
 ## Tests to add
 

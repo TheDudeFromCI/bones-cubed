@@ -57,6 +57,7 @@ impl AssetLoader for SchematicLoader {
                 Ok(ActorConstructor {
                     anchor: actor.anchor,
                     size: actor.size,
+                    rotation: actor.rotation,
                     actor: ctx.load(content_path(ctx, &actor.actor, ContentKind::Actor)?),
                 })
             })

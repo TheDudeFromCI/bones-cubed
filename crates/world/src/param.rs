@@ -9,7 +9,7 @@ use bones_cubed_block::models::culling::Culling;
 #[cfg(feature = "render")]
 use crate::chunk::BChunkCulling;
 use crate::chunk::{BChunk, Composition};
-use crate::fixed_actor::{FixedActorTypes, Footprint, spawn_fixed_actor};
+use crate::fixed_actor::{FixedActorRotation, FixedActorTypes, Footprint, spawn_fixed_actor};
 #[cfg(feature = "render")]
 use crate::pos::BlockFace;
 use crate::pos::{BlockPos, LocalPos};
@@ -240,8 +240,15 @@ impl<'w, 's> BChunkWriter<'w, 's> {
                 .is_ok_and(|mut chunk| chunk.try_place_block(pos.local_pos(), block, air));
         };
         let actor = actor.clone();
-        self.place_fixed_actor(world, pos, block, air, (&actor, size), ActorUuid::default())
-            .is_some()
+        self.place_fixed_actor(
+            world,
+            pos,
+            block,
+            air,
+            (&actor, size, FixedActorRotation::None),
+            ActorUuid::default(),
+        )
+        .is_some()
     }
 
     /// Reserves the cells of a registered fixed actor and returns its entity.
@@ -255,10 +262,23 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         air: &Handle<Block>,
         uuid: ActorUuid,
     ) -> Option<Entity> {
+        self.try_place_rotated_fixed_actor(world, pos, block, air, uuid, FixedActorRotation::None)
+    }
+
+    /// Places a fixed actor at the minimum corner of its rotated footprint.
+    pub fn try_place_rotated_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        pos: BlockPos,
+        block: &Handle<Block>,
+        air: &Handle<Block>,
+        uuid: ActorUuid,
+        rotation: FixedActorRotation,
+    ) -> Option<Entity> {
         let types = self.fixed_types.as_deref()?;
         let actor = types.actor(block)?.clone();
         let size = types.size(block)?;
-        self.place_fixed_actor(world, pos, block, air, (&actor, size), uuid)
+        self.place_fixed_actor(world, pos, block, air, (&actor, size, rotation), uuid)
     }
 
     fn place_fixed_actor(
@@ -267,13 +287,14 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         pos: BlockPos,
         block: &Handle<Block>,
         air: &Handle<Block>,
-        (actor, size): (&Handle<Actor>, UVec3),
+        (actor, size, rotation): (&Handle<Actor>, UVec3, FixedActorRotation),
         uuid: ActorUuid,
     ) -> Option<Entity> {
         let anchor_chunk = world.get_chunk(pos.chunk_pos())?;
         if block == air {
             return None;
         }
+        let size = rotation.size(size);
         let footprint = Footprint::plan(pos.0, size, air, |cell| {
             let cell = BlockPos::from(cell);
             let entity = world.get_chunk(cell.chunk_pos())?;
@@ -287,7 +308,7 @@ impl<'w, 's> BChunkWriter<'w, 's> {
             anchor_chunk,
             pos.local_pos(),
             actor,
-            size,
+            (size, rotation),
             Some(footprint),
             uuid,
         );
@@ -421,7 +442,7 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
                 self.chunk_entity,
                 pos,
                 actor,
-                size,
+                (size, FixedActorRotation::None),
                 Some(footprint),
                 ActorUuid::default(),
             );

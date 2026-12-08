@@ -261,6 +261,12 @@ Y and Z corner. All required chunks must exist and every occupied cell must
 contain the supplied air block. `BChunkWriterInner::try_place_block` places a
 footprint within one chunk.
 
+Use `BChunkWriter::try_place_rotated_fixed_actor` to reserve the footprint in
+a chosen `bones_cubed::world::fixed_actor::FixedActorRotation` orientation.
+The target is the minimum corner of the rotated footprint.
+`FixedActor::rotation` returns the orientation used at placement and
+`FixedActor::size` returns its occupied dimensions.
+
 Replacing or removing any occupied cell with either writer's `set_block`
 deletes the actor: it is despawned during sync with `MarkedForDeletion`, so
 an open `SqliteWorld` deletes its row. The other occupied cells, including
@@ -527,9 +533,10 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a version 1, 2, 3 or 4 world migrates it to version
-5, with existing blocks starting in state `0` and chunks without
-compositions.
+initialize it. Opening a world from versions 1 through 5 migrates it to
+version 6. Worlds from versions 1 through 3 load blocks with state `0`.
+Fixed actors in versions 1 through 4 load with zero footprint quarter
+turns. Chunks from versions 1 through 5 have no compositions.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose

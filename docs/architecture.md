@@ -117,8 +117,6 @@ With `render` enabled, a block edit follows this path.
 - A chunk's composition list only grows. Compositions no cell uses any more
   stay in it, and are saved with it, until the chunk is rebuilt. A chunk holds
   at most 65536 compositions.
-- Turning or mirroring a schematic moves cells but does not turn their block
-  states, so rotated blocks and shapes keep their stored orientation.
 - There is no greedy meshing. Each visible cube face contributes one quad.
 - Each edit queue runs at most one edit, undo or redo per frame, so commands
   from fixed actor edits apply before the next one. Chunk edits use the same
@@ -127,11 +125,8 @@ With `render` enabled, a block edit follows this path.
   fixed actors with a footprint in the chunk.
 - Undo entries keep every changed cell in memory (6 bytes per cell, plus a
   palette per chunk) until they fall out of the history.
-- Schematics cannot rotate fixed actors. A turned schematic keeps each
-  actor's size and moves it to the center of its turned footprint, and
-  drops actors that no longer fit.
-- Undoing a fixed actor removal restores its blocks and `ActorUuid`, not its
-  other components such as actor state.
+- Undoing a fixed actor removal restores its footprint, orientation and
+  `ActorUuid`. Gameplay state is discarded with the removed instance.
 - World generators run on the main thread, in `Last`, when
   `SqliteWorld::request_chunk` creates a chunk.
 - In an open SQLite world, despawning a chunk directly discards its unsaved
@@ -173,18 +168,18 @@ chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 5. The version also appears in `PRAGMA user_version`. Versions 1 through 4 are migrated when they open. |
+| `meta` | Single row with format version 6. The version also appears in `PRAGMA user_version`. Versions 1 through 5 migrate when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
-| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 5) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
-| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, and a JSON object of registered gameplay state. |
+| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 6) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
+| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, and a JSON object of registered gameplay state. |
 
 The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load
 query uses equality on all three columns. Fixed actor markers are rebuilt
-from actor definitions and anchors as their footprint chunks become
-available. Chunk palettes use content IDs through the catalog and contain
+from actor definitions, anchors and orientations as their footprint chunks
+become available. Chunk palettes use content IDs through the catalog and contain
 no runtime block indices. Each chunk load reads only the catalog entries for
 that chunk's palette. It uses the missing content found during open to handle
 forced substitutions and deletions.

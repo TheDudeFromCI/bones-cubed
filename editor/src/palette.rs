@@ -122,6 +122,10 @@ impl Palette {
     pub fn show(&self, tree: &mut NekoUITree) {
         tree.set_var("palette-groups", self.groups());
         tree.set_var(
+            "palette-fixed",
+            self.selected().is_some_and(|entry| entry.fixed),
+        );
+        tree.set_var(
             "palette-selected",
             self.selected
                 .map_or(Value::Null, |index| Value::from(index as f64)),

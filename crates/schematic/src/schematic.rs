@@ -7,9 +7,10 @@ use bevy::asset::{UntypedAssetId, VisitAssetDependencies};
 use bevy::prelude::*;
 use bones_cubed_actor::asset::Actor;
 use bones_cubed_block::asset::Block;
+use bones_cubed_block::rotation::RotationAxis;
 use bones_cubed_common::ContentId;
 use bones_cubed_edit::shape::Axis;
-use bones_cubed_world::fixed_actor::FixedActorTypes;
+use bones_cubed_world::fixed_actor::{FixedActorRotation, FixedActorTypes};
 use bones_cubed_world::pack::{ContentRegistry, version_is_compatible};
 
 use crate::format::{ActorConstructorData, MAX_PALETTE, SchematicError, SchematicFile, cell_count};
@@ -21,11 +22,12 @@ pub struct ActorConstructor {
     /// The minimum corner of its footprint, from the schematic's minimum
     /// corner.
     pub anchor: UVec3,
-    /// Its footprint when the schematic was made. Pasting uses the size the
-    /// actor is registered with in
-    /// [`FixedActorTypes`].
+    /// Its occupied footprint when the schematic was made. Pasting applies
+    /// the rotation to the base size registered in [`FixedActorTypes`].
     pub size: UVec3,
     pub actor: Handle<Actor>,
+    /// Its orientation relative to the actor definition.
+    pub rotation: FixedActorRotation,
 }
 
 /// A box of blocks that acts like one large chunk, with an optional
@@ -279,7 +281,7 @@ impl Schematic {
         &self,
         size: UVec3,
         map: impl Fn(UVec3) -> UVec3,
-        actor_anchor: impl Fn(&ActorConstructor) -> Option<UVec3>,
+        map_actor: impl Fn(&ActorConstructor) -> ActorConstructor,
     ) -> Self {
         let mut out = Self {
             size,
@@ -297,51 +299,59 @@ impl Schematic {
             out.cells[to] = self.cells[from];
             out.markers[to] = marker;
         }
-        out.actors = self
-            .actors
-            .iter()
-            .filter_map(|actor| {
-                Some(ActorConstructor {
-                    anchor: actor_anchor(actor)?,
-                    ..actor.clone()
-                })
-            })
-            .collect();
+        out.actors = self.actors.iter().map(map_actor).collect();
         out
     }
 
-    /// The schematic turned by quarter turns around +Y. A positive turn is
-    /// counterclockwise seen from above: east (+X) turns to north (+Z).
+    /// The schematic turned horizontally by quarter turns. A positive turn
+    /// takes east (+X) to north (+Z).
     ///
-    /// Fixed actors do not rotate, so each keeps its size and is moved to
-    /// the center of its turned footprint. An actor that no longer fits is
-    /// left out.
+    /// Blocks turn according to their rotation modes, and so do the parts of
+    /// compositions. Blocks whose assets are unavailable keep their states.
+    /// Fixed actors turn with their footprints.
     #[must_use]
-    pub fn rotated(&self, quarter_turns: i32) -> Self {
+    pub fn rotated(&self, quarter_turns: i32, blocks: &Assets<Block>) -> Self {
         let old = self.size;
-        let turns = quarter_turns.rem_euclid(4);
-        let size = if turns % 2 == 0 {
-            old
-        } else {
-            UVec3::new(old.z, old.y, old.x)
+        let rotation = FixedActorRotation::new(quarter_turns);
+        if rotation == FixedActorRotation::None {
+            return self.clone();
+        }
+        let turn = move |pos: UVec3| match rotation {
+            FixedActorRotation::Left => UVec3::new(old.z - 1 - pos.z, pos.y, pos.x),
+            FixedActorRotation::Half => UVec3::new(old.x - 1 - pos.x, pos.y, old.z - 1 - pos.z),
+            FixedActorRotation::Right => UVec3::new(pos.z, pos.y, old.x - 1 - pos.x),
+            FixedActorRotation::None => pos,
         };
-        let turn = move |pos: UVec3| match turns {
-            1 => UVec3::new(old.z - 1 - pos.z, pos.y, pos.x),
-            2 => UVec3::new(old.x - 1 - pos.x, pos.y, old.z - 1 - pos.z),
-            3 => UVec3::new(pos.z, pos.y, old.x - 1 - pos.x),
-            _ => pos,
-        };
-        self.remap(size, turn, |actor| {
-            let a = turn(actor.anchor);
-            let b = turn(actor.anchor + actor.size - UVec3::ONE);
-            let doubled_center = a.min(b).as_ivec3() + a.max(b).as_ivec3();
-            let anchor =
-                (doubled_center - (actor.size.as_ivec3() - IVec3::ONE)).div_euclid(IVec3::splat(2));
-            let room = size.as_ivec3() - actor.size.as_ivec3();
-            room.cmpge(IVec3::ZERO)
-                .all()
-                .then(|| anchor.clamp(IVec3::ZERO, room).as_uvec3())
-        })
+        let mut out = self.remap(rotation.size(old), turn, |actor| ActorConstructor {
+            anchor: turn(actor.anchor).min(turn(actor.anchor + actor.size - UVec3::ONE)),
+            size: rotation.size(actor.size),
+            rotation: actor.rotation.then(rotation),
+            actor: actor.actor.clone(),
+        });
+
+        // Schematic left turns send +X to +Z, the inverse of the block API's +Y
+        // turn.
+        let turns = 4 - rotation.turns();
+        out.lookup.clear();
+        for (index, (handle, state)) in out.palette.iter().zip(&mut out.states).enumerate() {
+            if let Some(block) = blocks.get(handle) {
+                for _ in 0 .. turns {
+                    *state = block.rotate_around(*state, RotationAxis::Y);
+                }
+            }
+            out.lookup
+                .entry((handle.id(), *state))
+                .or_insert(index as u16);
+        }
+        // Composite blocks do not turn, but their parts do.
+        for (handle, state) in out.compositions.iter_mut().flatten() {
+            if let Some(block) = blocks.get(handle) {
+                for _ in 0 .. turns {
+                    *state = block.rotate_around(*state, RotationAxis::Y);
+                }
+            }
+        }
+        out
     }
 
     /// The schematic mirrored along an axis: the cell at `x` moves to
@@ -361,7 +371,10 @@ impl Schematic {
         self.remap(
             size,
             |pos| flip(pos, UVec3::ONE),
-            |actor| Some(flip(actor.anchor, actor.size)),
+            |actor| ActorConstructor {
+                anchor: flip(actor.anchor, actor.size),
+                ..actor.clone()
+            },
         )
     }
 
@@ -410,6 +423,7 @@ impl Schematic {
                 Ok(ActorConstructorData {
                     anchor: actor.anchor,
                     size: actor.size,
+                    rotation: actor.rotation,
                     actor: registry
                         .id(&actor.actor)
                         .ok_or(SchematicError::Unregistered)?
@@ -483,6 +497,7 @@ impl Schematic {
                 Ok(ActorConstructor {
                     anchor: actor.anchor,
                     size: actor.size,
+                    rotation: actor.rotation,
                     actor: find(&actor.actor)?
                         .clone()
                         .try_typed::<Actor>()
@@ -584,9 +599,10 @@ mod tests {
 
     #[test]
     fn rotating_turns_east_to_north() {
+        let blocks = Assets::default();
         let mut schematic = numbered();
         schematic.set_marker(UVec3::new(2, 0, 0), Some(SchematicMarker::Any));
-        let turned = schematic.rotated(1);
+        let turned = schematic.rotated(1, &blocks);
         assert_eq!(turned.size(), UVec3::new(2, 2, 3));
         // The east end of the south row is now the north end of the east row.
         assert_eq!(number(&turned, UVec3::new(1, 0, 2)), 3);
@@ -597,34 +613,81 @@ mod tests {
         assert_eq!(number(&turned, UVec3::new(1, 0, 0)), 1);
         assert_eq!(number(&turned, UVec3::new(0, 1, 0)), 10);
         for turns in [4, -4, 8] {
-            assert_eq!(schematic.rotated(turns).cells, schematic.cells);
+            assert_eq!(schematic.rotated(turns, &blocks).cells, schematic.cells);
         }
-        assert_eq!(schematic.rotated(-1).cells, schematic.rotated(3).cells);
+        assert_eq!(
+            schematic.rotated(-1, &blocks).cells,
+            schematic.rotated(3, &blocks).cells
+        );
     }
 
     #[test]
-    fn rotated_actors_keep_their_size_near_their_old_footprint() {
+    fn rotated_actors_turn_with_their_footprints() {
+        let blocks = Assets::default();
         let mut schematic = Schematic::new(UVec3::new(4, 1, 2), block(0));
         assert!(schematic.push_actor(ActorConstructor {
             anchor: UVec3::new(2, 0, 1),
             size: UVec3::new(2, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         }));
-        let turned = schematic.rotated(1);
+        let turned = schematic.rotated(1, &blocks);
         assert_eq!(turned.size(), UVec3::new(2, 1, 4));
-        // Footprint x 2..=3, z 1 turns to x 0, z 2..=3; the 2×1 actor sits on
-        // its center, clamped inside.
+        // Footprint x 2..=3, z 1 turns to x 0, z 2..=3.
         assert_eq!(turned.actors()[0].anchor, UVec3::new(0, 0, 2));
-        assert_eq!(turned.actors()[0].size, UVec3::new(2, 1, 1));
+        assert_eq!(turned.actors()[0].size, UVec3::new(1, 1, 2));
+        assert_eq!(turned.actors()[0].rotation, FixedActorRotation::Left);
+        assert_eq!(turned.rotated(-1, &blocks).actors(), schematic.actors());
 
         let mut wide = Schematic::new(UVec3::new(4, 1, 1), block(0));
         wide.push_actor(ActorConstructor {
             anchor: UVec3::ZERO,
             size: UVec3::new(4, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         });
-        assert!(wide.rotated(1).actors().is_empty(), "it no longer fits");
-        assert_eq!(wide.rotated(2).actors().len(), 1);
+        assert_eq!(
+            wide.rotated(1, &blocks).actors()[0].size,
+            UVec3::new(1, 1, 4)
+        );
+        assert_eq!(
+            wide.rotated(2, &blocks).actors()[0].rotation,
+            FixedActorRotation::Half
+        );
+    }
+
+    #[test]
+    fn rotating_turns_the_parts_of_compositions() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::BlockRotation;
+        use bones_cubed_block::shape::{property_bits, rotation_bits, with_property_bits};
+
+        let mut blocks = Assets::default();
+        let stairs =
+            blocks.add(Block::new("Stairs", BlockModel::Empty).with_rotation(BlockRotation::Y));
+        let composite = block(9);
+        let mut schematic = Schematic::new(UVec3::ONE, block(0));
+        let part = with_property_bits(0, 0b101);
+        let index = schematic
+            .add_composition(vec![(stairs.clone(), part), (block(1), 0)])
+            .unwrap();
+        schematic.set_block_with_state(UVec3::ZERO, &composite, index);
+
+        let turned = schematic.rotated(1, &blocks);
+        // The composite cell keeps its index; the turnable part turns and
+        // keeps its shape bits.
+        assert_eq!(
+            turned.block_with_state(UVec3::ZERO),
+            Some((&composite, index))
+        );
+        let (_, state) = turned.composition(index).unwrap()[0];
+        assert_ne!(rotation_bits(state), 0);
+        assert_eq!(property_bits(state), 0b101);
+        assert_eq!(turned.composition(index).unwrap()[1], (block(1), 0));
+        assert_eq!(
+            turned.rotated(-1, &blocks).compositions(),
+            schematic.compositions()
+        );
     }
 
     #[test]
@@ -634,6 +697,7 @@ mod tests {
             anchor: UVec3::new(0, 0, 0),
             size: UVec3::new(2, 2, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         });
         let mirrored = schematic.mirrored(Axis::X);
         assert_eq!(number(&mirrored, UVec3::new(0, 0, 0)), 3);
@@ -655,6 +719,7 @@ mod tests {
             anchor: UVec3::new(2, 0, 0),
             size: UVec3::new(2, 1, 1),
             actor: actor(1),
+            rotation: FixedActorRotation::None,
         };
         assert!(!schematic.push_actor(constructor.clone()));
         constructor.size = UVec3::new(1, 0, 1);
