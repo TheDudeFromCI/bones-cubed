@@ -127,7 +127,8 @@ impl Material for DefaultTilesetMaterial {
             Mesh::ATTRIBUTE_COLOR.at_shader_location(4),
         ])?;
         descriptor.vertex.buffers = vec![vertex_layout];
-        // Custom materials can reuse the prepass without binding TilesetSurface.
+        // Custom materials can reuse the prepass without binding
+        // TilesetSurface.
         descriptor
             .vertex
             .shader_defs
