@@ -20,7 +20,7 @@ use crate::models::BlockModel;
 #[cfg(feature = "render")]
 use crate::models::culling::Culling;
 use crate::models::culling::FaceOcclusionShape;
-use crate::rotation::{BlockRotation, RotationAxis};
+use crate::rotation::{BlockRotation, MIRRORED, RotationAxis, is_mirrored};
 use crate::shape::{ShapeKind, ShapeProperties, rotation_bits, with_rotation_bits};
 
 /// An asset that defines the properties of a block type.
@@ -85,23 +85,37 @@ impl Block {
         self.rotation.around(state, axis)
     }
 
+    /// Reflects the block across the chunk plane that `normal` is
+    /// perpendicular to: [`RotationAxis::X`] swaps east and west. The mirror
+    /// image keeps the shape properties of `state`, and its geometry and
+    /// textures are reflected. Returns `state` unchanged if the rotation mode
+    /// has no orientation for the mirror image: fixed blocks never mirror,
+    /// and blocks that turn only around Y or align with an axis may not be
+    /// mirrored every way.
+    pub fn mirror(&self, state: u16, normal: RotationAxis) -> u16 {
+        self.rotation.mirror(state, normal)
+    }
+
     /// The chunk directions of this block's local X, Y and Z axes (right,
     /// up and front) for a state. Fixed blocks always use the chunk axes.
+    /// In a mirrored state, right is reversed.
     pub fn basis(&self, state: u16) -> [IVec3; 3] {
         self.rotation.basis(state)
     }
 
     /// The first orientation of this block's rotation mode whose local up
-    /// points along `up`, keeping the shape properties of `state`. Returns
-    /// `state` unchanged if no orientation points that way.
+    /// points along `up`, keeping the shape properties and the mirror flag
+    /// of `state`. Returns `state` unchanged if no orientation points that
+    /// way.
     pub fn facing(&self, state: u16, up: IVec3) -> u16 {
-        let mut candidate = with_rotation_bits(state, 0);
+        let mirrored = with_rotation_bits(state, state & MIRRORED);
+        let mut candidate = mirrored;
         for _ in 0 .. 24 {
             if self.basis(candidate)[1] == up {
                 return candidate;
             }
             candidate = self.rotate(candidate);
-            if rotation_bits(candidate) == 0 {
+            if candidate == mirrored {
                 break;
             }
         }
@@ -153,14 +167,24 @@ impl Block {
             && !self.model.is_empty()
         {
             let [right, up, front] = self.rotation.basis(state);
+            // A mirrored orientation is a reflection across local X, then a
+            // rotation: a scale of -1 along X, which the mesh code sees as
+            // turning its triangles inside out and corrects.
+            let mirrored = is_mirrored(state);
+            let turned_right = if mirrored { -right } else { right };
             let orientation = Quat::from_mat3(&Mat3::from_cols(
-                right.as_vec3(),
+                turned_right.as_vec3(),
                 up.as_vec3(),
                 front.as_vec3(),
             ));
-            let center = Vec3::splat(0.5);
-            transform.translation += center - orientation * center;
             transform.rotation = orientation;
+            if mirrored {
+                transform.scale = Vec3::new(-1.0, 1.0, 1.0);
+            }
+            // Turn around the cell's center rather than its corner.
+            let center = Vec3::splat(0.5);
+            let turned_center = orientation * (transform.scale * center);
+            transform.translation = origin + center - turned_center;
             culling = culling.to_local(right, up, front);
         }
         self.model.append_model(state, culling, transform, mesh);

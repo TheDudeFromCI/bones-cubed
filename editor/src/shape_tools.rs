@@ -3,11 +3,24 @@
 
 use bevy::math::IVec3;
 use bones_cubed::block::asset::Block;
-use bones_cubed::block::shape::{Corner, Edge, Ramp, ShapeKind, ShapeProperties, Slab, Stairs};
+use bones_cubed::block::shape::{
+    Corner,
+    Edge,
+    Ramp,
+    RampProfile,
+    ShapeKind,
+    ShapeProperties,
+    Slab,
+    Stairs,
+};
 use neko_maid::prelude::*;
 
 /// The step counts the stairs tool offers, by [`Stairs::steps`].
 const STAIR_STEPS: [&str; 4] = ["2", "3", "4", "6"];
+
+/// The ramp profiles the ramp tool offers: which of the ramp's thickness or
+/// width is set, while the other fills the block.
+const RAMP_PROFILES: [&str; 2] = ["Thickness", "Width"];
 
 /// The properties each shape tool places with.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -44,25 +57,39 @@ impl ShapeSettings {
 
     /// Applies a `{ name, value }` event from the shape panel. Returns
     /// whether it was one of the shape settings. Sizes are shown from 1:
-    /// eighths for slabs, sixteenths for edges and corners. Ramp heights are
-    /// shown as stored, in eighths from 0.
+    /// eighths for slabs and ramp profiles, sixteenths for edges and
+    /// corners. Ramp heights are shown as stored, in eighths: the start from
+    /// 0 to 7, the end from 1 to 8.
     pub fn apply(&mut self, name: &str, value: &Value) -> bool {
         let size = |max: u8| {
             value
                 .as_f64()
                 .map(|n| (n.round() as i64 - 1).clamp(0, i64::from(max)) as u8)
         };
-        let height = |old: u8| {
+        let height = |old: u8, min: u8, max: u8| {
             value.as_f64().map_or(old, |n| {
-                (n.round() as i64).clamp(0, i64::from(Ramp::MAX_HEIGHT)) as u8
+                (n.round() as i64).clamp(i64::from(min), i64::from(max)) as u8
             })
         };
+        let ramp_size = self.ramp.profile.size();
         let on = |old: bool| value.as_bool().unwrap_or(old);
         match name {
             "slab-height" => self.slab.height = size(Slab::MAX_HEIGHT).unwrap_or(self.slab.height),
             "slab-centered" => self.slab.centered = on(self.slab.centered),
-            "ramp-start" => self.ramp.start = height(self.ramp.start),
-            "ramp-end" => self.ramp.end = height(self.ramp.end),
+            "ramp-start" => self.ramp.start = height(self.ramp.start, 0, Ramp::MAX_START),
+            "ramp-end" => self.ramp.end = height(self.ramp.end, 1, Ramp::MAX_HEIGHT),
+            "ramp-profile" => match value.as_str() {
+                Some("Thickness") => self.ramp.profile = RampProfile::Thickness(ramp_size),
+                Some("Width") => self.ramp.profile = RampProfile::Width(ramp_size),
+                _ => {}
+            },
+            "ramp-size" => {
+                let size = height(ramp_size, 1, Ramp::MAX_HEIGHT);
+                self.ramp.profile = match self.ramp.profile {
+                    RampProfile::Thickness(_) => RampProfile::Thickness(size),
+                    RampProfile::Width(_) => RampProfile::Width(size),
+                };
+            }
             "edge-thickness" => {
                 self.edge.thickness = size(Edge::MAX_THICKNESS).unwrap_or(self.edge.thickness)
             }
@@ -96,6 +123,14 @@ impl ShapeSettings {
         tree.set_var("slab-centered", self.slab.centered);
         tree.set_var("ramp-start", u32::from(self.ramp.start));
         tree.set_var("ramp-end", u32::from(self.ramp.end));
+        tree.set_var(
+            "ramp-profile",
+            match self.ramp.profile {
+                RampProfile::Thickness(_) => RAMP_PROFILES[0],
+                RampProfile::Width(_) => RAMP_PROFILES[1],
+            },
+        );
+        tree.set_var("ramp-size", u32::from(self.ramp.profile.size()));
         tree.set_var("edge-thickness", size(self.edge.thickness));
         tree.set_var("edge-face", self.edge.face);
         tree.set_var("edge-center", self.edge.center);
@@ -140,7 +175,9 @@ mod tests {
         assert!(settings.apply("corner-face", &Value::from(true)));
         assert!(settings.apply("stairs-steps", &Value::from("6")));
         assert!(settings.apply("ramp-start", &Value::from(-3.0)));
-        assert!(settings.apply("ramp-end", &Value::from(5.0)));
+        assert!(settings.apply("ramp-end", &Value::from(0.0)));
+        assert!(settings.apply("ramp-size", &Value::from(3.0)));
+        assert!(settings.apply("ramp-profile", &Value::from("Width")));
         assert!(!settings.apply("tool", &Value::from("slab")));
         assert_eq!(
             settings.slab,
@@ -152,7 +189,18 @@ mod tests {
         assert_eq!(settings.edge.thickness, Edge::MAX_THICKNESS);
         assert!(settings.corner.face);
         assert_eq!(settings.stairs.step_count(), 6);
-        assert_eq!(settings.ramp, Ramp { start: 0, end: 5 });
+        // Heights are kept to the range a ramp can store, and switching the
+        // profile keeps its size.
+        assert_eq!(
+            settings.ramp,
+            Ramp {
+                start: 0,
+                end: 1,
+                profile: RampProfile::Width(3),
+            }
+        );
+        assert!(settings.apply("ramp-start", &Value::from(9.0)));
+        assert_eq!(settings.ramp.start, Ramp::MAX_START);
     }
 
     #[test]

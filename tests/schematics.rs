@@ -549,6 +549,10 @@ fn rotated_and_mirrored_schematics_paste_turned() {
     let mut schematic = Schematic::new(UVec3::new(3, 1, 1), dirt.clone());
     schematic.set_block_with_state(UVec3::new(2, 0, 0), &debug, tilted);
     let rotated = schematic.rotated(1, blocks);
+    let mirrored_y = schematic.mirrored(Default::default(), blocks);
+    let mirrored_x = schematic.mirrored(bones_cubed::edit::shape::Axis::X, blocks);
+    let reflected = model.mirror(tilted, RotationAxis::X);
+    assert!(bones_cubed::block::rotation::is_mirrored(reflected));
     assert_eq!(
         rotated
             .rotated(-1, blocks)
@@ -564,20 +568,13 @@ fn rotated_and_mirrored_schematics_paste_turned() {
     );
     assert_eq!(get(&app, world, [5, 0, 4]), air);
 
-    paste(
-        &mut app,
-        world,
-        &schematic.mirrored(Default::default()),
-        [8, 0, 8],
-    );
+    paste(&mut app, world, &mirrored_y, [8, 0, 8]);
     assert_eq!(get(&app, world, [8, 0, 8]), dirt, "mirroring along Y");
-    paste(
-        &mut app,
-        world,
-        &schematic.mirrored(bones_cubed::edit::shape::Axis::X),
-        [8, 1, 8],
+    paste(&mut app, world, &mirrored_x, [8, 1, 8]);
+    assert_eq!(
+        chunk(&app, world).get_block_with_state(LocalPos::new(8, 1, 8)),
+        (&debug, reflected),
     );
-    assert_eq!(get(&app, world, [8, 1, 8]), debug);
     assert_eq!(get(&app, world, [10, 1, 8]), dirt);
 }
 

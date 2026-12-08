@@ -28,7 +28,12 @@ pub(crate) fn build(
     };
     match shape.solid() {
         Solid::Boxes(boxes) => out.boxes(&boxes),
-        Solid::Ramp { start, end } => out.ramp(start, end),
+        Solid::Ramp {
+            start,
+            end,
+            width,
+            thickness,
+        } => out.ramp(start, end, width, thickness),
     }
 }
 
@@ -63,20 +68,51 @@ impl Emitter<'_> {
     }
 
     /// A ramp along +Z from `start` high at the south face to `end` at the
-    /// north face.
-    fn ramp(&mut self, start: f32, end: f32) {
-        let bottom = Face {
+    /// north face, `width` wide from the west face. Its underside is
+    /// `thickness` below the slope, but never below the floor, so a thin ramp
+    /// can bend where its underside meets the floor.
+    fn ramp(&mut self, start: f32, end: f32, width: f32, thickness: f32) {
+        let top = |z: f32| start + (end - start) * z;
+        let bottom = |z: f32| (top(z) - thickness).max(0.0);
+        // The underside, as (z, y) points from south to north.
+        let mut under = vec![(0.0, bottom(0.0))];
+        let (low, high) = (start - thickness, end - thickness);
+        if low * high < 0.0 {
+            // Where the underside leaves the floor.
+            under.push((low / (low - high), 0.0));
+        }
+        under.push((1.0, bottom(1.0)));
+
+        let down = Face {
             axis: 1,
             positive: false,
         };
-        self.rect(
-            bottom,
-            0.0,
-            Rect {
-                min: [0.0, 0.0],
-                max: [1.0, 1.0],
-            },
-        );
+        for pair in under.windows(2) {
+            let [(z0, y0), (z1, y1)] = [pair[0], pair[1]];
+            if y0 == 0.0 && y1 == 0.0 {
+                self.rect(
+                    down,
+                    0.0,
+                    Rect {
+                        min: [0.0, z0],
+                        max: [width, z1],
+                    },
+                );
+            } else {
+                let normal = Vec3::new(0.0, -(z1 - z0), y1 - y0).normalize();
+                self.polygon(
+                    [
+                        Vec3::new(0.0, y0, z0),
+                        Vec3::new(width, y0, z0),
+                        Vec3::new(width, y1, z1),
+                        Vec3::new(0.0, y1, z1),
+                    ],
+                    normal,
+                    Vec3::NEG_Y,
+                );
+            }
+        }
+
         let (north, south) = (
             Face {
                 axis: 2,
@@ -91,45 +127,54 @@ impl Emitter<'_> {
             south,
             0.0,
             Rect {
-                min: [0.0, 0.0],
-                max: [1.0, start],
+                min: [0.0, bottom(0.0)],
+                max: [width, start],
             },
         );
         self.rect(
             north,
             1.0,
             Rect {
-                min: [0.0, 0.0],
-                max: [1.0, end],
+                min: [0.0, bottom(1.0)],
+                max: [width, end],
             },
         );
-        for x in [0.0, 1.0] {
+
+        // The sides: the slope on top, then the underside back to the south.
+        let mut outline = vec![(0.0, start), (1.0, end)];
+        outline.extend(under.iter().rev().copied());
+        for x in [0.0, width] {
             let face = Face {
                 axis: 0,
-                positive: x == 1.0,
+                positive: x > 0.0,
             };
             if self.is_culled(face, x) {
                 continue;
             }
             let normal = face.direction().as_vec3();
+            let corner = |(z, y): (f32, f32)| Vec3::new(x, y, z);
+            // A fan of quads; a fifth corner adds a triangle.
             self.polygon(
-                [
-                    Vec3::new(x, 0.0, 0.0),
-                    Vec3::new(x, 0.0, 1.0),
-                    Vec3::new(x, end, 1.0),
-                    Vec3::new(x, start, 0.0),
-                ],
+                [outline[0], outline[1], outline[2], outline[3]].map(corner),
                 normal,
                 normal,
             );
+            if let Some(&last) = outline.get(4) {
+                self.polygon(
+                    [outline[0], outline[3], last, last].map(corner),
+                    normal,
+                    normal,
+                );
+            }
         }
+
         let slope = Vec3::new(0.0, 1.0, start - end).normalize();
         self.polygon(
             [
                 Vec3::new(0.0, start, 0.0),
                 Vec3::new(0.0, end, 1.0),
-                Vec3::new(1.0, end, 1.0),
-                Vec3::new(1.0, start, 0.0),
+                Vec3::new(width, end, 1.0),
+                Vec3::new(width, start, 0.0),
             ],
             slope,
             Vec3::Y,
@@ -244,7 +289,7 @@ mod tests {
 
     use super::*;
     use crate::models::face::TextureRotation;
-    use crate::shape::{Ramp, Slab, Stairs};
+    use crate::shape::{Ramp, RampProfile, Slab, Stairs};
 
     fn cube() -> CubeProperties {
         let face = FaceProperties {
@@ -272,33 +317,108 @@ mod tests {
     fn faces_point_outwards() {
         for shape in [
             ShapeProperties::Slab(Slab::default()),
-            ShapeProperties::Ramp(Ramp { start: 1, end: 6 }),
-            ShapeProperties::Ramp(Ramp { start: 0, end: 8 }),
-            ShapeProperties::Ramp(Ramp { start: 5, end: 0 }),
+            ShapeProperties::Ramp(Ramp {
+                start: 1,
+                end: 6,
+                ..Ramp::default()
+            }),
+            ShapeProperties::Ramp(Ramp::default()),
+            ShapeProperties::Ramp(Ramp {
+                start: 5,
+                end: 1,
+                ..Ramp::default()
+            }),
+            ShapeProperties::Ramp(Ramp {
+                profile: RampProfile::Thickness(2),
+                ..Ramp::default()
+            }),
+            ShapeProperties::Ramp(Ramp {
+                start: 7,
+                end: 1,
+                profile: RampProfile::Thickness(3),
+            }),
+            ShapeProperties::Ramp(Ramp {
+                start: 4,
+                end: 8,
+                profile: RampProfile::Thickness(1),
+            }),
+            ShapeProperties::Ramp(Ramp {
+                profile: RampProfile::Width(2),
+                ..Ramp::default()
+            }),
             ShapeProperties::Stairs(Stairs {
                 steps: 3,
                 inner: true,
                 outer: false,
             }),
         ] {
-            let mesh = quads(shape, Culling::empty());
-            let positions = mesh.positions();
-            for (triangle, normal) in mesh
-                .indices()
-                .chunks(3)
-                .map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from(positions[i as usize])))
-                .zip(
-                    mesh.indices()
-                        .chunks(3)
-                        .map(|t| Vec3::from(mesh.normals()[t[0] as usize])),
-                )
-            {
-                let [a, b, c] = triangle;
-                let area = (b - a).cross(c - a);
-                // The collapsed half of a triangular face has no area.
-                if area.length_squared() > 0.0 {
-                    assert!(area.dot(normal) > 0.0, "{shape:?}");
-                }
+            assert_faces_point_outwards(&quads(shape, Culling::empty()), &format!("{shape:?}"));
+        }
+    }
+
+    fn assert_faces_point_outwards(mesh: &TerrainMesh, context: &str) {
+        let positions = mesh.positions();
+        for triangle in mesh.indices().chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from(positions[triangle[i] as usize]));
+            let normal = Vec3::from(mesh.normals()[triangle[0] as usize]);
+            let area = (b - a).cross(c - a);
+            // The collapsed half of a triangular face has no area.
+            if area.length_squared() > 0.0 {
+                assert!(area.dot(normal) > 0.0, "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn mirrored_blocks_are_reflected_and_face_outwards() {
+        use crate::asset::Block;
+        use crate::models::BlockModel;
+        use crate::rotation::{BlockRotation, MIRRORED, RotationAxis};
+        use crate::shape::ShapeKind;
+
+        let shape = ShapeProperties::Stairs(Stairs {
+            steps: 1,
+            inner: true,
+            outer: false,
+        });
+        let block = Block::new("stairs", BlockModel::Shape(ShapeKind::Stairs, cube()))
+            .with_rotation(BlockRotation::Full);
+        let origin = Vec3::new(3.0, 4.0, 5.0);
+        let mesh = |state| {
+            let mut mesh = TerrainMesh::new();
+            block.append_mesh(state, Culling::empty(), origin, &mut mesh);
+            mesh
+        };
+        // Corner positions in sixteenths, sorted, so that meshes can be
+        // compared as sets of points.
+        let points = |positions: &mut dyn Iterator<Item = Vec3>| {
+            let mut points: Vec<_> = positions
+                .map(|p| (p * 16.0).round().as_ivec3().to_array())
+                .collect();
+            points.sort();
+            points
+        };
+        for index in 0 .. 24 {
+            let state = shape.apply(index);
+            let plain = mesh(state);
+            for (axis, normal) in [
+                (RotationAxis::X, Vec3::X),
+                (RotationAxis::Y, Vec3::Y),
+                (RotationAxis::Z, Vec3::Z),
+            ] {
+                let mirrored_state = block.mirror(state, axis);
+                assert_ne!(mirrored_state & MIRRORED, state & MIRRORED);
+                let mirrored = mesh(mirrored_state);
+                assert_faces_point_outwards(&mirrored, &format!("{index} {axis:?}"));
+                // Every corner is the reflection of one in the unmirrored
+                // block, across the middle of the cell.
+                let middle = origin + 0.5;
+                let reflect = |p: Vec3| p - 2.0 * normal * normal.dot(p - middle);
+                assert_eq!(
+                    points(&mut mirrored.positions().iter().map(|&p| Vec3::from(p))),
+                    points(&mut plain.positions().iter().map(|&p| reflect(Vec3::from(p)))),
+                    "{index} {axis:?}"
+                );
             }
         }
     }
@@ -319,8 +439,46 @@ mod tests {
         // face has no height. A triangle side is a quad with two corners
         // in the same place.
         assert_eq!(mesh.tri_count(), 2 * 5);
-        let empty = ShapeProperties::Ramp(Ramp { start: 0, end: 0 });
-        assert_eq!(quads(empty, Culling::empty()).tri_count(), 0);
+    }
+
+    #[test]
+    fn thin_ramps_bend_where_they_reach_the_floor() {
+        // A panel a quarter deep: its underside lies on the floor for the
+        // first quarter, then follows the slope.
+        let thin = ShapeProperties::Ramp(Ramp {
+            profile: RampProfile::Thickness(2),
+            ..Ramp::default()
+        });
+        let mesh = quads(thin, Culling::empty());
+        // Slope, flat and sloped underside, north face, and two sides of
+        // two quads each.
+        assert_eq!(mesh.tri_count(), 2 * (1 + 2 + 1 + 4));
+        let lowest_north = mesh
+            .positions()
+            .iter()
+            .filter(|p| p[2] == 1.0)
+            .map(|p| p[1])
+            .fold(f32::MAX, f32::min);
+        assert_eq!(lowest_north, 0.75);
+        // Hanging clear of the floor, it covers no face.
+        assert!(!thin.covers_face(bevy::math::IVec3::NEG_Y));
+        assert!(!thin.covers_face(bevy::math::IVec3::Z));
+    }
+
+    #[test]
+    fn narrow_ramps_stand_against_the_west_face() {
+        let narrow = ShapeProperties::Ramp(Ramp {
+            profile: RampProfile::Width(2),
+            ..Ramp::default()
+        });
+        let mesh = quads(narrow, Culling::empty());
+        assert!(mesh.positions().iter().all(|p| p[0] <= 0.25));
+        // Its east side is inside the cell, so culling the east face keeps
+        // it, while the west side on the boundary goes.
+        let open = mesh.tri_count();
+        assert_eq!(quads(narrow, Culling::POS_X).tri_count(), open);
+        assert_eq!(quads(narrow, Culling::NEG_X).tri_count(), open - 2);
+        assert!(!narrow.covers_face(bevy::math::IVec3::NEG_Y));
     }
 
     #[test]

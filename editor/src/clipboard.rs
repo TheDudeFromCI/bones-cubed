@@ -107,15 +107,15 @@ impl Paste {
                 return true;
             }
             "mirror-x" => {
-                self.transform(|schematic| schematic.mirrored(Axis::X));
+                self.transform(|schematic| schematic.mirrored(Axis::X, blocks));
                 return true;
             }
             "mirror-y" => {
-                self.transform(|schematic| schematic.mirrored(Axis::Y));
+                self.transform(|schematic| schematic.mirrored(Axis::Y, blocks));
                 return true;
             }
             "mirror-z" => {
-                self.transform(|schematic| schematic.mirrored(Axis::Z));
+                self.transform(|schematic| schematic.mirrored(Axis::Z, blocks));
                 return true;
             }
             _ => return false,

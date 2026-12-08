@@ -1,5 +1,6 @@
 //! A small house built from shaped blocks: slab walls with brick outside and
-//! wallpaper inside, a carpet floor, a ramp roof and windows made of two
+//! wallpaper inside, a carpet floor, a roof of thin ramps over gables of
+//! narrow ones, some of them mirrored, and windows made of two
 //! wooden edges and a glass pane, all flush with the outside of the wall. The
 //! door is the placement pack's door fixed actor.
 //!
@@ -17,7 +18,15 @@ use bones_cubed::BonesCubedPlugin;
 use bones_cubed::actor::ActorUuid;
 use bones_cubed::actor::asset::Actor;
 use bones_cubed::block::asset::Block;
-use bones_cubed::block::shape::{Edge, Ramp, ShapeProperties, Slab, with_rotation_bits};
+use bones_cubed::block::rotation::RotationAxis;
+use bones_cubed::block::shape::{
+    Edge,
+    Ramp,
+    RampProfile,
+    ShapeProperties,
+    Slab,
+    with_rotation_bits,
+};
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActorRotation, FixedActorTypes};
@@ -82,18 +91,20 @@ struct Blocks {
     grass: Handle<Block>,
     carpet: Handle<Block>,
     wall: Handle<Block>,
+    gable: Handle<Block>,
     roof: Handle<Block>,
     beam: Handle<Block>,
     glass: Handle<Block>,
 }
 
 impl Blocks {
-    fn all(&self) -> [&Handle<Block>; 7] {
+    fn all(&self) -> [&Handle<Block>; 8] {
         [
             &self.air,
             &self.grass,
             &self.carpet,
             &self.wall,
+            &self.gable,
             &self.roof,
             &self.beam,
             &self.glass,
@@ -139,6 +150,7 @@ fn setup(asset_server: Res<AssetServer>, mut commands: Commands) {
         grass: asset_server.load("terrain/blocks/grass.block"),
         carpet: asset_server.load("house/blocks/carpet.block"),
         wall: asset_server.load("house/blocks/brick_wall.block"),
+        gable: asset_server.load("house/blocks/brick_gable.block"),
         roof: asset_server.load("house/blocks/roof.block"),
         beam: asset_server.load("house/blocks/wood_edge.block"),
         glass: asset_server.load("house/blocks/glass_pane.block"),
@@ -404,14 +416,17 @@ impl House<'_> {
         self.put(pos, &blocks.beam, upright);
     }
 
-    /// A gable roof whose ridge runs east to west. Each row of ramps climbs
-    /// one block towards the ridge, and the roof overhangs the walls by one
-    /// cell on every side. Wall slabs close the gables under it; the ramps
-    /// close the cells they pass through.
+    /// A gable roof whose ridge runs east to west. Each row of thin ramps
+    /// climbs one block towards the ridge, and the roof overhangs the walls by
+    /// one cell on every side. Wall slabs close the gables under the roof
+    /// rows, and narrow brick ramps fill the triangles under the ramps.
     fn roof(&mut self) {
         let blocks = self.blocks;
-        // From the floor of the cell to its top: one block per row.
-        let ramp = ShapeProperties::Ramp(Ramp::default());
+        // From the floor of the cell to its top, a quarter block thick.
+        let ramp = ShapeProperties::Ramp(Ramp {
+            profile: RampProfile::Thickness(2),
+            ..Ramp::default()
+        });
         let north = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::Z);
         let south = self.turned(&blocks.roof, ramp, IVec3::Y, IVec3::NEG_Z);
         for z in -1 ..= DEPTH {
@@ -426,7 +441,41 @@ impl House<'_> {
                 self.wall(IVec3::new(0, y, z), IVec3::X);
                 self.wall(IVec3::new(WIDTH - 1, y, z), IVec3::NEG_X);
             }
+            let front = if z < DEPTH / 2 {
+                IVec3::Z
+            } else {
+                IVec3::NEG_Z
+            };
+            self.gable(IVec3::new(0, roof_level(z), z), front, IVec3::X);
+            self.gable(IVec3::new(WIDTH - 1, roof_level(z), z), front, IVec3::NEG_X);
         }
+    }
+
+    /// The top of a gable wall: a ramp as wide as the wall slabs, under the
+    /// roof ramp of the cell and climbing the same way. A narrow ramp stands
+    /// against its local −X face, which is brick, with wallpaper on its local
+    /// +X side. Where its −X face would be inside the house, it is mirrored
+    /// east to west, so that it is flush with the wall below and its
+    /// wallpaper still faces in.
+    ///
+    /// It stops an eighth short of the top of the cell, so that its slope
+    /// stays inside the roof rather than in the same plane as the roof's top.
+    fn gable(&mut self, pos: IVec3, front: IVec3, inward: IVec3) {
+        let blocks = self.blocks;
+        let gable = ShapeProperties::Ramp(Ramp {
+            start: 0,
+            end: Ramp::MAX_HEIGHT - 1,
+            profile: RampProfile::Width(2),
+        });
+        let mut state = self.turned(&blocks.gable, gable, IVec3::Y, front);
+        let block = self
+            .assets
+            .get(&blocks.gable)
+            .expect("the blocks have loaded");
+        if block.basis(state)[0] != inward {
+            state = block.mirror(state, RotationAxis::X);
+        }
+        self.put(pos, &blocks.gable, state);
     }
 }
 

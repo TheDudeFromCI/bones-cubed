@@ -52,7 +52,7 @@ fn pillar(stone: &Handle<Block>, air: Handle<Block>) -> Schematic {
 | `compositions`, `composition`, `add_composition` | The schematic's own list of [compositions](worlds-and-chunks.md#composite-blocks). A cell holding `<block:bones3:composite>` shows the composition its state points to. `add_composition` reuses an equal entry and returns `None` when the list has 65536 entries. |
 | `actors`, `push_actor`, `remove_actor` | The actor constructors. `push_actor` refuses a footprint that is empty or not inside the box. |
 | `rotated(quarter_turns, &blocks)` | A turned copy. See [Rotating and mirroring](#rotating-and-mirroring). |
-| `mirrored(axis)` | A mirrored copy along an `Axis` from `bones_cubed::edit::shape`. |
+| `mirrored(axis, &blocks)` | A mirrored copy along an `Axis` from `bones_cubed::edit::shape`. See [Rotating and mirroring](#rotating-and-mirroring). |
 | `register_fixed_actors` | Registers the constructors' actors in `FixedActorTypes`. See [Fixed actors](#fixed-actors). |
 | `to_file`, `from_file` | Convert to and from `SchematicFile`. See [Files](#files). |
 
@@ -197,10 +197,14 @@ its state, and the parts of its composition turn instead.
 A fixed actor turns by the same amount and its anchor moves to the
 minimum corner of the rotated footprint.
 
-`mirrored(axis)` moves the cell at `x` to `size.x - 1 - x` for `Axis::X`,
-and likewise for Y and Z. Blocks and fixed actors keep their orientation
-during a mirror, and actors move with their footprints. The parts of
-compositions keep theirs too.
+`mirrored(axis, &blocks)` moves the cell at `x` to `size.x - 1 - x` for
+`Axis::X`, and likewise for Y and Z. Each block's state is mirrored across
+the same plane with `Block::mirror`, within its rotation mode (see
+[Mirroring](assets.md#mirroring)). Unavailable block assets, and blocks
+whose rotation mode has no mirror image, keep their stored state. A
+composite block keeps its state, and the parts of its composition are
+mirrored instead. Fixed actors keep their rotation, since they cannot be
+mirrored, and move with their footprints.
 
 ## Files
 

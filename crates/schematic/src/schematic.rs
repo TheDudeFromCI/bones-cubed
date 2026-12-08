@@ -332,32 +332,43 @@ impl Schematic {
         // Schematic left turns send +X to +Z, the inverse of the block API's +Y
         // turn.
         let turns = 4 - rotation.turns();
-        out.lookup.clear();
-        for (index, (handle, state)) in out.palette.iter().zip(&mut out.states).enumerate() {
+        out.restate(blocks, |block, state| {
+            (0 .. turns).fold(state, |state, _| {
+                block.rotate_around(state, RotationAxis::Y)
+            })
+        });
+        out
+    }
+
+    /// Changes the state of every palette entry and composition part whose
+    /// block asset is loaded, and rebuilds the palette lookup. Composite
+    /// blocks keep their states, which index the compositions.
+    fn restate(&mut self, blocks: &Assets<Block>, change: impl Fn(&Block, u16) -> u16) {
+        self.lookup.clear();
+        for (index, (handle, state)) in self.palette.iter().zip(&mut self.states).enumerate() {
             if let Some(block) = blocks.get(handle) {
-                for _ in 0 .. turns {
-                    *state = block.rotate_around(*state, RotationAxis::Y);
-                }
+                *state = change(block, *state);
             }
-            out.lookup
+            self.lookup
                 .entry((handle.id(), *state))
                 .or_insert(index as u16);
         }
-        // Composite blocks do not turn, but their parts do.
-        for (handle, state) in out.compositions.iter_mut().flatten() {
+        for (handle, state) in self.compositions.iter_mut().flatten() {
             if let Some(block) = blocks.get(handle) {
-                for _ in 0 .. turns {
-                    *state = block.rotate_around(*state, RotationAxis::Y);
-                }
+                *state = change(block, *state);
             }
         }
-        out
     }
 
     /// The schematic mirrored along an axis: the cell at `x` moves to
     /// `size.x - 1 - x` for [`Axis::X`].
+    ///
+    /// Blocks are mirrored according to their rotation modes (see
+    /// [`Block::mirror`]), and so are the parts of compositions. Blocks whose
+    /// assets are unavailable keep their states. Fixed actors keep their
+    /// rotations, because they cannot be mirrored.
     #[must_use]
-    pub fn mirrored(&self, axis: Axis) -> Self {
+    pub fn mirrored(&self, axis: Axis, blocks: &Assets<Block>) -> Self {
         let size = self.size;
         let mask = match axis {
             Axis::X => UVec3::X,
@@ -368,14 +379,21 @@ impl Schematic {
             let flipped = size - pos - width;
             pos * (UVec3::ONE - mask) + flipped * mask
         };
-        self.remap(
+        let mut out = self.remap(
             size,
             |pos| flip(pos, UVec3::ONE),
             |actor| ActorConstructor {
                 anchor: flip(actor.anchor, actor.size),
                 ..actor.clone()
             },
-        )
+        );
+        let normal = match axis {
+            Axis::X => RotationAxis::X,
+            Axis::Y => RotationAxis::Y,
+            Axis::Z => RotationAxis::Z,
+        };
+        out.restate(blocks, |block, state| block.mirror(state, normal));
+        out
     }
 
     /// Converts to file data, with the content ID of every block and actor
@@ -692,6 +710,7 @@ mod tests {
 
     #[test]
     fn mirroring_flips_cells_and_actor_footprints() {
+        let blocks = Assets::default();
         let mut schematic = numbered();
         schematic.push_actor(ActorConstructor {
             anchor: UVec3::new(0, 0, 0),
@@ -699,17 +718,71 @@ mod tests {
             actor: actor(1),
             rotation: FixedActorRotation::None,
         });
-        let mirrored = schematic.mirrored(Axis::X);
+        let mirrored = schematic.mirrored(Axis::X, &blocks);
         assert_eq!(number(&mirrored, UVec3::new(0, 0, 0)), 3);
         assert_eq!(number(&mirrored, UVec3::new(2, 1, 1)), 10);
         assert_eq!(mirrored.actors()[0].anchor, UVec3::new(1, 0, 0));
-        let mirrored = schematic.mirrored(Axis::Y);
+        let mirrored = schematic.mirrored(Axis::Y, &blocks);
         assert_eq!(number(&mirrored, UVec3::ZERO), 7);
         assert_eq!(mirrored.actors()[0].anchor, UVec3::ZERO);
         assert_eq!(
-            schematic.mirrored(Axis::Z).mirrored(Axis::Z).cells,
+            schematic
+                .mirrored(Axis::Z, &blocks)
+                .mirrored(Axis::Z, &blocks)
+                .cells,
             schematic.cells
         );
+    }
+
+    #[test]
+    fn mirroring_mirrors_block_states_and_composition_parts() {
+        use bones_cubed_block::models::BlockModel;
+        use bones_cubed_block::rotation::{BlockRotation, is_mirrored};
+        use bones_cubed_block::shape::{property_bits, with_property_bits};
+
+        let mut blocks = Assets::default();
+        let stairs =
+            blocks.add(Block::new("Stairs", BlockModel::Empty).with_rotation(BlockRotation::Y));
+        let fixed = blocks.add(Block::new("Fixed", BlockModel::Empty));
+        let part = with_property_bits(1, 0b101);
+        let mut schematic = Schematic::new(UVec3::new(3, 1, 1), block(0));
+        schematic.set_block_with_state(UVec3::ZERO, &stairs, part);
+        schematic.set_block_with_state(UVec3::X, &fixed, 0);
+        let index = schematic
+            .add_composition(vec![(stairs.clone(), part), (fixed.clone(), 0)])
+            .unwrap();
+        let composite = block(9);
+        schematic.set_block_with_state(UVec3::new(2, 0, 0), &composite, index);
+
+        let mirrored = schematic.mirrored(Axis::X, &blocks);
+        let (handle, state) = mirrored.block_with_state(UVec3::new(2, 0, 0)).unwrap();
+        assert_eq!(handle, &stairs);
+        assert!(is_mirrored(state));
+        assert_eq!(property_bits(state), 0b101);
+        // East-west mirroring turns a stair facing east to face west.
+        assert_eq!(
+            blocks.get(&stairs).unwrap().basis(state)[2],
+            -blocks.get(&stairs).unwrap().basis(part)[2]
+        );
+        assert_eq!(mirrored.block_with_state(UVec3::X), Some((&fixed, 0)));
+        assert_eq!(
+            mirrored.block_with_state(UVec3::ZERO),
+            Some((&composite, index))
+        );
+        assert_eq!(
+            mirrored.composition(index).unwrap()[0],
+            (stairs.clone(), state)
+        );
+        assert_eq!(mirrored.composition(index).unwrap()[1], (fixed, 0));
+        // Mirroring twice gives the original states back, and the palette
+        // lookup finds them again.
+        let back = mirrored.mirrored(Axis::X, &blocks);
+        assert_eq!(
+            back.block_with_state(UVec3::new(2, 0, 0)),
+            Some((&composite, index))
+        );
+        assert_eq!(back.composition(index).unwrap()[0], (stairs.clone(), part));
+        assert_eq!(back.block_with_state(UVec3::ZERO), Some((&stairs, part)));
     }
 
     #[test]

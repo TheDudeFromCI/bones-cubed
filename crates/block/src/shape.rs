@@ -1,17 +1,19 @@
 //! Parametric block shapes and the properties they keep in a block's state.
 //!
 //! A block state is 16 bits. The low [`ROTATION_BITS`] hold the block's
-//! orientation (see [`BlockRotation`](crate::rotation::BlockRotation)). The
-//! remaining [`PROPERTY_BITS`] hold the properties of the block's shape, so
-//! one shaped block asset can be placed at many sizes.
+//! orientation (see [`BlockRotation`](crate::rotation::BlockRotation)): a
+//! rotation in bits 0–4 and a mirror flag in bit 5. The remaining
+//! [`PROPERTY_BITS`] hold the properties of the block's shape, so one shaped
+//! block asset can be placed at many sizes.
 //!
 //! Shapes are described in the block's local space, before rotation: a
 //! unit cell from `(0, 0, 0)` to `(1, 1, 1)`, with +Y up and +Z north.
 
 use bevy::math::{IVec3, Vec3};
 
-/// How many low bits of a block state hold its orientation.
-pub const ROTATION_BITS: u32 = 5;
+/// How many low bits of a block state hold its orientation, mirror flag
+/// included.
+pub const ROTATION_BITS: u32 = 6;
 
 /// The bits of a block state that hold its orientation.
 pub const ROTATION_MASK: u16 = (1 << ROTATION_BITS) - 1;
@@ -19,7 +21,7 @@ pub const ROTATION_MASK: u16 = (1 << ROTATION_BITS) - 1;
 /// How many high bits of a block state hold its shape properties.
 pub const PROPERTY_BITS: u32 = 16 - ROTATION_BITS;
 
-/// The orientation part of a block state.
+/// The orientation part of a block state, mirror flag included.
 pub const fn rotation_bits(state: u16) -> u16 {
     state & ROTATION_MASK
 }
@@ -34,7 +36,8 @@ pub const fn with_property_bits(state: u16, properties: u16) -> u16 {
     rotation_bits(state) | (properties << ROTATION_BITS)
 }
 
-/// Replaces the orientation of a state, keeping its shape properties.
+/// Replaces the orientation of a state, mirror flag included, keeping its
+/// shape properties.
 pub const fn with_rotation_bits(state: u16, rotation: u16) -> u16 {
     (state & !ROTATION_MASK) | (rotation & ROTATION_MASK)
 }
@@ -119,18 +122,48 @@ impl Slab {
 }
 
 /// A slope along local +Z, from [`Self::start`] at the south face to
-/// [`Self::end`] at the north face. Heights are whole eighths of a block,
-/// from `0` (the floor of the cell) to `8` (its top), so ramps placed in a
-/// row continue each other's slope. The default climbs the whole cell.
+/// [`Self::end`] at the north face. Heights are whole eighths of a block:
+/// the start from `0` (the floor of the cell) to `7`, the end from `1` to `8`
+/// (the top of the cell). A slope the other way is the same ramp turned
+/// around, so ramps placed in a row continue each other's slope. An end
+/// below the start still reads as a downhill slope.
 ///
-/// Bits: 0–3 start height, 4–7 end height. Stored values above `8` read as
-/// `8`.
+/// [`Self::profile`] makes the ramp narrower or thinner. The default climbs
+/// the whole cell and is solid down to the floor.
+///
+/// Bits: 0–2 start, 3–5 end minus one, 6 profile (thickness or width), 7–9
+/// size minus one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Ramp {
-    /// The height at the south (−Z) face, in eighths of a block.
+    /// The height at the south (−Z) face, in eighths of a block, `0` to `7`.
     pub start: u8,
-    /// The height at the north (+Z) face, in eighths of a block.
+    /// The height at the north (+Z) face, in eighths of a block, `1` to `8`.
     pub end: u8,
+    /// Which way the ramp is cut down, and by how much.
+    pub profile: RampProfile,
+}
+
+/// How a [`Ramp`] is cut down from the full cell. Sizes are eighths of a
+/// block, from `1` to `8`; `8` leaves the ramp whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RampProfile {
+    /// The full width of the cell, but only this deep below the slope,
+    /// measured straight down: a sloped panel, such as a roof with space
+    /// under it. The underside never goes below the floor of the cell.
+    Thickness(u8),
+    /// Solid down to the floor, but only this wide along local X, against
+    /// the west (−X) face: a sloped wall, such as a gable. Mirror the block
+    /// to put it against the east face.
+    Width(u8),
+}
+
+impl RampProfile {
+    /// The size in eighths of a block, `1` to `8`.
+    pub fn size(self) -> u8 {
+        match self {
+            Self::Thickness(size) | Self::Width(size) => size.clamp(1, Ramp::MAX_HEIGHT),
+        }
+    }
 }
 
 impl Default for Ramp {
@@ -138,25 +171,36 @@ impl Default for Ramp {
         Self {
             start: 0,
             end: Self::MAX_HEIGHT,
+            profile: RampProfile::Thickness(Self::MAX_HEIGHT),
         }
     }
 }
 
 impl Ramp {
-    /// The largest start or end height: the top of the cell.
+    /// The largest start height.
+    pub const MAX_START: u8 = 7;
+    /// The largest end height and profile size: the full cell.
     pub const MAX_HEIGHT: u8 = 8;
 
     fn from_bits(bits: u16) -> Self {
-        let height = |bits: u16| ((bits & 0b1111) as u8).min(Self::MAX_HEIGHT);
+        let size = ((bits >> 7) & 0b111) as u8 + 1;
         Self {
-            start: height(bits),
-            end: height(bits >> 4),
+            start: (bits & 0b111) as u8,
+            end: ((bits >> 3) & 0b111) as u8 + 1,
+            profile: if bits & (1 << 6) == 0 {
+                RampProfile::Thickness(size)
+            } else {
+                RampProfile::Width(size)
+            },
         }
     }
 
     fn to_bits(self) -> u16 {
-        let height = |value: u8| u16::from(value.min(Self::MAX_HEIGHT));
-        height(self.start) | (height(self.end) << 4)
+        let start = u16::from(self.start.min(Self::MAX_START));
+        let end = u16::from(self.end.clamp(1, Self::MAX_HEIGHT) - 1);
+        let size = u16::from(self.profile.size() - 1);
+        let narrow = matches!(self.profile, RampProfile::Width(_));
+        start | (end << 3) | flag(narrow, 6) | (size << 7)
     }
 }
 
@@ -355,14 +399,26 @@ impl ShapeProperties {
                 )])
             }
             Self::Ramp(ramp) => {
-                let height = |value: u8| f32::from(value.min(Ramp::MAX_HEIGHT)) / 8.0;
-                let (start, end) = (height(ramp.start), height(ramp.end));
-                if start == end && start == 0.0 {
-                    Solid::Boxes(Vec::new())
-                } else if start == end {
-                    Solid::Boxes(vec![Cuboid::new(Vec3::ZERO, Vec3::new(1.0, start, 1.0))])
+                let ramp = Ramp::from_bits(ramp.to_bits());
+                let eighth = |value: u8| f32::from(value) / 8.0;
+                let (start, end) = (eighth(ramp.start), eighth(ramp.end));
+                let size = eighth(ramp.profile.size());
+                let (width, thickness) = match ramp.profile {
+                    RampProfile::Thickness(_) => (1.0, size),
+                    RampProfile::Width(_) => (size, 1.0),
+                };
+                if start == end {
+                    Solid::Boxes(vec![Cuboid::new(
+                        Vec3::new(0.0, (start - thickness).max(0.0), 0.0),
+                        Vec3::new(width, start, 1.0),
+                    )])
                 } else {
-                    Solid::Ramp { start, end }
+                    Solid::Ramp {
+                        start,
+                        end,
+                        width,
+                        thickness,
+                    }
                 }
             }
             Self::Edge(edge) => {
@@ -421,12 +477,22 @@ impl ShapeProperties {
     /// such as `IVec3::NEG_Y` for the bottom face.
     pub fn covers_face(self, direction: IVec3) -> bool {
         match self.solid() {
-            Solid::Ramp { start, end } => match direction {
-                IVec3::NEG_Y => true,
-                IVec3::NEG_Z => start >= 1.0,
-                IVec3::Z => end >= 1.0,
-                _ => false,
-            },
+            Solid::Ramp {
+                start,
+                end,
+                width,
+                thickness,
+            } => {
+                // Only a whole ramp, solid down to the floor, fills faces.
+                let solid = width >= 1.0 && thickness >= start.max(end);
+                solid
+                    && match direction {
+                        IVec3::NEG_Y => true,
+                        IVec3::NEG_Z => start >= 1.0,
+                        IVec3::Z => end >= 1.0,
+                        _ => false,
+                    }
+            }
             Solid::Boxes(boxes) => {
                 let Some(face) = Face::from_direction(direction) else {
                     return false;
@@ -461,8 +527,15 @@ fn offset(centered: bool, size: f32) -> f32 {
 pub(crate) enum Solid {
     /// A union of boxes that only touch, never overlap.
     Boxes(Vec<Cuboid>),
-    /// A full-width ramp along +Z with different heights at each end.
-    Ramp { start: f32, end: f32 },
+    /// A ramp along +Z with different heights at each end, `width` wide
+    /// from the west face and `thickness` deep below its slope, but never
+    /// below the floor.
+    Ramp {
+        start: f32,
+        end: f32,
+        width: f32,
+        thickness: f32,
+    },
 }
 
 /// An axis-aligned box in local space.
@@ -639,7 +712,11 @@ mod tests {
                 height: 5,
                 centered: true,
             }),
-            ShapeProperties::Ramp(Ramp { start: 2, end: 7 }),
+            ShapeProperties::Ramp(Ramp {
+                start: 2,
+                end: 7,
+                profile: RampProfile::Width(3),
+            }),
             ShapeProperties::Edge(Edge {
                 thickness: 15,
                 face: true,
@@ -666,7 +743,7 @@ mod tests {
             );
             assert!(properties.to_bits() < 1 << PROPERTY_BITS);
         }
-        assert_eq!(with_rotation_bits(0xFFE0, 3), 0xFFE3);
+        assert_eq!(with_rotation_bits(0xFFFF, 3), 0xFFC3);
     }
 
     #[test]
@@ -692,10 +769,30 @@ mod tests {
         }
         assert!(!slab(3, true).covers_face(IVec3::NEG_Y));
 
-        // Stored heights above 8 read as the top of the cell.
-        assert_eq!(Ramp::from_bits(0xFF), Ramp { start: 8, end: 8 });
-        assert_eq!(Ramp::default().to_bits(), 8 << 4);
-        let ramp = ShapeProperties::Ramp(Ramp { start: 2, end: 8 });
+        // Every 10-bit pattern is a ramp, and reads back the same.
+        for bits in 0 .. 1 << 10 {
+            assert_eq!(Ramp::from_bits(bits).to_bits(), bits);
+        }
+        // Out-of-range fields are clamped when stored.
+        let wild = Ramp {
+            start: 12,
+            end: 0,
+            profile: RampProfile::Width(20),
+        };
+        assert_eq!(
+            Ramp::from_bits(wild.to_bits()),
+            Ramp {
+                start: 7,
+                end: 1,
+                profile: RampProfile::Width(8),
+            }
+        );
+        // The default ramp is solid from the floor to the top of the cell.
+        assert_eq!(Ramp::from_bits(Ramp::default().to_bits()), Ramp::default());
+        let ramp = ShapeProperties::Ramp(Ramp {
+            start: 2,
+            ..Ramp::default()
+        });
         assert!(ramp.covers_face(IVec3::NEG_Y));
         assert!(ramp.covers_face(IVec3::Z));
         assert!(!ramp.covers_face(IVec3::NEG_Z));

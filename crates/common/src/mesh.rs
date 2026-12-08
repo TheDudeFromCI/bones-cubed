@@ -108,8 +108,20 @@ impl TerrainMesh {
         self.layers.extend_from_slice(&other.layers);
         self.colors.extend_from_slice(&other.colors);
 
-        self.indices
-            .extend(other.indices.iter().map(|i| i + offset));
+        // A reflection turns triangles inside out: swap two corners of each
+        // so they face the way their normals point again.
+        if matrix.determinant() < 0.0 {
+            for triangle in other.indices.chunks_exact(3) {
+                self.indices.extend([
+                    triangle[0] + offset,
+                    triangle[2] + offset,
+                    triangle[1] + offset,
+                ]);
+            }
+        } else {
+            self.indices
+                .extend(other.indices.iter().map(|i| i + offset));
+        }
     }
 
     /// Appends a triangle to the mesh.
@@ -263,11 +275,22 @@ impl Mul<Transform> for TerrainQuad {
 
     fn mul(self, rhs: Transform) -> Self::Output {
         let matrix = rhs.to_matrix();
-        TerrainQuad(
-            matrix * self.0,
-            matrix * self.1,
-            matrix * self.2,
-            matrix * self.3,
-        )
+        // A reflection reverses the winding, so the corners go the other way
+        // round to keep the quad facing along its normal.
+        if matrix.determinant() < 0.0 {
+            TerrainQuad(
+                matrix * self.0,
+                matrix * self.3,
+                matrix * self.2,
+                matrix * self.1,
+            )
+        } else {
+            TerrainQuad(
+                matrix * self.0,
+                matrix * self.1,
+                matrix * self.2,
+                matrix * self.3,
+            )
+        }
     }
 }

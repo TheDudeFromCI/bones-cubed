@@ -132,7 +132,7 @@ Each block shape tool shows a panel under the rail while chosen:
 | Tool | Settings |
 | ---- | -------- |
 | **Slab** | Height in eighths of a block (1–8), and **Centered**, which centres the slab instead of resting it on the face. |
-| **Ramp** | Start and end heights in eighths (0–8), at the south and north faces. |
+| **Ramp** | Start height (0–7) and end height (1–8) in eighths, at the south and north faces. **Profile** picks whether **Size** (1–8 eighths) sets the ramp's thickness under the slope or its width. |
 | **Edge** | Thickness in sixteenths (1–16), **Face**, which moves it to the middle of a face, and **Center**, which moves it to the middle of the block. |
 | **Corner** | Thickness in sixteenths (1–16), and **Edge**, **Face** and **Center**, which move it to the middle of an edge, a face or the block. |
 | **Stairs** | Step count (2, 3, 4 or 6), and **Inner** or **Outer** for corner stairs. |
@@ -179,7 +179,8 @@ the preview cell is empty, so the world shows through. Every other cell
 shows the block the paste writes. The preview is worked out again each
 time the paste moves, turns or mirrors, and after an undo or redo. Turning a
 paste also turns its block models and fixed actors, including their
-footprints. See [Schematics](schematics.md#rotating-and-mirroring).
+footprints. Mirroring a paste mirrors its block models too, textures
+included; fixed actors only move with their footprints. See [Schematics](schematics.md#rotating-and-mirroring).
 
 Drag with the right mouse button to pan, drag with the middle button to
 orbit, and scroll to zoom.

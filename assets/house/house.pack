@@ -3,6 +3,7 @@ Pack(
     version: "1.0.0",
     description: "Slab, ramp and edge blocks for building a small house",
     blocks: [
+        "<block:house:brick_gable>",
         "<block:house:brick_wall>",
         "<block:house:carpet>",
         "<block:house:glass_pane>",

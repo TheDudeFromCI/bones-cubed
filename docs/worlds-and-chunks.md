@@ -161,8 +161,10 @@ The [block asset](assets.md#block-rotation) sets the rotation mode. Call
 along `up`, which places a shape against a clicked face. Run
 `cargo run --example block_rotation` to see rotated cubes and vases.
 
-The low 5 bits of a state hold the orientation, and the other 11 hold the
-properties of [shape blocks](assets.md#shapes). Use
+The low 6 bits of a state hold the orientation: a rotation index and, in
+bit 5, the [mirror flag](assets.md#mirroring). The other 10 hold the
+properties of [shape blocks](assets.md#shapes). `Block::mirror(state,
+normal)` gives the mirror image of a state across a chunk plane. Use
 `ShapeProperties::apply(state)` and `Block::shape(state)` from
 `bones_cubed::block::shape` to write and read them.
 
