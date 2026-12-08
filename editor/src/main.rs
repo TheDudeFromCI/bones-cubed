@@ -12,6 +12,7 @@ mod save_indicator;
 mod schematic_doc;
 mod shape_tools;
 mod tools;
+mod tooltip;
 mod world_panels;
 
 use std::path::Path;
@@ -94,6 +95,13 @@ fn main() {
         .init_resource::<world_panels::WorldPanels>()
         .add_observer(tools::make_chunks_pickable)
         .add_systems(Startup, setup)
+        .add_systems(Update, tooltip::register.after(neko_maid::NekoMaidSystems))
+        .add_systems(
+            PostUpdate,
+            tooltip::keep_on_screen
+                .after(bevy::ui::UiSystems::Layout)
+                .before(bevy::ui::UiSystems::PostLayout),
+        )
         .add_systems(
             Update,
             (
@@ -282,7 +290,8 @@ mod tests {
             NekoMaidPlugin,
         ))
         .init_asset::<Font>()
-        .init_asset::<Image>();
+        .init_asset::<Image>()
+        .add_systems(Update, tooltip::register.after(neko_maid::NekoMaidSystems));
         let icon = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
@@ -317,6 +326,8 @@ mod tests {
         app.update();
         let closed = nodes(&mut app);
         assert!(closed > 0);
+        let mut tooltips = app.world_mut().query::<&tooltip::EditorTooltip>();
+        assert!(tooltips.iter(app.world()).next().is_some());
         let row = |label: &str, value: &str| {
             Value::list([Value::dict([
                 ("label", Value::from(label)),

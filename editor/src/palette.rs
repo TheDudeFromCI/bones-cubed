@@ -239,6 +239,12 @@ pub(crate) fn show_tooltip(
             * inverse_scale;
         Some(Value::dict([
             ("label", Value::from(name.as_str())),
+            (
+                "max-width",
+                Value::from(Val::Px(
+                    (window.physical_width() as f32 * inverse_scale).min(220.0),
+                )),
+            ),
             ("right", Value::from(Val::Px(right.max(8.0)))),
             ("bottom", Value::from(Val::Px(bottom + 6.0))),
         ]))

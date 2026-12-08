@@ -1,0 +1,68 @@
+use bevy::picking::Pickable;
+use bevy::prelude::*;
+use bevy::ui::{ComputedUiRenderTargetInfo, GlobalZIndex, UiGlobalTransform};
+use neko_maid::prelude::NekoElement;
+
+#[derive(Component)]
+pub(crate) struct EditorTooltip;
+
+// Matches the tooltip layer in toolbar.neko_ui. NekoMaid does not expose
+// an element's style classes to Rust.
+const TOOLTIP_LAYER: i32 = 100;
+
+pub(crate) fn register(
+    mut commands: Commands,
+    nodes: Query<(Entity, &GlobalZIndex, &Children), (With<NekoElement>, Changed<GlobalZIndex>)>,
+) {
+    for (entity, layer, children) in &nodes {
+        if layer.0 != TOOLTIP_LAYER {
+            continue;
+        }
+
+        commands
+            .entity(entity)
+            .insert((EditorTooltip, Pickable::IGNORE));
+        for child in children.iter() {
+            commands.entity(child).insert(Pickable::IGNORE);
+        }
+    }
+}
+
+pub(crate) fn keep_on_screen(
+    tooltips: Query<
+        (
+            Entity,
+            &ComputedNode,
+            &ComputedUiRenderTargetInfo,
+            &Children,
+        ),
+        With<EditorTooltip>,
+    >,
+    mut transforms: Query<&mut UiGlobalTransform>,
+) {
+    for (entity, node, target, children) in &tooltips {
+        let Ok(mut transform) = transforms.get_mut(entity) else {
+            continue;
+        };
+        let half_size = node.size() / 2.0;
+        let mut affine = transform.affine();
+        let center = affine.translation;
+        let last_center = (target.physical_size().as_vec2() - half_size).max(half_size);
+        affine.translation = center.clamp(half_size, last_center);
+        let offset = affine.translation - center;
+        if offset == Vec2::ZERO {
+            continue;
+        }
+
+        // Layout recalculates global transforms each frame. Move the label
+        // with its background before Bevy computes clipping and extracts UI.
+        *transform = affine.into();
+        for child in children.iter() {
+            if let Ok(mut transform) = transforms.get_mut(child) {
+                let mut affine = transform.affine();
+                affine.translation += offset;
+                *transform = affine.into();
+            }
+        }
+    }
+}
