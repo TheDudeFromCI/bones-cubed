@@ -976,17 +976,22 @@ mod tests {
     }
 
     fn block_at(app: &App, root: Entity, pos: BlockPos) -> Handle<Block> {
+        block_state_at(app, root, pos).0
+    }
+
+    fn block_state_at(app: &App, root: Entity, pos: BlockPos) -> (Handle<Block>, u16) {
+        let (block, state) = chunk_at(app, root, pos).get_block_with_state(pos.local_pos());
+        (block.clone(), state)
+    }
+
+    fn chunk_at(app: &App, root: Entity, pos: BlockPos) -> &BChunk {
         let chunk = app
             .world()
             .get::<BWorld>(root)
             .unwrap()
             .get_chunk(pos.chunk_pos())
             .unwrap();
-        app.world()
-            .get::<BChunk>(chunk)
-            .unwrap()
-            .get_block(pos.local_pos())
-            .clone()
+        app.world().get::<BChunk>(chunk).unwrap()
     }
 
     fn chunk_count(app: &App, root: Entity) -> usize {
@@ -1014,17 +1019,20 @@ mod tests {
         use bones_cubed::world::WorldSystemSets;
 
         let mut app = editor();
-        app.add_message::<NekoEvent>().add_systems(
-            Update,
-            (
-                layer_slice::controls.after(update_document),
-                layer_slice::sync
-                    .after(WorldSystemSets::SyncFixedActors)
-                    .before(WorldSystemSets::FindDirtyChunks),
-                layer_slice::forward_hover.after(WorldSystemSets::UpdateHover),
-            )
-                .chain(),
-        );
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<neko_maid::NekoFocus>()
+            .add_message::<NekoEvent>()
+            .add_systems(
+                Update,
+                (
+                    layer_slice::controls.after(update_document),
+                    layer_slice::sync
+                        .after(WorldSystemSets::SyncFixedActors)
+                        .before(WorldSystemSets::FindDirtyChunks),
+                    layer_slice::forward_hover.after(WorldSystemSets::UpdateHover),
+                )
+                    .chain(),
+            );
         app
     }
 
@@ -1041,7 +1049,7 @@ mod tests {
             app,
             Value::dict([
                 ("name", Value::from("slice-height")),
-                ("value", Value::from(height.to_string())),
+                ("value", Value::from(f64::from(height))),
             ]),
         );
         app.update();
@@ -1055,6 +1063,277 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<bevy::input::mouse::MouseWheel>();
+    }
+
+    fn tool_frame(
+        app: &mut App,
+        system: bevy::ecs::system::SystemId,
+        root: Entity,
+        pos: BlockPos,
+        mouse_pressed: Option<bool>,
+    ) {
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        let ecs = app.world_mut();
+        ecs.get_mut::<PickableWorld>(root).unwrap().hovered = Some(HoveredBlock {
+            pos,
+            face: BlockFace::Top,
+        });
+        let mut mouse = ecs.resource_mut::<ButtonInput<MouseButton>>();
+        match mouse_pressed {
+            Some(true) => mouse.press(MouseButton::Left),
+            Some(false) => mouse.release(MouseButton::Left),
+            None => {}
+        }
+        ecs.run_system(system).unwrap();
+        ecs.resource_mut::<ButtonInput<MouseButton>>().clear();
+    }
+
+    fn tool_test_world() -> (App, PathBuf, Entity) {
+        let dir = temp_dir();
+        let mut app = editor();
+        init_tool_input(&mut app);
+        app.add_message::<NekoEvent>();
+        select(
+            &mut app,
+            &dir.join("tools.b3world"),
+            Some(NewWorld {
+                size: UVec3::new(2, 1, 1),
+                floor_height: 1,
+                floor: Some("<block:terrain:grass>".into()),
+                ..default()
+            }),
+        );
+        wait(&mut app, "new world", settled);
+        let root = open_world(&mut app);
+        (app, dir, root)
+    }
+
+    #[test]
+    fn picking_rotated_blocks_preserves_state_until_a_manual_palette_selection() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::block::rotation::MIRRORED;
+        use bones_cubed::block::shape::{ShapeProperties, Stairs};
+        use bones_cubed::edit::edit::{AddToComposite, SetBlock};
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, Tools, tool_events, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let palette = app.world().resource::<Palette>();
+        let index = palette
+            .entries
+            .iter()
+            .position(|entry| entry.label == "Dirt Stairs")
+            .unwrap();
+        let stairs = palette.entries[index].block.clone();
+        let source = BlockPos::new(1, 1, 1);
+        let properties = ShapeProperties::Stairs(Stairs {
+            steps: 3,
+            inner: true,
+            outer: false,
+        });
+        let state = properties.apply(7 | MIRRORED);
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(SetBlock {
+                pos: source,
+                block: stairs.clone(),
+                state,
+            });
+        finish_edits(&mut app, root);
+
+        let system = app.world_mut().register_system(use_tools);
+        let click = |app: &mut App, pos| {
+            tool_frame(app, system, root, pos, Some(true));
+            tool_frame(app, system, root, pos, Some(false));
+            finish_edits(app, root);
+        };
+        let floor = |x| BlockPos::new(x, 0, 1);
+        let above = |x| BlockPos::new(x, 1, 1);
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
+        click(&mut app, source);
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Stairs);
+        click(&mut app, floor(2));
+        assert_eq!(
+            block_state_at(&app, root, above(2)),
+            (stairs.clone(), state)
+        );
+
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Place;
+        click(&mut app, floor(6));
+        assert_eq!(
+            block_state_at(&app, root, above(6)),
+            (stairs.clone(), state)
+        );
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Stairs;
+
+        emit_toolbar(
+            &mut app,
+            Value::dict([
+                ("name", Value::from("palette")),
+                ("value", Value::from(index as f64)),
+            ]),
+        );
+        app.world_mut().run_system_once(tool_events).unwrap();
+        click(&mut app, floor(3));
+        assert_eq!(block_state_at(&app, root, above(3)), (stairs.clone(), 0));
+
+        // The same stair can be picked as part of a composition. The clone
+        // must store its own recipe in a different chunk when placed there.
+        let second_state = properties.apply(2);
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(AddToComposite {
+                pos: source,
+                block: stairs.clone(),
+                state: second_state,
+            });
+        finish_edits(&mut app, root);
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
+        click(&mut app, source);
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Place);
+        click(&mut app, floor(-4));
+        let (block, index) = block_state_at(&app, root, above(-4));
+        assert_eq!(&block, app.world().resource::<BuiltinContent>().composite());
+        assert_eq!(
+            chunk_at(&app, root, above(-4)).composition(index).unwrap(),
+            &[(stairs.clone(), state), (stairs, second_state)]
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn escape_and_tool_changes_end_line_continuation() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::world::builtin::BuiltinContent;
+
+        use crate::palette::build_palette;
+        use crate::tools::{Tool, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let system = app.world_mut().register_system(use_tools);
+        let floor = |x, z| BlockPos::new(x, 0, z);
+        let air = app.world().resource::<BuiltinContent>().air().clone();
+        for (z, switch_to) in [(1, None), (3, Some(Tool::Pick)), (5, Some(Tool::Chunk))] {
+            app.world_mut().resource_mut::<Tools>().tool = Tool::Line;
+            tool_frame(&mut app, system, root, floor(1, z), Some(true));
+            tool_frame(&mut app, system, root, floor(3, z), Some(false));
+            finish_edits(&mut app, root);
+            assert_ne!(block_at(&app, root, BlockPos::new(3, 1, z)), air);
+            if let Some(tool) = switch_to {
+                app.world_mut().resource_mut::<Tools>().tool = tool;
+            } else {
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .press(KeyCode::Escape);
+            }
+            tool_frame(&mut app, system, root, floor(5, z), None);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.world_mut().resource_mut::<Tools>().tool = Tool::Line;
+            tool_frame(&mut app, system, root, floor(5, z), Some(true));
+            tool_frame(&mut app, system, root, floor(5, z), Some(false));
+            finish_edits(&mut app, root);
+            assert_eq!(block_at(&app, root, BlockPos::new(5, 1, z)), air);
+        }
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_shortcuts_and_toolbar_history_do_not_conflict() {
+        use std::sync::Arc;
+
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::schematic::schematic::Schematic;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+        use crate::tools::use_tools;
+
+        let (mut app, dir, root) = tool_test_world();
+        let ecs = app.world_mut();
+        let tools = ecs.register_system(use_tools);
+        let clipboard = ecs.register_system(use_clipboard);
+        let toolbar = ecs.spawn(NekoUITree::new(Handle::default())).id();
+        let flags = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(crate::update_toolbar)
+                .unwrap();
+            let tree = app.world().get::<NekoUITree>(toolbar).unwrap();
+            ["can-undo", "can-redo"]
+                .map(|name| tree.get_var(name).and_then(Value::as_bool).unwrap())
+        };
+        let floor = BlockPos::new(1, 0, 1);
+        let grass = block_at(&app, root, floor);
+        let both = |app: &mut App| {
+            tool_frame(app, tools, root, floor, None);
+            app.world_mut().run_system(clipboard).unwrap();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            finish_edits(app, root);
+        };
+
+        assert_eq!(flags(&mut app), [false, false]);
+        let status = app.world().resource::<Editor>().status.clone();
+        emit_toolbar(&mut app, Value::from("undo"));
+        emit_toolbar(&mut app, Value::from("redo"));
+        both(&mut app);
+        assert_eq!(app.world().resource::<Editor>().status, status);
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        for x in [1, 2] {
+            queue.push(RegionModify::single(BlockPos::new(x, 1, 1), grass.clone()));
+        }
+        finish_edits(&mut app, root);
+        assert_eq!(flags(&mut app), [true, false]);
+        emit_toolbar(&mut app, Value::from("undo"));
+        both(&mut app);
+        assert_eq!(flags(&mut app), [true, true]);
+
+        let paste = Arc::new(Schematic::new(UVec3::ONE, grass.clone()));
+        app.world_mut()
+            .resource_mut::<Clipboard>()
+            .paste_for_test(paste, BlockPos::new(4, 1, 1));
+        both(&mut app);
+        let preview = app.world().resource::<Clipboard>().preview().unwrap();
+        for (key, shift) in [(KeyCode::KeyZ, true), (KeyCode::KeyY, false)] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::ControlLeft);
+            if shift {
+                keys.press(KeyCode::ShiftLeft);
+            }
+            keys.press(key);
+            both(&mut app);
+            assert_eq!(flags(&mut app), [true, true]);
+            assert!(app.world().resource::<Clipboard>().is_pasting());
+        }
+        emit_toolbar(&mut app, Value::from("undo"));
+        both(&mut app);
+        assert_eq!(flags(&mut app), [false, true]);
+        assert!(app.world().resource::<Clipboard>().is_pasting());
+        emit_toolbar(&mut app, Value::from("redo"));
+        both(&mut app);
+        assert_eq!(flags(&mut app), [true, true]);
+
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyZ);
+        both(&mut app);
+        assert!(!app.world().resource::<Clipboard>().is_pasting());
+        assert!(app.world().get_entity(preview).is_err());
+        assert_eq!(flags(&mut app), [true, true]);
+        assert_eq!(block_at(&app, root, BlockPos::new(1, 1, 1)), grass);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1535,6 +1814,36 @@ mod tests {
         };
 
         emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        slice_height(&mut app, 1000);
+        assert_eq!(app.world().resource::<LayerSlice>().height, 47);
+        slice_height(&mut app, -1000);
+        assert_eq!(app.world().resource::<LayerSlice>().height, 0);
+        let tree = app
+            .world_mut()
+            .spawn(NekoUITree::new(Handle::default()))
+            .id();
+        for (key, height) in [
+            (KeyCode::ArrowUp, 1),
+            (KeyCode::ArrowDown, 0),
+            (KeyCode::ArrowDown, 0),
+        ] {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.world_mut()
+                .run_system_once(crate::update_toolbar)
+                .unwrap();
+            assert_eq!(app.world().resource::<LayerSlice>().height, height);
+            let tree = app.world().get::<NekoUITree>(tree).unwrap();
+            assert_eq!(
+                tree.get_var("slice-height").and_then(Value::as_f64),
+                Some(f64::from(height))
+            );
+        }
         slice_height(&mut app, 18);
         let preview = overlay(&mut app);
         let copy = chunk(&app, preview, 1).unwrap();
@@ -1714,14 +2023,15 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
         use bevy::transform::TransformPlugin;
         use bones_cubed::edit::edit::PlaceFixedActor;
-        use bones_cubed::world::fixed_actor::FixedActor;
+        use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation};
 
         use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, Tools, use_tools};
 
         let dir = temp_dir();
         let mut app = slice_editor();
-        app.add_plugins((TransformPlugin, VisibilityPlugin))
-            .init_resource::<Palette>();
+        app.add_plugins((TransformPlugin, VisibilityPlugin));
+        init_tool_input(&mut app);
         let pack: Handle<Pack> = app
             .world()
             .resource::<AssetServer>()
@@ -1760,7 +2070,7 @@ mod tests {
         app.world_mut()
             .get_mut::<EditQueue>(root)
             .unwrap()
-            .push(PlaceFixedActor { anchor, block });
+            .push(PlaceFixedActor { anchor, block }.with_rotation(FixedActorRotation::Left));
         app.update();
         let chunk = app
             .world()
@@ -1784,6 +2094,26 @@ mod tests {
                 "door at slice Y={height}"
             );
         }
+
+        // Pick from the second cell of the door's footprint, then place a copy.
+        emit_toolbar(&mut app, Value::from("toggle-layer-slice"));
+        app.update();
+        let system = app.world_mut().register_system(use_tools);
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
+        tool_frame(&mut app, system, root, BlockPos::new(1, 2, 1), Some(true));
+        tool_frame(&mut app, system, root, BlockPos::new(1, 2, 1), Some(false));
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Place);
+        let floor = BlockPos::new(5, 0, 1);
+        tool_frame(&mut app, system, root, floor, Some(true));
+        finish_edits(&mut app, root);
+        let copy_anchor = BlockPos::new(5, 1, 1);
+        let copy = chunk_at(&app, root, copy_anchor)
+            .get_fixed_actor(copy_anchor.local_pos())
+            .unwrap();
+        assert_eq!(
+            app.world().get::<FixedActor>(copy).unwrap().rotation(),
+            FixedActorRotation::Left
+        );
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }

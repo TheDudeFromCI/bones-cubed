@@ -9,10 +9,11 @@ use bevy::prelude::*;
 use bevy_panorbit_camera::PanOrbitCamera;
 use bones_cubed::block::asset::Block;
 use bones_cubed::block::rotation::RotationAxis;
-use bones_cubed::block::shape::ShapeKind;
+use bones_cubed::block::shape::{ShapeKind, ShapeProperties};
 use bones_cubed::edit::edit::{
     AddToComposite,
     Edit,
+    EditContext,
     PlaceFixedActor,
     RegionModify,
     RemoveFixedActor,
@@ -23,11 +24,12 @@ use bones_cubed::edit::filter::SingleBlock;
 use bones_cubed::edit::gizmos::ShapePreview;
 use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue};
 use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
+use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::builtin::BuiltinContent;
-use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::chunk::{BChunk, Composition};
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::picking::{HoveredBlock, PickableChunk, PickableWorld};
-use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::pos::{BlockPos, ChunkPos};
 use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
@@ -196,6 +198,18 @@ pub(crate) struct Tools {
     /// What the shape block tools place.
     pub shapes: ShapeSettings,
     actor_rotation: FixedActorRotation,
+    picked: Option<Picked>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Picked {
+    Block {
+        id: AssetId<Block>,
+        state: u16,
+        previous_shape: Option<ShapeProperties>,
+    },
+    Actor,
+    Composite(Composition),
 }
 
 impl Default for Tools {
@@ -206,11 +220,30 @@ impl Default for Tools {
             thickness: 1,
             shapes: ShapeSettings::default(),
             actor_rotation: FixedActorRotation::None,
+            picked: None,
         }
     }
 }
 
 impl Tools {
+    fn picked_state(&self, entry: &PaletteEntry) -> Option<u16> {
+        match self.picked {
+            Some(Picked::Block { id, state, .. }) if id == entry.block.id() => Some(state),
+            _ => None,
+        }
+    }
+
+    fn clear_pick(&mut self) {
+        match self.picked.take() {
+            Some(Picked::Block {
+                previous_shape: Some(previous),
+                ..
+            }) => self.shapes.set(previous),
+            Some(Picked::Actor) => self.actor_rotation = FixedActorRotation::None,
+            _ => {}
+        }
+    }
+
     /// Makes lines `steps` blocks thicker, or thinner if negative, from 1
     /// to [`MAX_LINE_THICKNESS`]. Returns whether the thickness changed.
     fn thicken(&mut self, steps: i32) -> bool {
@@ -319,17 +352,38 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
 }
 
 /// The edit that places a palette entry at a cell.
-fn place_edit(entry: &PaletteEntry, pos: BlockPos, rotation: FixedActorRotation) -> Box<dyn Edit> {
+fn place_edit(entry: &PaletteEntry, pos: BlockPos, tools: &Tools) -> Box<dyn Edit> {
     if entry.fixed {
         Box::new(
             PlaceFixedActor {
                 anchor: pos,
                 block: entry.block.clone(),
             }
-            .with_rotation(rotation),
+            .with_rotation(tools.actor_rotation),
         )
+    } else if let Some(state) = tools.picked_state(entry) {
+        Box::new(SetBlock {
+            pos,
+            block: entry.block.clone(),
+            state,
+        })
     } else {
         Box::new(RegionModify::single(pos, entry.block.clone()))
+    }
+}
+
+struct PlaceComposite {
+    pos: BlockPos,
+    parts: Composition,
+}
+
+impl Edit for PlaceComposite {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        writer.set_composite(self.pos, self.parts.clone());
     }
 }
 
@@ -483,6 +537,7 @@ impl Drag {
 
 #[derive(Default)]
 pub(crate) struct ToolState {
+    tool: Tool,
     drag: Option<Drag>,
     preview: Option<Entity>,
     /// The latest flood fill, to report how many blocks it changed.
@@ -558,8 +613,11 @@ pub(crate) fn tool_events(
         match name {
             "search" => palette.search = value.as_str().unwrap_or_default().to_owned(),
             "palette" => {
-                if let Some(index) = value.as_f64() {
-                    palette.select(index as usize);
+                if let Some(index) = value.as_f64().map(|index| index as usize)
+                    && index < palette.entries.len()
+                {
+                    palette.select(index);
+                    tools.clear_pick();
                     // Picking a block to place means placing it. Flood fill
                     // and the drawing tools keep going with it.
                     if matches!(tools.tool, Tool::Erase | Tool::Pick) {
@@ -581,8 +639,11 @@ pub(crate) fn show_tools(
     if tools.is_changed() {
         tools.show(&mut toolbar);
     }
-    if palette.is_changed() {
+    if palette.is_changed() || tools.is_changed() {
         palette.show(&mut toolbar);
+        if matches!(tools.picked, Some(Picked::Composite(_))) && !palette.is_swapped() {
+            toolbar.set_var("palette-label", "Composite");
+        }
     }
 }
 
@@ -642,6 +703,11 @@ pub(crate) fn use_tools(
         Res<Time>,
     ),
 ) {
+    if state.tool != tools.tool {
+        state.tool = tools.tool;
+        state.last_line = None;
+        state.drag = None;
+    }
     let root = editor.edit_world().filter(|_| !editor.is_busy());
     // In a schematic's markers layer, a hit on a block marks its own cell.
     let blocks_below = editor.idle_world().filter(|world| Some(*world) != root);
@@ -702,10 +768,10 @@ pub(crate) fn use_tools(
     // The undo and redo buttons.
     for event in buttons.read() {
         match event.value.as_str() {
-            Some("undo") => {
+            Some("undo") if queue.undo_len() > 0 => {
                 queue.undo();
             }
-            Some("redo") => {
+            Some("redo") if queue.redo_len() > 0 => {
                 queue.redo();
             }
             _ => {}
@@ -716,17 +782,18 @@ pub(crate) fn use_tools(
     if focus.entity.is_none() {
         let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        if ctrl && keys.just_pressed(KeyCode::KeyZ) {
+        if !clipboard.is_pasting() && ctrl && keys.just_pressed(KeyCode::KeyZ) {
             if shift {
                 queue.redo();
             } else {
                 queue.undo();
             }
-        } else if ctrl && keys.just_pressed(KeyCode::KeyY) {
+        } else if !clipboard.is_pasting() && ctrl && keys.just_pressed(KeyCode::KeyY) {
             queue.redo();
         }
         if keys.just_pressed(KeyCode::Escape) {
             state.drag = None;
+            state.last_line = None;
         }
         let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
             - i32::from(keys.just_pressed(KeyCode::BracketLeft));
@@ -938,17 +1005,40 @@ pub(crate) fn use_tools(
             Tool::Select => state.drag = Some(Drag::new(hovered.hit.pos, true)),
             Tool::Pick => {
                 let picked = block_at(world, &chunks, &fixed_actors, hovered.hit.pos);
-                if let Some((block, state)) = picked {
+                if let Some((block, state, rotation)) = picked {
                     let asset = blocks.get(&block);
                     let name = asset.map_or("This block", |block| block.name());
-                    if palette.select_block(&block).is_some() {
-                        // A shape is picked with its size, for its tool.
-                        match asset.and_then(|asset| asset.shape(state)) {
-                            Some(properties) => {
+                    if block == *builtin.composite()
+                        && !palette.is_swapped()
+                        && let Some(chunk) = world
+                            .get_chunk(hovered.hit.pos.chunk_pos())
+                            .and_then(|entity| chunks.get(entity).ok())
+                        && let Some(parts) = chunk.composition(state)
+                    {
+                        tools.clear_pick();
+                        tools.picked = Some(Picked::Composite(parts.to_vec()));
+                        tools.tool = Tool::Place;
+                        palette.selected = None;
+                        editor.status = format!("Picked {name}");
+                    } else if palette.select_block(&block).is_some() {
+                        tools.clear_pick();
+                        if let Some(rotation) = rotation {
+                            tools.actor_rotation = rotation;
+                            tools.picked = Some(Picked::Actor);
+                            tools.tool = Tool::Place;
+                        } else {
+                            let shape = asset.and_then(|asset| asset.shape(state));
+                            tools.picked = Some(Picked::Block {
+                                id: block.id(),
+                                state,
+                                previous_shape: shape
+                                    .map(|shape| tools.shapes.properties(shape.kind())),
+                            });
+                            tools.tool = Tool::Place;
+                            if let Some(properties) = shape {
                                 tools.shapes.set(properties);
                                 tools.tool = Tool::for_shape(properties.kind());
                             }
-                            None => tools.tool = Tool::Place,
                         }
                         editor.status = format!("Picked {name}");
                     } else {
@@ -972,7 +1062,7 @@ pub(crate) fn use_tools(
                 let current = block_at(world, &chunks, &fixed_actors, hovered.hit.pos);
                 match shaped_edit(
                     tool,
-                    &tools.shapes,
+                    &tools,
                     palette.selected(),
                     &blocks,
                     hovered,
@@ -985,16 +1075,21 @@ pub(crate) fn use_tools(
                     Err(message) => editor.status = message,
                 }
             }
-            _ => match palette.selected() {
-                Some(entry) => {
-                    queue.push_boxed(place_edit(
-                        entry,
-                        target(hovered, false),
-                        tools.actor_rotation,
-                    ));
+            _ => {
+                let pos = target(hovered, false);
+                if !palette.is_swapped()
+                    && let Some(Picked::Composite(parts)) = &tools.picked
+                {
+                    queue.push(PlaceComposite {
+                        pos,
+                        parts: parts.clone(),
+                    });
+                } else if let Some(entry) = palette.selected() {
+                    queue.push_boxed(place_edit(entry, pos, &tools));
+                } else {
+                    editor.status = "Select a block in the palette first".into();
                 }
-                None => editor.status = "Select a block in the palette first".into(),
-            },
+            }
         }
     }
 
@@ -1083,17 +1178,17 @@ pub(crate) fn use_tools(
 /// clicked face, and shapes get their tool's settings.
 fn shaped_edit(
     tool: Tool,
-    settings: &ShapeSettings,
+    tools: &Tools,
     selected: Option<&PaletteEntry>,
     blocks: &Assets<Block>,
     hovered: Hover,
-    current: Option<(Handle<Block>, u16)>,
+    current: Option<(Handle<Block>, u16, Option<FixedActorRotation>)>,
     reshape: bool,
 ) -> Result<Box<dyn Edit>, String> {
     let kind = tool.shape_kind();
     if let (Some(kind), true) = (kind, reshape) {
-        let (block, state) = current
-            .filter(|(block, _)| {
+        let (block, state, _) = current
+            .filter(|(block, _, _)| {
                 blocks
                     .get(block)
                     .is_some_and(|asset| asset.shape_kind() == Some(kind))
@@ -1102,7 +1197,7 @@ fn shaped_edit(
         return Ok(Box::new(SetBlock {
             pos: hovered.hit.pos,
             block,
-            state: settings.properties(kind).apply(state),
+            state: tools.shapes.properties(kind).apply(state),
         }));
     }
     let entry = selected.ok_or("Select a block in the palette first")?;
@@ -1122,7 +1217,18 @@ fn shaped_edit(
         ));
     }
     let normal = hovered.hit.face.direction_vector();
-    let state = settings.placement_state(asset, normal);
+    let state = match (tools.picked_state(entry), asset.shape_kind()) {
+        (Some(state), Some(kind)) => {
+            let properties = tools.shapes.properties(kind);
+            if asset.shape(state) == Some(properties) {
+                state
+            } else {
+                properties.apply(state)
+            }
+        }
+        (Some(state), None) => state,
+        (None, _) => tools.shapes.placement_state(asset, normal),
+    };
     let block = entry.block.clone();
     Ok(match tool {
         Tool::Composite => Box::new(AddToComposite {
@@ -1138,22 +1244,26 @@ fn shaped_edit(
     })
 }
 
-/// The block and state at a cell. For a fixed actor, its marker block.
+/// The block and state at a cell. For a fixed actor, its marker and rotation.
 fn block_at(
     world: &BWorld,
     chunks: &Query<&BChunk>,
     fixed_actors: &Query<(&FixedActor, &ChildOf)>,
     pos: BlockPos,
-) -> Option<(Handle<Block>, u16)> {
+) -> Option<(Handle<Block>, u16, Option<FixedActorRotation>)> {
     let chunk = chunks.get(world.get_chunk(pos.chunk_pos())?).ok()?;
     let Some(actor) = chunk.get_fixed_actor(pos.local_pos()) else {
         let (block, state) = chunk.get_block_with_state(pos.local_pos());
-        return Some((block.clone(), state));
+        return Some((block.clone(), state, None));
     };
     // The anchor cell holds the marker block.
     let (actor, parent) = fixed_actors.get(actor).ok()?;
     let anchor_chunk = chunks.get(parent.parent()).ok()?;
-    Some((anchor_chunk.get_block(actor.pos()).clone(), 0))
+    Some((
+        anchor_chunk.get_block(actor.pos()).clone(),
+        0,
+        Some(actor.rotation()),
+    ))
 }
 
 /// Makes every chunk pickable, so the tools can target its blocks.
@@ -1300,9 +1410,7 @@ mod tests {
             Tools {
                 tool: Tool::Sphere,
                 mode: ShapeMode::Walls,
-                thickness: 1,
-                shapes: ShapeSettings::default(),
-                actor_rotation: FixedActorRotation::None,
+                ..Tools::default()
             }
         );
         assert!(tools.apply("actor-rotation", &Value::from("right")));

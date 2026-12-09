@@ -336,7 +336,10 @@ pub(crate) fn use_clipboard(
         if ctrl && keys.just_pressed(KeyCode::KeyV) {
             actions.push("paste".into());
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let undo_paste =
+            clipboard.is_pasting() && ctrl && !shift && keys.just_pressed(KeyCode::KeyZ);
+        if keys.just_pressed(KeyCode::Escape) || undo_paste {
             actions.push(if clipboard.is_pasting() {
                 "paste-cancel".into()
             } else {

@@ -72,18 +72,18 @@ pub(crate) fn render_icons(
         return;
     };
     let id = entry.block.id();
-    let (geometry, pose) = if let Some(actor) = fixed_types.actor(&entry.block) {
+    // Show the south side of the model and frame its posed bounds.
+    let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
+    let geometry = if let Some(actor) = fixed_types.actor(&entry.block) {
         let Some(model) = actors
             .get(actor)
             .and_then(|actor| models.get(actor.model()))
         else {
             return;
         };
-        // Match the facing used by actor instances in the world.
-        let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
-        (actor_icon_mesh(model, &meshes), pose)
+        actor_icon_mesh(model, &meshes)
     } else {
-        (block_icon_mesh(block), Transform::IDENTITY)
+        block_icon_mesh(block)
     };
     let Some((mesh, material, bounds)) = geometry
         .and_then(|(mesh, material)| mesh.get_aabb().map(|bounds| (mesh, material, bounds)))

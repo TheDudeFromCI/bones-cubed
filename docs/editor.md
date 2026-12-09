@@ -101,7 +101,8 @@ manifest. The counts are taken when the panel opens.
 Once a world is open, the rail shows the tools and a palette panel appears
 on the right. The palette lists the blocks and fixed actors of the
 loaded packs, grouped by pack. Blocks and fixed actors appear as 3D icons
-rendered from their models and textures. Hover over an icon to see its
+rendered from their models and textures, with their south side facing the
+icon camera. Hover over an icon to see its
 display name in a tooltip, or click it to select the entry. The search box
 filters by name or pack. Empty blocks, such as air, and dynamic actors are
 not listed.
@@ -113,7 +114,7 @@ Each variant has its own icon and can be selected and placed like other blocks.
 | ---- | ------------------ |
 | **Place** | Places the selected block or fixed actor against the face under the pointer. |
 | **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
-| **Pick** | Selects the block or fixed actor under the pointer in the palette, then switches to **Place**. A slab, ramp, edge, corner or stairs block switches to its block shape tool instead, with the picked sizes. Blocks the palette does not list, such as composite blocks, are reported instead. |
+| **Pick** | Copies the block under the pointer, including its orientation and shape settings. It also copies fixed actor orientation and every part of a composite. Picking switches to **Place** or the matching block shape tool. Selecting a palette entry by hand clears the copied state. |
 | **Flood fill** | Replaces the clicked block, and every block like it joined to it by a face, with the selected block. Inside the selection, the fill stays in it. Otherwise it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and does not create chunks. |
 | **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
 | **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
@@ -145,21 +146,29 @@ Each block shape tool shows a panel under the rail while chosen:
 | **Corner** | Thickness in sixteenths (1–16), and **Edge**, **Face** and **Center**, which move it to the middle of an edge, a face or the block. |
 | **Stairs** | Step count (2, 3, 4 or 6), and **Inner** or **Outer** for corner stairs. |
 
-Placed blocks that can turn face away from the clicked face. **R** turns the
-block under the pointer a quarter turn around Y, **Shift+R** around X and
+The block shape tools orient palette selections away from the clicked face
+when the block's rotation mode allows it. Picked blocks keep their copied
+orientation. **R** turns the block under the pointer a quarter turn around Y,
+**Shift+R** around X and
 **Ctrl+R** around Z. Blocks that cannot turn that way are left alone, and a
 composite block turns all its parts.
 
 Hold **Shift** to erase with **Place**, **Line** or a shape tool, or to flood
 fill with air. An outline shows
 what a click or drag changes: white to place, red to erase, yellow to pick.
-**Escape** cancels a drag.
+**Escape** cancels a drag. Press **Escape** or switch tools to stop extending
+the last line.
 
 **Undo** or **Ctrl+Z** undoes the latest edit, and **Redo**,
-**Ctrl+Shift+Z** or **Ctrl+Y** redoes it. The status bar reports undo and
-redo, and the blocks an edit skipped because they were outside the world or
+**Ctrl+Shift+Z** or **Ctrl+Y** redoes it. Each toolbar button is enabled when
+its action is available in the current document layer. The status bar reports
+undo and redo, and the blocks an edit skipped because they were outside the world or
 in chunks that could not load. Keyboard shortcuts are ignored while the
 search box has focus.
+
+**Layer Slice** hides blocks above **Max Y**. Use the spinner or press **Up**
+and **Down** while the slice is active to move it one block at a time. The
+height is limited to the document bounds when those are set.
 
 ## Copying and pasting
 
@@ -179,8 +188,9 @@ were copied from). The paste panel moves it one block at a time along X, Y
 and Z, rotates it a quarter turn left or right around its center, and
 mirrors it along X, Y or Z. Clicking a block moves the paste in front of it;
 the tools are off meanwhile. **Paste Here** or **Enter** removes the
-temporary world and pastes at that spot as one undoable edit. **Cancel** or
-**Escape** removes it without pasting.
+temporary world and pastes at that spot as one undoable edit. **Cancel**,
+**Escape**, or **Ctrl+Z** removes the preview. Redo shortcuts are inactive
+during a paste preview. The toolbar history buttons act on the document.
 
 Where a [schematic marker](schematics.md#markers) keeps the world's block,
 the preview cell is empty, so the world shows through. Every other cell

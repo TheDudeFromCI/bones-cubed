@@ -4,6 +4,7 @@ use bevy::platform::collections::hash_map::Entry;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
+use bones_cubed::sqlite::SqliteWorld;
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::{BChunk, BChunkCulling, RenderOnlyChunk};
 use bones_cubed::world::fixed_actor::FixedActor;
@@ -11,6 +12,7 @@ use bones_cubed::world::picking::PickableWorld;
 use bones_cubed::world::pos::{BlockFace, ChunkPos};
 use bones_cubed::world::remesh::{ChunkRenderNeighbour, RenderedChunk};
 use bones_cubed::world::world::BWorld;
+use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
 use crate::document::{Editor, despawn_world};
@@ -21,11 +23,16 @@ pub(crate) struct LayerSlice {
     document: Option<Entity>,
     pub enabled: bool,
     pub height: i32,
+    limits: Option<(i32, i32)>,
 }
 
 impl LayerSlice {
     pub(crate) fn max_y(&self) -> Option<i32> {
         self.enabled.then_some(self.height)
+    }
+
+    pub(crate) fn limits(&self) -> (i32, i32) {
+        self.limits.unwrap_or((i32::MIN, i32::MAX))
     }
 }
 
@@ -33,6 +40,9 @@ pub(crate) fn controls(
     editor: Res<Editor>,
     mut slice: ResMut<LayerSlice>,
     mut events: MessageReader<NekoEvent>,
+    files: Query<&SqliteWorld>,
+    keys: Res<ButtonInput<KeyCode>>,
+    focus: Res<NekoFocus>,
 ) {
     if slice.document != editor.active_world {
         *slice = LayerSlice {
@@ -41,22 +51,54 @@ pub(crate) fn controls(
         };
     }
 
+    let Some(root) = editor.idle_world().filter(|_| !editor.is_busy()) else {
+        events.clear();
+        return;
+    };
+    let limits = if let Some(doc) = &editor.schematic {
+        Some((doc.bounds.min().y, doc.bounds.max().y))
+    } else {
+        files
+            .get(root)
+            .ok()
+            .and_then(SqliteWorld::bounds)
+            .map(|bounds| {
+                let min = bounds.min().y.saturating_mul(16);
+                let max = i64::from(bounds.max().y) * 16 + 15;
+                (
+                    min,
+                    max.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                )
+            })
+    };
+    if slice.limits != limits {
+        slice.limits = limits;
+    }
+
+    let mut height = slice.height;
     for event in events.read() {
-        if editor.idle_world().is_none() || editor.is_busy() {
-            continue;
-        }
         if event.value.as_str() == Some("toggle-layer-slice") {
             slice.enabled = !slice.enabled;
         } else if slice.enabled
             && event.value.get("name").and_then(Value::as_str) == Some("slice-height")
-            && let Some(height) = event
+            && let Some(value) = event
                 .value
                 .get("value")
-                .and_then(Value::as_str)
-                .and_then(|text| text.trim().parse::<i32>().ok())
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite())
         {
-            slice.height = height;
+            height = value.round() as i32;
         }
+    }
+    if slice.enabled && focus.entity.is_none() {
+        let step = i32::from(keys.just_pressed(KeyCode::ArrowUp))
+            - i32::from(keys.just_pressed(KeyCode::ArrowDown));
+        height = height.saturating_add(step);
+    }
+    let (min, max) = slice.limits();
+    let height = height.clamp(min, max);
+    if slice.height != height {
+        slice.height = height;
     }
 }
 

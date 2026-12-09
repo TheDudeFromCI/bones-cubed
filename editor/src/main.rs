@@ -22,6 +22,7 @@ use bevy::asset::{AssetApp, AssetPlugin};
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::pack::Pack;
@@ -227,13 +228,23 @@ fn update_toolbar(
     editor: Res<Editor>,
     time: Res<Time>,
     slice: Res<layer_slice::LayerSlice>,
+    queues: Query<&EditQueue>,
     mut toolbar: Single<&mut NekoUITree>,
     mut last_warning: Local<String>,
 ) {
     if slice.is_changed() {
+        let (min, max) = slice.limits();
         toolbar.set_var("slice-enabled", slice.enabled);
-        toolbar.set_var("slice-height", slice.height.to_string());
+        toolbar.set_var("slice-height", f64::from(slice.height));
+        toolbar.set_var("slice-min", f64::from(min));
+        toolbar.set_var("slice-max", f64::from(max));
     }
+    let queue = editor
+        .edit_world()
+        .filter(|_| !editor.is_busy())
+        .and_then(|root| queues.get(root).ok());
+    toolbar.set_var("can-undo", queue.is_some_and(|queue| queue.undo_len() > 0));
+    toolbar.set_var("can-redo", queue.is_some_and(|queue| queue.redo_len() > 0));
     let warning = editor.warning(time.elapsed());
     if warning != *last_warning {
         toolbar.set_var("warning-toast", warning);
@@ -468,7 +479,7 @@ mod tests {
             &mut app,
             vec![
                 ("slice-enabled", Value::from(true)),
-                ("slice-height", Value::from("-3")),
+                ("slice-height", Value::from(-3.0)),
             ],
         );
         assert!(sliced > open, "Layer Slice shows its height field");

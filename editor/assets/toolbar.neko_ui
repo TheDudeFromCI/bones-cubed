@@ -95,7 +95,11 @@ var schematic-open = false;
 var layer = "blocks";
 
 var slice-enabled = false;
-var slice-height = "0";
+var slice-height = 0;
+var slice-min = -2147483648;
+var slice-max = 2147483647;
+var can-undo = false;
+var can-redo = false;
 
 // Pack names the world being opened does not list.
 var unlisted-packs = "";
@@ -354,7 +358,6 @@ style text-input {
   placeholder-color: #6b7a8f;
 }
 style text-input +focused { border-color: #4165ab; }
-style text-input +slice-height { width: 90px; }
 style p +group { font-size: 12px; color: #8fa1b8; margin-top: 6px; }
 style div +palette-items {
   flex-wrap: wrap;
@@ -499,11 +502,13 @@ layout div {
       with icon-button {
         icon: "undo";
         tip: "Undo (Ctrl+Z)";
+        off: !$can-undo;
         on click { emit "undo"; }
       }
       with icon-button {
         icon: "redo";
         tip: "Redo (Ctrl+Shift+Z)";
+        off: !$can-redo;
         on click { emit "redo"; }
       }
       with div { class divider; }
@@ -568,15 +573,11 @@ layout div {
         }
       }
       with p if $slice-enabled { class hint; text: "Max Y"; }
-      with text-input if $slice-enabled {
-        class slice-height;
+      with number-spinner if $slice-enabled {
+        name: "slice-height";
         value: $slice-height;
-        on submit { emit { name: "slice-height", value: $value }; }
-        on blur { emit { name: "slice-height", value: $value }; }
-        with tooltip {
-          class neko-tooltip-below;
-          text: "Enter the highest block Y to show";
-        }
+        min: $slice-min;
+        max: $slice-max;
       }
       with div { class divider; }
       with icon-button {
