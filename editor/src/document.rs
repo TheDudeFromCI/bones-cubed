@@ -1111,6 +1111,158 @@ mod tests {
     }
 
     #[test]
+    fn paint_replaces_occupied_cells_and_keeps_compatible_orientation() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::block::rotation::MIRRORED;
+        use bones_cubed::block::shape::{ShapeProperties, Stairs};
+        use bones_cubed::edit::edit::SetBlock;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{ToolMode, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let palette = app.world().resource::<Palette>();
+        let block = |label| {
+            palette
+                .entries
+                .iter()
+                .find(|entry| entry.label == label)
+                .unwrap()
+                .block
+                .clone()
+        };
+        let stairs = block("Dirt Stairs");
+        let slab = block("Dirt Slab");
+        let grass = block("Grass");
+        let a = BlockPos::new(1, 1, 1);
+        let gap = BlockPos::new(2, 1, 1);
+        let b = BlockPos::new(3, 1, 1);
+        let air = block_at(&app, root, gap);
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        let properties = ShapeProperties::Stairs(Stairs {
+            steps: 3,
+            inner: true,
+            outer: false,
+        });
+        for (pos, state) in [
+            (a, properties.apply(7 | MIRRORED)),
+            (b, properties.apply(2)),
+        ] {
+            queue.push(SetBlock {
+                pos,
+                block: stairs.clone(),
+                state,
+            });
+        }
+        finish_edits(&mut app, root);
+        app.world_mut()
+            .resource_mut::<Palette>()
+            .select_block(&slab);
+        let system = app.world_mut().register_system(use_tools);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyP);
+        tool_frame(&mut app, system, root, a, Some(true));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        assert_eq!(app.world().resource::<Tools>().mode, ToolMode::Paint);
+        tool_frame(&mut app, system, root, b, Some(false));
+        finish_edits(&mut app, root);
+        assert_eq!(block_state_at(&app, root, a), (slab.clone(), 7 | MIRRORED));
+        assert_eq!(block_state_at(&app, root, b), (slab, 2));
+        assert_eq!(block_at(&app, root, gap), air);
+        assert_eq!(block_at(&app, root, BlockPos::new(1, 2, 1)), air);
+
+        app.world_mut()
+            .resource_mut::<Palette>()
+            .select_block(&grass);
+        tool_frame(&mut app, system, root, a, Some(true));
+        tool_frame(&mut app, system, root, a, Some(false));
+        finish_edits(&mut app, root);
+        assert_eq!(block_state_at(&app, root, a), (grass, 0));
+
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        finish_edits(&mut app, root);
+        assert_eq!(block_state_at(&app, root, a).1, 7 | MIRRORED);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sphere_erases_its_cells_and_select_temporarily_uses_cuboid() {
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::edit::filter::SingleBlock;
+        use bones_cubed::edit::shape::{BlockBox, Cuboid};
+
+        use crate::clipboard::Clipboard;
+        use crate::tools::{Brush, ToolMode, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        let first = BlockPos::new(5, 1, 5);
+        let last = BlockPos::new(9, 5, 9);
+        let center = BlockPos::new(7, 3, 7);
+        let bounds = BlockBox::from_corners(first, last);
+        let air = block_at(&app, root, center);
+        let grass = block_at(&app, root, BlockPos::default());
+        app.world_mut()
+            .get_mut::<EditQueue>(root)
+            .unwrap()
+            .push(RegionModify::new(
+                Cuboid(bounds),
+                SingleBlock(grass.clone()),
+            ));
+        finish_edits(&mut app, root);
+
+        let system = app.world_mut().register_system(use_tools);
+        app.world_mut().resource_mut::<Tools>().brush = Brush::Sphere;
+        let key = |app: &mut App, key| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key)
+        };
+        let clear_keys = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all()
+        };
+        key(&mut app, KeyCode::KeyE);
+        tool_frame(&mut app, system, root, first, Some(true));
+        clear_keys(&mut app);
+        tool_frame(&mut app, system, root, last, Some(false));
+        finish_edits(&mut app, root);
+        assert_eq!(block_at(&app, root, center), air);
+        assert_eq!(block_at(&app, root, BlockPos::new(5, 3, 7)), air);
+        assert_eq!(block_at(&app, root, first), grass);
+        assert_eq!(block_at(&app, root, last), grass);
+
+        key(&mut app, KeyCode::KeyM);
+        tool_frame(&mut app, system, root, first, Some(true));
+        clear_keys(&mut app);
+        tool_frame(&mut app, system, root, last, Some(false));
+        assert_eq!(app.world().resource::<Clipboard>().selection, Some(bounds));
+        assert_eq!(block_at(&app, root, first), grass);
+
+        key(&mut app, KeyCode::KeyB);
+        tool_frame(&mut app, system, root, first, None);
+        clear_keys(&mut app);
+        let tools = app.world().resource::<Tools>();
+        assert_eq!((tools.mode, tools.brush), (ToolMode::Place, Brush::Sphere));
+
+        // Shift uses the same brush and latches Erase for the whole gesture.
+        key(&mut app, KeyCode::ShiftLeft);
+        tool_frame(&mut app, system, root, first, Some(true));
+        clear_keys(&mut app);
+        tool_frame(&mut app, system, root, first, Some(false));
+        finish_edits(&mut app, root);
+        assert_eq!(block_at(&app, root, first), air);
+        assert_eq!(app.world().resource::<Tools>().mode, ToolMode::Place);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn picking_rotated_blocks_preserves_state_until_a_manual_palette_selection() {
         use bevy::ecs::system::RunSystemOnce;
         use bones_cubed::block::rotation::MIRRORED;
@@ -1163,7 +1315,7 @@ mod tests {
             (stairs.clone(), state)
         );
 
-        app.world_mut().resource_mut::<Tools>().tool = Tool::Place;
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Brush;
         click(&mut app, floor(6));
         assert_eq!(
             block_state_at(&app, root, above(6)),
@@ -1196,7 +1348,7 @@ mod tests {
         finish_edits(&mut app, root);
         app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
         click(&mut app, source);
-        assert_eq!(app.world().resource::<Tools>().tool, Tool::Place);
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Brush);
         click(&mut app, floor(-4));
         let (block, index) = block_state_at(&app, root, above(-4));
         assert_eq!(&block, app.world().resource::<BuiltinContent>().composite());
@@ -1214,21 +1366,35 @@ mod tests {
         use bones_cubed::world::builtin::BuiltinContent;
 
         use crate::palette::build_palette;
-        use crate::tools::{Tool, Tools, use_tools};
+        use crate::tools::{Brush, Tool, ToolMode, Tools, use_tools};
 
         let (mut app, dir, root) = tool_test_world();
         app.world_mut().run_system_once(build_palette).unwrap();
         let system = app.world_mut().register_system(use_tools);
         let floor = |x, z| BlockPos::new(x, 0, z);
         let air = app.world().resource::<BuiltinContent>().air().clone();
-        for (z, switch_to) in [(1, None), (3, Some(Tool::Pick)), (5, Some(Tool::Chunk))] {
-            app.world_mut().resource_mut::<Tools>().tool = Tool::Line;
+        for (z, switch_to) in [
+            (1, None),
+            (3, Some(Tool::Pick)),
+            (5, Some(Tool::Chunk)),
+            (7, Some(Tool::Brush)),
+        ] {
+            {
+                let mut tools = app.world_mut().resource_mut::<Tools>();
+                tools.tool = Tool::Brush;
+                tools.mode = ToolMode::Place;
+                tools.brush = Brush::Line;
+            }
             tool_frame(&mut app, system, root, floor(1, z), Some(true));
             tool_frame(&mut app, system, root, floor(3, z), Some(false));
             finish_edits(&mut app, root);
             assert_ne!(block_at(&app, root, BlockPos::new(3, 1, z)), air);
             if let Some(tool) = switch_to {
-                app.world_mut().resource_mut::<Tools>().tool = tool;
+                let mut tools = app.world_mut().resource_mut::<Tools>();
+                tools.tool = tool;
+                if tool == Tool::Brush {
+                    tools.mode = ToolMode::Erase;
+                }
             } else {
                 app.world_mut()
                     .resource_mut::<ButtonInput<KeyCode>>()
@@ -1238,7 +1404,12 @@ mod tests {
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .reset_all();
-            app.world_mut().resource_mut::<Tools>().tool = Tool::Line;
+            {
+                let mut tools = app.world_mut().resource_mut::<Tools>();
+                tools.tool = Tool::Brush;
+                tools.mode = ToolMode::Place;
+                tools.brush = Brush::Line;
+            }
             tool_frame(&mut app, system, root, floor(5, z), Some(true));
             tool_frame(&mut app, system, root, floor(5, z), Some(false));
             finish_edits(&mut app, root);
@@ -2010,6 +2181,10 @@ mod tests {
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
         app.world_mut().run_system(tools).unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.world_mut().run_system(tools).unwrap();
         app.update();
         assert_eq!(block_at(&app, root, inside), selected);
         assert_eq!(block_at(&app, root, BlockPos::new(3, 5, 3)), grass);
@@ -2102,9 +2277,10 @@ mod tests {
         app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
         tool_frame(&mut app, system, root, BlockPos::new(1, 2, 1), Some(true));
         tool_frame(&mut app, system, root, BlockPos::new(1, 2, 1), Some(false));
-        assert_eq!(app.world().resource::<Tools>().tool, Tool::Place);
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Brush);
         let floor = BlockPos::new(5, 0, 1);
         tool_frame(&mut app, system, root, floor, Some(true));
+        tool_frame(&mut app, system, root, floor, Some(false));
         finish_edits(&mut app, root);
         let copy_anchor = BlockPos::new(5, 1, 1);
         let copy = chunk_at(&app, root, copy_anchor)
@@ -2114,6 +2290,23 @@ mod tests {
             app.world().get::<FixedActor>(copy).unwrap().rotation(),
             FixedActorRotation::Left
         );
+        let mut palette = app.world_mut().resource_mut::<Palette>();
+        let index = palette
+            .entries
+            .iter()
+            .position(|entry| !entry.fixed)
+            .unwrap();
+        palette.select(index);
+        app.world_mut().resource_mut::<Tools>().mode = crate::tools::ToolMode::Paint;
+        tool_frame(&mut app, system, root, copy_anchor, Some(true));
+        tool_frame(&mut app, system, root, BlockPos::new(5, 2, 1), Some(false));
+        finish_edits(&mut app, root);
+        for pos in [copy_anchor, BlockPos::new(5, 2, 1)] {
+            assert_eq!(
+                chunk_at(&app, root, pos).get_fixed_actor(pos.local_pos()),
+                Some(copy)
+            );
+        }
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2193,6 +2386,7 @@ mod tests {
         aim(&mut app, BlockPos::new(1, 1, 1), BlockFace::Top);
         assert_ne!(outline(&mut app).1, INVALID_COLOR);
         release(&mut app);
+        aim(&mut app, BlockPos::new(1, 1, 1), BlockFace::Top);
         app.update();
         assert_eq!(block_at(&app, root, BlockPos::new(1, 2, 1)), placed);
 
@@ -2212,7 +2406,6 @@ mod tests {
         app.update();
         assert_eq!(block_at(&app, root, BlockPos::new(1, 3, 1)), air);
 
-        app.world_mut().resource_mut::<Tools>().tool = Tool::Cube;
         press(&mut app);
         aim(&mut app, BlockPos::new(1, 0, 0), BlockFace::West);
         app.world_mut().write_message(MouseWheel {
@@ -2311,6 +2504,10 @@ mod tests {
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
         use_tools_once(&mut app, floor);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        use_tools_once(&mut app, floor);
         wait(&mut app, "placed block", |world| {
             world.get::<EditQueue>(root).unwrap().undo_len() == 1
         });
@@ -2334,7 +2531,6 @@ mod tests {
 
         // A cube dragged from (0, 1, 0) to (2, 1, 0), raised two blocks with
         // the wheel.
-        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Cube;
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);
@@ -2379,7 +2575,7 @@ mod tests {
             app.world_mut().run_system(clipboard_system).unwrap();
             use_tools_once(app, pos);
         };
-        app.world_mut().resource_mut::<Tools>().tool = crate::tools::Tool::Select;
+        app.world_mut().resource_mut::<Tools>().mode = crate::tools::ToolMode::Select;
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
             .press(MouseButton::Left);

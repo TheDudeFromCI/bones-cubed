@@ -472,8 +472,14 @@ mod tests {
                 ),
             ],
         );
-        assert!(warning > open, "the chunk warning toast shows");
-        let cleared = set(&mut app, vec![("warning-toast", Value::from(""))]);
+        assert!(warning > closed, "the chunk warning toast shows");
+        let cleared = set(
+            &mut app,
+            vec![
+                ("warning-toast", Value::from("")),
+                ("tool", Value::from("brush")),
+            ],
+        );
         assert_eq!(cleared, open, "clearing the warning hides the toast");
         let sliced = set(
             &mut app,
@@ -496,22 +502,32 @@ mod tests {
         let plain = set(&mut app, vec![("palette-groups", groups(""))]);
         assert_eq!(plain + 1, open, "a marker entry has a color swatch");
         set(&mut app, vec![("palette-groups", groups("any_solid"))]);
-        let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
-        assert!(shape > open, "shape tools show their mode and height");
+        let shape = set(&mut app, vec![("brush", Value::from("sphere"))]);
+        assert_eq!(shape, open, "region brushes share the fill settings");
+        let select = set(&mut app, vec![("tool-mode", Value::from("select"))]);
+        assert!(select < shape, "selection hides the fill settings");
+        let standalone = set(&mut app, vec![("tool", Value::from("composite"))]);
         for tool in ["slab", "ramp", "edge", "corner", "stairs"] {
             let shown = set(&mut app, vec![("tool", Value::from(tool))]);
-            assert!(shown > open, "the {tool} tool shows its settings");
+            assert!(shown > standalone, "the {tool} tool shows its settings");
         }
         let combine = set(&mut app, vec![("tool", Value::from("composite"))]);
-        assert_eq!(combine, open, "the composite tool has no settings");
-        set(&mut app, vec![("tool", Value::from("sphere"))]);
+        assert_eq!(combine, standalone, "the composite tool has no settings");
+        set(
+            &mut app,
+            vec![
+                ("tool", Value::from("brush")),
+                ("tool-mode", Value::from("paint")),
+                ("brush", Value::from("sphere")),
+            ],
+        );
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
         assert!(searched < shape, "the palette lists only matches");
         set(
             &mut app,
             vec![
                 ("world-open", Value::from(false)),
-                ("tool", Value::from("place")),
+                ("tool", Value::from("brush")),
             ],
         );
         assert_eq!(nodes(&mut app), closed);

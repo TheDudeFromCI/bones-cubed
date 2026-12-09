@@ -110,31 +110,49 @@ not listed.
 The sample house pack lists Brick and five [shape variants](assets.md#generic-blocks).
 Each variant has its own icon and can be selected and placed like other blocks.
 
-| Tool | Left click or drag |
-| ---- | ------------------ |
-| **Place** | Places the selected block or fixed actor against the face under the pointer. |
-| **Erase** | Replaces the block under the pointer with air, or removes the fixed actor there. |
-| **Pick** | Copies the block under the pointer, including its orientation and shape settings. It also copies fixed actor orientation and every part of a composite. Picking switches to **Place** or the matching block shape tool. Selecting a palette entry by hand clears the copied state. |
-| **Flood fill** | Replaces the clicked block, and every block like it joined to it by a face, with the selected block. Inside the selection, the fill stays in it. Otherwise it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and does not create chunks. |
-| **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
-| **Select** | Drag across blocks to select the box around them. Scroll while dragging to raise or lower it, like a shape. |
-| **Line** | Drag from one block to another to draw a line between them with the selected block. **[** and **]** make lines thinner and thicker, from 1 to 16 blocks, before or during a drag. While dragging, scroll to raise or lower the far end, or hold **Ctrl** and scroll to raise or lower both ends. Thick lines are round across and at their ends. Once a line is drawn, clicking draws another segment from its end to the block clicked, at the current thickness, for as long as the latest edit is a line; the outline shows the segment first. |
-| **Cube**, **Sphere**, **Cylinder**, **Cone** | Drag across an area to fill the shape inside it with the selected block. Cylinders and cones stand upright, with the cone's tip at the top. |
-| **Slab**, **Ramp**, **Edge**, **Corner**, **Stairs** | Block shape tools. Places the selected block against the face under the pointer, with the sizes in the tool's panel. The block must be of the tool's shape (its `model` in the [block file](assets.md#shapes)). Ctrl+click a block of that shape to give it the panel's sizes instead. |
-| **Composite** | Adds the selected block, with the current shape sizes, to the block under the pointer. The two become one composite block, and later clicks add more parts. Each new part is drawn over the parts before it where their faces meet in the same plane, so add a glass pane before the frame that crosses it. Erasing a composite block removes all its parts. |
+### Modes and brushes
 
-Shape tools have three modes, shown under the shapes in the rail while one
-is chosen: **Filled**, **Hollow** (a one block thick surface) and **Walls
-only** (one block thick sides, open at the top and bottom).
-While dragging, scroll up to raise the shape's top by one block per step.
+Choose an action under **Mode** and a brush under **Shape**. Changing one
+keeps the other. For example, drag a **Sphere** in **Place** to fill it,
+then switch to **Erase** to clear a sphere with the same brush.
+
+| Mode | Key | What it does |
+| ---- | --- | ------------ |
+| **Place** | **B** | Fills the brush with the selected palette entry, starting against the face under the pointer. |
+| **Erase** | **E** | Clears the brush. A single click with a region brush can also remove a fixed actor. |
+| **Paint** | **P** | Replaces occupied cells with the selected block, preserving each cell's orientation when the replacement supports it. Air and fixed actors stay as they are. |
+| **Select** | **M** | Selects the box between the dragged endpoints. Select uses Cuboid and disables the other brushes. Your previous brush returns when you switch modes. |
+
+**Cuboid** edits one cell with a click or a box with a drag. **Sphere**,
+**Cylinder**, and **Cone** fit inside the dragged box. Cylinders and cones
+stand upright, with the cone's tip at the top. The fill options for these
+brushes are **Filled**, **Hollow** (a one-block-thick surface), and **Walls
+only** (one-block-thick sides, open at the top and bottom).
+
+While dragging a region, scroll up to raise its top by one block per step.
 Scrolling down lowers the top back to the dragged area, then lowers the
-bottom, and scrolling up again raises the bottom first. The camera does not
-zoom during a drag, and the status bar shows the shape's size. Shapes
-cannot be filled with fixed actors.
+bottom. The camera zoom pauses during a drag, and the status bar shows the
+region's size.
 
-With **Place** and a fixed actor selected, use the turn buttons in the tool
-rail or press **[** to turn left and **]** to turn right. Each turn is 90°
-and the outline shows the footprint the actor will occupy.
+With **Line**, drag between two endpoints to draw. **[** and **]** change
+the thickness from 1 to 16 blocks. Scroll to raise or lower the far end, or
+hold **Ctrl** and scroll to move both ends. Thick lines are round across
+and at their ends. Clicking continues the latest line from its endpoint
+while it remains the latest edit. The outline previews the next segment.
+
+To place a fixed actor, choose **Place** and click with a region brush.
+Use the turn buttons or press **[** and **]** to turn the actor left or
+right by 90°. The outline shows the footprint the actor will occupy.
+
+### Standalone tools
+
+| Tool | Left click |
+| ---- | ---------- |
+| **Pick** | Copies the hovered block, including its orientation and shape settings. It also copies fixed actor orientation and every part of a composite. Picking switches to **Place** or the matching block shape tool. Selecting a palette entry by hand clears the copied state. |
+| **Flood fill** | Replaces the clicked block and matching blocks connected by a face. A selection bounds the fill. Outside a selection, it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and leaves unloaded chunks alone. |
+| **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
+| **Slab**, **Ramp**, **Edge**, **Corner**, **Stairs** | Places the selected block against the hovered face with the tool's settings. Select a matching [block model](assets.md#shapes). Ctrl+click an existing block of that shape to apply the settings in place. |
+| **Composite** | Adds the selected block, with the current shape sizes, to the hovered cell. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
 
 Each block shape tool shows a panel under the rail while chosen:
 
@@ -153,11 +171,12 @@ orientation. **R** turns the block under the pointer a quarter turn around Y,
 **Ctrl+R** around Z. Blocks that cannot turn that way are left alone, and a
 composite block turns all its parts.
 
-Hold **Shift** to erase with **Place**, **Line** or a shape tool, or to flood
-fill with air. An outline shows
-what a click or drag changes: white to place, red to erase, yellow to pick.
-**Escape** cancels a drag. Press **Escape** or switch tools to stop extending
-the last line.
+Hold **Shift** when starting a Place or Paint gesture to use Erase with
+the same brush. Shift also erases with the standalone block shape tools and
+Composite, and fills with air with Flood fill. The outline shows what a click
+or drag changes. White marks placement and painting, red marks erasure,
+yellow marks picking, and blue marks selection. **Escape** cancels a drag.
+Changing tools, modes, or brushes also ends line continuation.
 
 **Undo** or **Ctrl+Z** undoes the latest edit, and **Redo**,
 **Ctrl+Shift+Z** or **Ctrl+Y** redoes it. Each toolbar button is enabled when

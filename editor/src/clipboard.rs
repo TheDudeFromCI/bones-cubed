@@ -360,7 +360,7 @@ pub(crate) fn use_clipboard(
         match action.as_str() {
             "copy" | "cut" | "save-schematic" => {
                 let Some(selection) = clipboard.selection else {
-                    editor.status = "Select a box with the Select tool first".into();
+                    editor.status = "Select a box in Select mode first".into();
                     continue;
                 };
                 let Some(schematic) = capture.capture(root, selection) else {
