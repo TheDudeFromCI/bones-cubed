@@ -38,6 +38,20 @@ struct TilesetSurface {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var texture_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> surface: TilesetSurface;
 
+/// A fixed diagonal, `normalize(vec3(0.31, 0.83, 0.47))`, that gives every
+/// face direction a slightly different shade so cube faces stay readable.
+const FACE_SHADE_AXIS: vec3<f32> = vec3<f32>(0.3091, 0.8276, 0.4686);
+/// The shade of a face that points straight down. A face that points up is 1.0.
+const FACE_SHADE_BOTTOM: f32 = 0.8;
+
+/// Dims a face by its untransformed normal: 1.0 for the top face, `FACE_SHADE_BOTTOM`
+/// for the bottom face and values between for the rest. Never brightens.
+fn face_shade(normal: vec3<f32>) -> f32 {
+    let scale = (1.0 - FACE_SHADE_BOTTOM) / (2.0 * FACE_SHADE_AXIS.y);
+    let shade = 1.0 + (dot(normalize(normal), FACE_SHADE_AXIS) - FACE_SHADE_AXIS.y) * scale;
+    return min(shade, 1.0);
+}
+
 @vertex
 fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
@@ -49,7 +63,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.world_normal = mesh_normal_local_to_world(input.normal, input.instance_index);
     output.uv = input.uv;
     output.layer = input.layer;
-    output.color = input.color;
+    output.color = vec4<f32>(input.color.rgb * face_shade(input.normal), input.color.a);
     output.instance_index = input.instance_index;
     return output;
 }
