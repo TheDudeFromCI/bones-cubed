@@ -38,18 +38,20 @@ struct TilesetSurface {
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var texture_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> surface: TilesetSurface;
 
-/// A fixed diagonal, `normalize(vec3(0.31, 0.83, 0.47))`, that gives every
-/// face direction a slightly different shade so cube faces stay readable.
-const FACE_SHADE_AXIS: vec3<f32> = vec3<f32>(0.3091, 0.8276, 0.4686);
-/// The shade of a face that points straight down. A face that points up is 1.0.
+/// Face shades that keep neighbouring cube faces distinct: top, ±X, ±Z and
+/// bottom.
+const FACE_SHADE_TOP: f32 = 1.0;
+const FACE_SHADE_X: f32 = 0.93;
+const FACE_SHADE_Z: f32 = 0.87;
 const FACE_SHADE_BOTTOM: f32 = 0.8;
 
-/// Dims a face by its untransformed normal: 1.0 for the top face, `FACE_SHADE_BOTTOM`
-/// for the bottom face and values between for the rest. Never brightens.
+/// Dims a face by its untransformed normal. Axis-aligned faces get their
+/// shade exactly. Other faces blend the shades by the squared normal
+/// components, which sum to 1.
 fn face_shade(normal: vec3<f32>) -> f32 {
-    let scale = (1.0 - FACE_SHADE_BOTTOM) / (2.0 * FACE_SHADE_AXIS.y);
-    let shade = 1.0 + (dot(normalize(normal), FACE_SHADE_AXIS) - FACE_SHADE_AXIS.y) * scale;
-    return min(shade, 1.0);
+    let n = normalize(normal);
+    let vertical = select(FACE_SHADE_BOTTOM, FACE_SHADE_TOP, n.y > 0.0);
+    return dot(n * n, vec3<f32>(FACE_SHADE_X, vertical, FACE_SHADE_Z));
 }
 
 @vertex

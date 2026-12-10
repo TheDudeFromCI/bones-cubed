@@ -4,8 +4,9 @@ By default every tileset renders with `DefaultTilesetMaterial`, which samples
 the tile's layer of the texture array and multiplies it by the vertex colour
 before applying Bevy's forward PBR lighting. Its vertex shader also dims the
 vertex colour slightly by the face's untransformed normal, so neighbouring
-cube faces stay distinct: top faces keep their colour, bottom faces are
-multiplied by 0.8, and side faces fall between. Pack shaders do not get this
+cube faces stay distinct: top faces keep their colour, ±X faces are
+multiplied by 0.93, ±Z faces by 0.87 and bottom faces by 0.8. Sloped faces
+blend these values. Pack shaders do not get this
 unless they do it themselves. Terrain responds to ambient,
 directional, point and spot lights. It casts and receives shadows from lights
 with `shadow_maps_enabled`. Tilesets with `alpha_mode: Mask`
