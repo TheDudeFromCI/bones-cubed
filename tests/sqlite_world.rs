@@ -44,7 +44,7 @@ use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::deletion::MarkedForDeletion;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
-use bones_cubed::world::pack::Pack;
+use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
 use bones_cubed::world::world::BWorld;
@@ -91,7 +91,7 @@ fn application(load_packs: bool) -> App {
 
 fn application_with_packs(load_packs: bool, terrain_version: &str, omit_content: bool) -> App {
     let root = Dir::default();
-    for pack in ["assets/terrain", "assets/placement"] {
+    for pack in ["assets/terrain", "assets/placement", "assets/house"] {
         insert_asset_directory(&root, Path::new(pack));
     }
     let mut terrain = include_str!("../assets/terrain/terrain.pack").replace(
@@ -299,6 +299,64 @@ fn existing_world_open_does_not_create_or_initialize_files() {
         } else {
             assert!(!path.exists());
         }
+    }
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn generated_brick_blocks_round_trip_in_a_world() {
+    let (dir, path) = temp_world("generated-brick");
+    let ids = ["", "#ramp", "#slab", "#edge", "#corner", "#stairs"]
+        .map(|suffix| format!("<block:house:brick{suffix}>").parse().unwrap());
+    let mut app = application(false);
+    let pack: Handle<Pack> = app
+        .world()
+        .resource::<AssetServer>()
+        .load("house/house.pack");
+    spin(&mut app, |ecs| {
+        ecs.resource::<ContentRegistry>().contains_pack("house")
+    });
+    let ecs = app.world_mut();
+    let air = ecs.resource::<BuiltinContent>().air().clone();
+    let mut chunk = BChunk::new(ChunkPos::default(), air.clone());
+    let registry = ecs.resource::<ContentRegistry>();
+    for (i, id) in ids.iter().enumerate() {
+        let block = registry.handle(id).unwrap().clone().typed::<Block>();
+        chunk.set_block_with_state_unchecked(LocalPos::new(i as i32, 0, 0), &block, i as u16);
+    }
+    let world = ecs.spawn(BWorld::default()).id();
+    ecs.spawn((ChildOf(world), chunk));
+    open(&mut app, &path, world, air);
+    saved(&mut app);
+    let close = file_mut(&mut app).close();
+    closed(&mut app, close).unwrap();
+    drop(pack);
+    drop(app);
+
+    // Reopen in a fresh app with its own asset handles, as the editor does.
+    let mut app = application(false);
+    app.update();
+    let ecs = app.world_mut();
+    let pack = ecs.resource::<AssetServer>().load("house/house.pack");
+    let air = ecs.resource::<BuiltinContent>().air().clone();
+    let world = ecs.spawn(BWorld::default()).id();
+    open_with_options(
+        &mut app,
+        &path,
+        world,
+        air,
+        PackLoadOptions::default().with_pack(pack),
+    )
+    .unwrap();
+    let chunk = load(&mut app, ChunkPos::default()).unwrap();
+    let ecs = app.world();
+    let registry = ecs.resource::<ContentRegistry>();
+    let chunk = ecs.get::<BChunk>(chunk).unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        let (block, state) = chunk.get_block_with_state(LocalPos::new(i as i32, 0, 0));
+        assert_eq!(registry.id(block), Some(id));
+        assert_eq!(state, i as u16);
     }
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

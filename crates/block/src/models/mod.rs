@@ -1,3 +1,5 @@
+#[cfg(feature = "render")]
+use bevy::asset::{UntypedAssetId, VisitAssetDependencies};
 use bevy::math::IVec3;
 #[cfg(feature = "render")]
 use bevy::prelude::*;
@@ -51,6 +53,15 @@ pub enum BlockModel {
     /// its chunk's list of compositions, so the model itself has no
     /// geometry: the world meshes each part of the composition.
     Composite,
+}
+
+#[cfg(feature = "render")]
+impl VisitAssetDependencies for BlockModel {
+    fn visit_dependencies(&self, visit: &mut impl FnMut(UntypedAssetId)) {
+        if let Some(tileset) = self.tileset() {
+            tileset.visit_dependencies(visit);
+        }
+    }
 }
 
 impl BlockModel {

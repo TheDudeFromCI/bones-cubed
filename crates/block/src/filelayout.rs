@@ -38,6 +38,9 @@ pub enum BlockModelLayout {
     /// A standard cube block.
     Cube(CubePropertiesLayout),
 
+    /// A cube and a labeled sub-asset for each shape with the same textures.
+    Generic(CubePropertiesLayout),
+
     /// A custom block with user-defined geometry.
     Custom(CustomPropertiesLayout),
 
@@ -83,6 +86,7 @@ pub struct CustomPropertiesLayout {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(try_from = "CubeFaceLayouts")]
 #[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub struct CubePropertiesLayout {
     /// The content ID of the tileset used by this block.
@@ -107,9 +111,42 @@ pub struct CubePropertiesLayout {
     pub west: BlockTextureLayout,
 }
 
+#[derive(Deserialize)]
+struct CubeFaceLayouts {
+    tileset: ContentId,
+    all: Option<BlockTextureLayout>,
+    top: Option<BlockTextureLayout>,
+    bottom: Option<BlockTextureLayout>,
+    north: Option<BlockTextureLayout>,
+    south: Option<BlockTextureLayout>,
+    east: Option<BlockTextureLayout>,
+    west: Option<BlockTextureLayout>,
+}
+
+impl TryFrom<CubeFaceLayouts> for CubePropertiesLayout {
+    type Error = String;
+
+    fn try_from(layout: CubeFaceLayouts) -> Result<Self, Self::Error> {
+        let face = |name, specific: Option<BlockTextureLayout>| {
+            specific
+                .or_else(|| layout.all.clone())
+                .ok_or_else(|| format!("missing `{name}` face (specify `{name}` or `all`)"))
+        };
+        Ok(Self {
+            tileset: layout.tileset,
+            top: face("top", layout.top)?,
+            bottom: face("bottom", layout.bottom)?,
+            north: face("north", layout.north)?,
+            south: face("south", layout.south)?,
+            east: face("east", layout.east)?,
+            west: face("west", layout.west)?,
+        })
+    }
+}
+
 /// The layout of a block face's texture, which determines how the texture is
 /// applied to the face.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[cfg_attr(not(feature = "render"), allow(dead_code))]
 pub struct BlockTextureLayout {
     /// The name of the tile to use for this block face.
@@ -212,14 +249,31 @@ mod tests {
             ("Corner", ShapeKind::Corner),
             ("Stairs", ShapeKind::Stairs),
         ] {
-            let layout: BlockFileLayout = ron::from_str(&format!(
-                r#"Block(name: "Test", model: {model}((tileset: "<tileset:a:b>", {faces})))"#
-            ))
-            .unwrap();
+            let layout: BlockFileLayout = ron::Options::default()
+                .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+                .from_str(&format!(
+                    r#"Block(name: "Test", model: {model}((tileset: "<tileset:a:b>", {faces})))"#
+                ))
+                .unwrap();
             assert_eq!(layout.model.into_shape().unwrap().0, kind);
         }
         let layout: BlockFileLayout =
             ron::from_str(r#"Block(name: "Test", model: Composite)"#).unwrap();
         assert!(matches!(layout.model, BlockModelLayout::Composite));
+    }
+
+    #[test]
+    fn a_missing_face_without_a_default_is_a_parse_error() {
+        let result = ron::Options::default()
+            .with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME)
+            .from_str::<BlockFileLayout>(
+                r#"Block(name: "Missing faces", model: Generic((tileset: "<tileset:a:b>", top: (tile: "t"))))"#,
+            );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("missing `bottom` face")
+        );
     }
 }

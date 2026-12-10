@@ -8,11 +8,12 @@ use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 use bevy_panorbit_camera::PanOrbitCamera;
 use bones_cubed::block::asset::Block;
-use bones_cubed::block::rotation::RotationAxis;
-use bones_cubed::block::shape::ShapeKind;
+use bones_cubed::block::rotation::{BlockRotation, MIRRORED, RotationAxis};
+use bones_cubed::block::shape::{ShapeKind, ShapeProperties};
 use bones_cubed::edit::edit::{
     AddToComposite,
     Edit,
+    EditContext,
     PlaceFixedActor,
     RegionModify,
     RemoveFixedActor,
@@ -20,14 +21,15 @@ use bones_cubed::edit::edit::{
     SetBlock,
 };
 use bones_cubed::edit::filter::SingleBlock;
-use bones_cubed::edit::gizmos::ShapePreview;
+use bones_cubed::edit::gizmos::{ShapePreview, ThickOutline};
 use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue};
 use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
+use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::builtin::BuiltinContent;
-use bones_cubed::world::chunk::BChunk;
+use bones_cubed::world::chunk::{BChunk, Composition};
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use bones_cubed::world::picking::{HoveredBlock, PickableChunk, PickableWorld};
-use bones_cubed::world::pos::BlockPos;
+use bones_cubed::world::pos::{BlockPos, ChunkPos};
 use bones_cubed::world::world::BWorld;
 use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
@@ -35,8 +37,10 @@ use neko_maid::prelude::*;
 use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
+use crate::ghost::{GhostModel, GhostTarget};
 use crate::layer_slice::LayerSlice;
 use crate::palette::{Palette, PaletteEntry};
+use crate::preview_volume::{ERASE_COLOR, PreviewVolume, SELECT_COLOR};
 use crate::shape_tools::ShapeSettings;
 
 /// Pixels of a touchpad scroll that make one step of shape height.
@@ -47,25 +51,82 @@ const PIXELS_PER_STEP: f32 = 40.0;
 pub(crate) const FLOOD_RADIUS: i32 = 32;
 
 const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
-const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
 const PICK_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
-const SELECT_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
 pub(crate) const INVALID_COLOR: Color = Color::srgb(1.0, 0.1, 0.1);
 const SLICE_EDIT_ERROR: &str = "Cannot edit blocks above Layer Slice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Tool {
+pub(crate) enum ToolMode {
     #[default]
     Place,
     Erase,
-    Pick,
-    Flood,
+    Paint,
     Select,
-    Line,
-    Cube,
+}
+
+impl ToolMode {
+    const OPTIONS: [(Self, &str, KeyCode); 4] = [
+        (Self::Place, "place", KeyCode::KeyB),
+        (Self::Erase, "erase", KeyCode::KeyE),
+        (Self::Paint, "paint", KeyCode::KeyP),
+        (Self::Select, "select", KeyCode::KeyM),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::OPTIONS
+            .into_iter()
+            .find(|(mode, ..)| *mode == self)
+            .unwrap()
+            .1
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::OPTIONS
+            .into_iter()
+            .find_map(|(mode, label, _)| (label == name).then_some(mode))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Brush {
+    #[default]
+    Cuboid,
     Sphere,
     Cylinder,
     Cone,
+    Line,
+}
+
+impl Brush {
+    const ALL: [Self; 5] = [
+        Self::Cuboid,
+        Self::Sphere,
+        Self::Cylinder,
+        Self::Cone,
+        Self::Line,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cuboid => "cuboid",
+            Self::Sphere => "sphere",
+            Self::Cylinder => "cylinder",
+            Self::Cone => "cone",
+            Self::Line => "line",
+        }
+    }
+
+    fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|brush| brush.name() == name)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Tool {
+    #[default]
+    Brush,
+    Pick,
+    Flood,
     Chunk,
     Slab,
     Ramp,
@@ -74,20 +135,14 @@ pub(crate) enum Tool {
     Stairs,
     /// Adds blocks to a cell that already holds some.
     Composite,
+    Rotate,
+    EditBlock,
 }
 
 impl Tool {
-    const ALL: [Self; 17] = [
-        Self::Place,
-        Self::Erase,
+    const ONE_SHOTS: [Self; 11] = [
         Self::Pick,
         Self::Flood,
-        Self::Select,
-        Self::Line,
-        Self::Cube,
-        Self::Sphere,
-        Self::Cylinder,
-        Self::Cone,
         Self::Chunk,
         Self::Slab,
         Self::Ramp,
@@ -95,20 +150,15 @@ impl Tool {
         Self::Corner,
         Self::Stairs,
         Self::Composite,
+        Self::Rotate,
+        Self::EditBlock,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Place => "place",
-            Self::Erase => "erase",
+            Self::Brush => "brush",
             Self::Pick => "pick",
             Self::Flood => "flood-fill",
-            Self::Select => "select",
-            Self::Line => "line",
-            Self::Cube => "cube",
-            Self::Sphere => "sphere",
-            Self::Cylinder => "cylinder",
-            Self::Cone => "cone",
             Self::Chunk => "chunk",
             Self::Slab => "slab",
             Self::Ramp => "ramp",
@@ -116,6 +166,8 @@ impl Tool {
             Self::Corner => "corner",
             Self::Stairs => "stairs",
             Self::Composite => "composite",
+            Self::Rotate => "rotate-block",
+            Self::EditBlock => "edit-block",
         }
     }
 
@@ -143,19 +195,7 @@ impl Tool {
     }
 
     fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
-    }
-
-    pub fn is_shape(self) -> bool {
-        matches!(
-            self,
-            Self::Cube | Self::Sphere | Self::Cylinder | Self::Cone
-        )
-    }
-
-    /// Whether the tool fills what is dragged out: a shape or a line.
-    pub fn draws(self) -> bool {
-        self.is_shape() || self == Self::Line
+        Self::ONE_SHOTS.into_iter().find(|tool| tool.name() == name)
     }
 }
 
@@ -190,27 +230,79 @@ impl ShapeMode {
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub(crate) struct Tools {
     pub tool: Tool,
-    pub mode: ShapeMode,
+    pub mode: ToolMode,
+    pub brush: Brush,
+    pub shape_mode: ShapeMode,
     /// How many blocks thick the line tool draws.
     pub thickness: u32,
     /// What the shape block tools place.
     pub shapes: ShapeSettings,
     actor_rotation: FixedActorRotation,
+    picked: Option<Picked>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Picked {
+    Block {
+        id: AssetId<Block>,
+        state: u16,
+        previous_shape: Option<ShapeProperties>,
+    },
+    Actor,
+    Composite(Composition),
 }
 
 impl Default for Tools {
     fn default() -> Self {
         Self {
-            tool: Tool::Place,
-            mode: ShapeMode::Fill,
+            tool: Tool::Brush,
+            mode: ToolMode::Place,
+            brush: Brush::Cuboid,
+            shape_mode: ShapeMode::Fill,
             thickness: 1,
             shapes: ShapeSettings::default(),
             actor_rotation: FixedActorRotation::None,
+            picked: None,
         }
     }
 }
 
 impl Tools {
+    fn select_mode(&mut self, mode: ToolMode) {
+        self.tool = Tool::Brush;
+        self.mode = mode;
+    }
+
+    fn active_brush(&self) -> Brush {
+        if self.mode == ToolMode::Select {
+            Brush::Cuboid
+        } else {
+            self.brush
+        }
+    }
+
+    fn is_placing(&self) -> bool {
+        self.tool == Tool::Brush && self.mode == ToolMode::Place
+    }
+
+    fn picked_state(&self, entry: &PaletteEntry) -> Option<u16> {
+        match self.picked {
+            Some(Picked::Block { id, state, .. }) if id == entry.block.id() => Some(state),
+            _ => None,
+        }
+    }
+
+    fn clear_pick(&mut self) {
+        match self.picked.take() {
+            Some(Picked::Block {
+                previous_shape: Some(previous),
+                ..
+            }) => self.shapes.set(previous),
+            Some(Picked::Actor) => self.actor_rotation = FixedActorRotation::None,
+            _ => {}
+        }
+    }
+
     /// Makes lines `steps` blocks thicker, or thinner if negative, from 1
     /// to [`MAX_LINE_THICKNESS`]. Returns whether the thickness changed.
     fn thicken(&mut self, steps: i32) -> bool {
@@ -229,9 +321,24 @@ impl Tools {
                     self.tool = tool;
                 }
             }
+            "tool-mode" => {
+                if let Some(mode) = value.as_str().and_then(ToolMode::parse) {
+                    self.select_mode(mode);
+                }
+            }
+            "brush" => {
+                if let Some(brush) = value.as_str().and_then(Brush::parse)
+                    && (self.mode != ToolMode::Select || brush == Brush::Cuboid)
+                {
+                    self.tool = Tool::Brush;
+                    if self.mode != ToolMode::Select {
+                        self.brush = brush;
+                    }
+                }
+            }
             "shape-mode" => {
                 if let Some(mode) = value.as_str().and_then(ShapeMode::parse) {
-                    self.mode = mode;
+                    self.shape_mode = mode;
                 }
             }
             "actor-rotation" => {
@@ -249,12 +356,10 @@ impl Tools {
 
     fn show(&self, tree: &mut NekoUITree) {
         tree.set_var("tool", self.tool.name());
-        tree.set_var("shape-mode", self.mode.name());
-        self.shapes.show(tree);
-        tree.set_var(
-            "actor-angle",
-            format!("{}°", u16::from(self.actor_rotation.turns()) * 90),
-        );
+        tree.set_var("tool-mode", self.mode.name());
+        tree.set_var("brush", self.active_brush().name());
+        tree.set_var("shape-mode", self.shape_mode.name());
+        tree.set_var("shape-settings", self.shapes.values());
     }
 }
 
@@ -272,8 +377,8 @@ pub(crate) fn shape_bounds(anchor: BlockPos, end: BlockPos, extra: i32) -> Block
     BlockBox::from_corners(min, max)
 }
 
-/// The shape of a shape tool, or `None` for the other tools.
-pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Option<Box<dyn Shape>> {
+/// The shape of a brush other than Line, which uses the drag endpoints.
+fn brush_shape(brush: Brush, mode: ShapeMode, bounds: BlockBox) -> Box<dyn Shape> {
     fn with_mode<S: Shape>(shape: S, mode: ShapeMode) -> Box<dyn Shape> {
         match mode {
             ShapeMode::Fill => Box::new(shape),
@@ -288,11 +393,11 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
         }
     }
     let axis = default();
-    Some(match tool {
-        Tool::Cube => with_mode(Cuboid(bounds), mode),
-        Tool::Sphere => with_mode(Sphere(bounds), mode),
-        Tool::Cylinder => with_mode(Cylinder { bounds, axis }, mode),
-        Tool::Cone => with_mode(
+    match brush {
+        Brush::Cuboid => with_mode(Cuboid(bounds), mode),
+        Brush::Sphere => with_mode(Sphere(bounds), mode),
+        Brush::Cylinder => with_mode(Cylinder { bounds, axis }, mode),
+        Brush::Cone => with_mode(
             Cone {
                 bounds,
                 axis,
@@ -300,36 +405,92 @@ pub(crate) fn tool_shape(tool: Tool, mode: ShapeMode, bounds: BlockBox) -> Optio
             },
             mode,
         ),
-        Tool::Place
-        | Tool::Erase
-        | Tool::Pick
-        | Tool::Flood
-        | Tool::Select
-        | Tool::Line
-        | Tool::Chunk
-        | Tool::Slab
-        | Tool::Ramp
-        | Tool::Edge
-        | Tool::Corner
-        | Tool::Stairs
-        | Tool::Composite => {
-            return None;
-        }
-    })
+        Brush::Line => unreachable!("line uses the drag endpoints"),
+    }
 }
 
-/// The edit that places a palette entry at a cell.
-fn place_edit(entry: &PaletteEntry, pos: BlockPos, rotation: FixedActorRotation) -> Box<dyn Edit> {
-    if entry.fixed {
-        Box::new(
-            PlaceFixedActor {
-                anchor: pos,
-                block: entry.block.clone(),
+/// Writes a picked state or composition, or paints occupied cells in a brush.
+/// The edit writer records the results for undo and protects fixed actors.
+struct BrushEdit {
+    shape: Box<dyn Shape>,
+    fill: BrushFill,
+}
+
+enum BrushFill {
+    State(Handle<Block>, u16),
+    Composite(Composition),
+    Paint {
+        block: Handle<Block>,
+        air: Handle<Block>,
+    },
+}
+
+impl BrushEdit {
+    fn cells(&self, chunk: ChunkPos) -> impl Iterator<Item = BlockPos> + '_ {
+        self.shape
+            .bounds()
+            .intersect_chunk(chunk)
+            .into_iter()
+            .flat_map(|bounds| bounds.blocks())
+            .filter(|pos| self.shape.contains(*pos))
+    }
+}
+
+impl Edit for BrushEdit {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        self.shape
+            .bounds()
+            .chunks()
+            .filter(|chunk| self.cells(*chunk).next().is_some())
+            .collect()
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        for chunk in self.shape.bounds().chunks() {
+            for pos in self.cells(chunk) {
+                match &self.fill {
+                    BrushFill::State(block, state) => {
+                        writer.set_block_with_state(pos, block, *state);
+                    }
+                    BrushFill::Composite(parts) => {
+                        writer.set_composite(pos, parts.clone());
+                    }
+                    BrushFill::Paint { block, air } => {
+                        if let Some((current, state)) = writer.get_block_with_state(pos)
+                            && current != *air
+                            && current != *block
+                        {
+                            // Paint transfers orientation, not model-specific
+                            // shape bits.
+                            let state =
+                                match (writer.block_asset(&current), writer.block_asset(block)) {
+                                    (Some(from), Some(to)) => paint_orientation(from, state, to),
+                                    _ => 0,
+                                };
+                            writer.set_block_with_state(pos, block, state);
+                        }
+                    }
+                }
             }
-            .with_rotation(rotation),
-        )
-    } else {
-        Box::new(RegionModify::single(pos, entry.block.clone()))
+        }
+    }
+}
+
+fn paint_orientation(from: &Block, state: u16, to: &Block) -> u16 {
+    if to.rotation() == BlockRotation::Fixed {
+        return 0;
+    }
+    let basis = from.basis(state);
+    let start = state & MIRRORED;
+    let mut candidate = start;
+    loop {
+        if to.basis(candidate) == basis {
+            return candidate;
+        }
+        candidate = to.rotate(candidate);
+        if candidate == start {
+            return 0;
+        }
     }
 }
 
@@ -366,7 +527,7 @@ enum Wheel {
 struct Drag {
     anchor: BlockPos,
     end: BlockPos,
-    erase: bool,
+    mode: ToolMode,
     /// Blocks added above (positive) or below (negative) the dragged area
     /// with the mouse wheel.
     extra: i32,
@@ -382,11 +543,11 @@ struct Drag {
 }
 
 impl Drag {
-    fn new(pos: BlockPos, erase: bool) -> Self {
+    fn new(pos: BlockPos, mode: ToolMode) -> Self {
         Self {
             anchor: pos,
             end: pos,
-            erase,
+            mode,
             extra: 0,
             lift: 0,
             thickness: 1,
@@ -461,17 +622,17 @@ impl Drag {
             .clone()
     }
 
-    /// What a drawing tool fills for this drag.
-    fn shape(&mut self, tool: Tool, mode: ShapeMode) -> Option<Box<dyn Shape>> {
-        match tool {
-            Tool::Line => Some(Box::new(self.line())),
-            tool => tool_shape(tool, mode, self.bounds()),
+    /// The cells the brush covers for this drag.
+    fn shape(&mut self, brush: Brush, mode: ShapeMode) -> Box<dyn Shape> {
+        match brush {
+            Brush::Line => Box::new(self.line()),
+            brush => brush_shape(brush, mode, self.bounds()),
         }
     }
 
     /// The size of the drag, for the status bar.
-    fn describe(&mut self, tool: Tool) -> String {
-        if tool == Tool::Line {
+    fn describe(&mut self, brush: Brush) -> String {
+        if brush == Brush::Line {
             let blocks = self.line().len();
             format!("Line of {blocks} blocks, {} thick", self.thickness)
         } else {
@@ -483,6 +644,7 @@ impl Drag {
 
 #[derive(Default)]
 pub(crate) struct ToolState {
+    active: (Tool, ToolMode, Brush, ShapeMode),
     drag: Option<Drag>,
     preview: Option<Entity>,
     /// The latest flood fill, to report how many blocks it changed.
@@ -558,12 +720,13 @@ pub(crate) fn tool_events(
         match name {
             "search" => palette.search = value.as_str().unwrap_or_default().to_owned(),
             "palette" => {
-                if let Some(index) = value.as_f64() {
-                    palette.select(index as usize);
-                    // Picking a block to place means placing it. Flood fill
-                    // and the drawing tools keep going with it.
-                    if matches!(tools.tool, Tool::Erase | Tool::Pick) {
-                        tools.tool = Tool::Place;
+                if let Some(index) = value.as_f64().map(|index| index as usize)
+                    && index < palette.entries.len()
+                {
+                    palette.select(index);
+                    tools.clear_pick();
+                    if tools.tool == Tool::Pick {
+                        tools.select_mode(ToolMode::Place);
                     }
                 }
             }
@@ -581,8 +744,11 @@ pub(crate) fn show_tools(
     if tools.is_changed() {
         tools.show(&mut toolbar);
     }
-    if palette.is_changed() {
+    if palette.is_changed() || tools.is_changed() {
         palette.show(&mut toolbar);
+        if matches!(tools.picked, Some(Picked::Composite(_))) && !palette.is_swapped() {
+            toolbar.set_var("palette-label", "Composite");
+        }
     }
 }
 
@@ -702,65 +868,87 @@ pub(crate) fn use_tools(
     // The undo and redo buttons.
     for event in buttons.read() {
         match event.value.as_str() {
-            Some("undo") => {
+            Some("undo") if queue.undo_len() > 0 => {
                 queue.undo();
             }
-            Some("redo") => {
+            Some("redo") if queue.redo_len() > 0 => {
                 queue.redo();
             }
             _ => {}
         }
     }
 
-    // Keys, unless a text input has them.
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     if focus.entity.is_none() {
-        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        if ctrl && keys.just_pressed(KeyCode::KeyZ) {
+        if !clipboard.is_pasting() && ctrl && keys.just_pressed(KeyCode::KeyZ) {
             if shift {
                 queue.redo();
             } else {
                 queue.undo();
             }
-        } else if ctrl && keys.just_pressed(KeyCode::KeyY) {
+        } else if !clipboard.is_pasting() && ctrl && keys.just_pressed(KeyCode::KeyY) {
             queue.redo();
         }
         if keys.just_pressed(KeyCode::Escape) {
             state.drag = None;
+            state.last_line = None;
         }
+        if !clipboard.is_pasting()
+            && !ctrl
+            && !keys.any_pressed([
+                KeyCode::AltLeft,
+                KeyCode::AltRight,
+                KeyCode::SuperLeft,
+                KeyCode::SuperRight,
+            ])
+            && let Some((mode, ..)) = ToolMode::OPTIONS
+                .into_iter()
+                .find(|(_, _, key)| keys.just_pressed(*key))
+        {
+            tools.select_mode(mode);
+        }
+    }
+
+    if tools.tool == Tool::Chunk && editor.schematic.is_some() {
+        tools.select_mode(ToolMode::Place);
+    }
+    let brush = tools.active_brush();
+    let active = (tools.tool, tools.mode, brush, tools.shape_mode);
+    if state.active != active {
+        state.active = active;
+        state.last_line = None;
+        state.drag = None;
+    }
+    if clipboard.is_pasting() {
+        state.drag = None;
+    }
+
+    let line_tool = tools.tool == Tool::Brush && brush == Brush::Line;
+    let placing_actor = tools.is_placing() && palette.selected().is_some_and(|entry| entry.fixed);
+    if focus.entity.is_none() && !clipboard.is_pasting() {
         let steps = i32::from(keys.just_pressed(KeyCode::BracketRight))
             - i32::from(keys.just_pressed(KeyCode::BracketLeft));
-        // Brackets resize lines or turn the actor selected for placement.
-        if tools.tool == Tool::Line {
-            if steps != 0 && tools.thicken(steps) && state.drag.is_none() {
+        if steps != 0 {
+            if placing_actor {
+                tools.actor_rotation = tools.actor_rotation.then(FixedActorRotation::new(-steps));
+            } else if line_tool && tools.thicken(steps) && state.drag.is_none() {
                 editor.status = format!("Lines are {} blocks thick", tools.thickness);
             }
-        } else if steps != 0
-            && tools.tool == Tool::Place
-            && !clipboard.is_pasting()
-            && palette.selected().is_some_and(|entry| entry.fixed)
-        {
-            tools.actor_rotation = tools.actor_rotation.then(FixedActorRotation::new(-steps));
         }
     }
 
     if tools.tool == Tool::Chunk {
-        if editor.schematic.is_some() {
-            tools.tool = Tool::Place;
-        } else {
-            state.drag = None;
-            wheel.clear();
-            if let Some(preview) = state.preview.take() {
-                commands.entity(preview).despawn();
-            }
-            if let Ok(mut camera) = cameras.get_mut(editor.camera()) {
-                camera.enabled = true;
-            }
-            return;
+        wheel.clear();
+        if let Some(preview) = state.preview.take() {
+            commands.entity(preview).despawn();
         }
+        if let Ok(mut camera) = cameras.get_mut(editor.camera()) {
+            camera.enabled = true;
+        }
+        return;
     }
 
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
     // While a paste is lined up, clicks move it instead.
     let hovered = picking
@@ -771,17 +959,36 @@ pub(crate) fn use_tools(
     let air = builtin.air();
     let slice_y = slice.max_y();
     let outside_slice = |top| slice_y.is_some_and(|height| top > height);
-    let editing = !matches!(tools.tool, Tool::Pick | Tool::Select);
-    let erase = shift || matches!(tools.tool, Tool::Erase | Tool::Pick | Tool::Select);
-    // Flood fills and composites act on the hovered block itself.
-    let inside = erase || matches!(tools.tool, Tool::Flood | Tool::Composite);
+    let selecting = tools.tool == Tool::Brush && tools.mode == ToolMode::Select;
+    let editing = tools.tool != Tool::Pick && !selecting;
+    let mode = if shift && !selecting {
+        ToolMode::Erase
+    } else {
+        tools.mode
+    };
+    let erase = if matches!(tools.tool, Tool::Rotate | Tool::EditBlock) {
+        false
+    } else if tools.tool == Tool::Brush {
+        mode == ToolMode::Erase
+    } else {
+        shift
+    };
+    let inside = if tools.tool == Tool::Brush {
+        mode != ToolMode::Place
+    } else {
+        shift
+            || matches!(
+                tools.tool,
+                Tool::Pick | Tool::Flood | Tool::Composite | Tool::Rotate | Tool::EditBlock
+            )
+    };
     let hover_target = hovered.map(|hovered| target(hovered, inside));
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
 
     // R turns the hovered block around Y, Shift+R around X and Ctrl+R
     // around Z. A composite block turns all its parts.
     if focus.entity.is_none()
         && editing
+        && !matches!(tools.tool, Tool::Rotate | Tool::EditBlock)
         && keys.just_pressed(KeyCode::KeyR)
         && let Some(hovered) = hovered
         && !outside_slice(hovered.hit.pos.y)
@@ -801,14 +1008,21 @@ pub(crate) fn use_tools(
     }
     let placement_size = palette
         .selected()
-        .filter(|entry| tools.tool == Tool::Place && !erase && entry.fixed)
+        .filter(|_| placing_actor && !line_tool)
         .and_then(|entry| fixed_types.size(&entry.block))
         .map_or(UVec3::ONE, |size| tools.actor_rotation.size(size));
     let placement_bounds = |pos: BlockPos| {
         BlockBox::from_corners(pos, BlockPos(*pos + placement_size.as_ivec3() - IVec3::ONE))
     };
+    let hover_bounds = |pos| {
+        if inside {
+            BlockBox::single(pos)
+        } else {
+            placement_bounds(pos)
+        }
+    };
     let hover_invalid =
-        editing && hover_target.is_some_and(|pos| outside_slice(placement_bounds(pos).max().y));
+        editing && hover_target.is_some_and(|pos| outside_slice(hover_bounds(pos).max().y));
     let mut rejected_drag = None;
 
     // The wheel raises and lowers a dragged shape.
@@ -820,76 +1034,78 @@ pub(crate) fn use_tools(
         })
         .sum();
 
-    // Shapes are dragged out with the left button.
+    // Brushes share drag geometry and commit one edit on release.
     if let Some(drag) = &mut state.drag {
-        // A line's length shows as it is dragged.
-        let moved = hovered.is_some_and(|hovered| drag.set_end(target(hovered, drag.erase)));
-        // With Ctrl, a line's wheel lifts both its ends.
-        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        let wheel = match tools.tool {
-            Tool::Line if ctrl => Wheel::BothEnds,
-            _ => Wheel::Height,
+        let moved = hovered
+            .is_some_and(|hovered| drag.set_end(target(hovered, drag.mode != ToolMode::Place)));
+        let wheel = if line_tool && ctrl {
+            Wheel::BothEnds
+        } else {
+            Wheel::Height
         };
-        let thicker = tools.tool == Tool::Line && tools.thickness != drag.thickness;
+        let thicker = line_tool && tools.thickness != drag.thickness;
         drag.set_thickness(tools.thickness);
-        if drag.scroll(lines, wheel) || thicker || (moved && tools.tool == Tool::Line) {
-            editor.status = drag.describe(tools.tool);
+        if drag.scroll(lines, wheel) || thicker || (moved && line_tool) {
+            editor.status = drag.describe(brush);
         }
         if !mouse.pressed(MouseButton::Left) {
             let mut drag = state.drag.take().unwrap();
-            let bounds = drag.bounds();
-            if tools.tool == Tool::Select {
+            if selecting {
+                let bounds = drag.bounds();
                 clipboard.selection = Some(bounds);
                 let size = bounds.size();
                 editor.status = format!("Selected {} x {} x {} blocks", size.x, size.y, size.z);
-            }
-            // A click with the line tool continues the latest line from
-            // its end, and does nothing if the latest edit is not a line.
-            let continuing = tools.tool == Tool::Line && drag.is_click();
-            let shape: Option<Box<dyn Shape>> = if continuing {
-                match &mut state.last_line {
-                    Some(line) => Some(Box::new(line.segment(drag.anchor, tools.thickness))),
-                    None => {
-                        editor.status =
-                            "Drag to draw a line. A click continues the latest line.".into();
-                        None
-                    }
-                }
             } else {
-                drag.shape(tools.tool, tools.mode)
-            };
-            let filled = match (shape, palette.selected()) {
-                (Some(shape), _) if outside_slice(shape.bounds().max().y) => {
-                    rejected_drag = Some(drag.clone());
-                    None
-                }
-                (Some(shape), _) if drag.erase => {
-                    Some(queue.push(RegionModify::new(shape, SingleBlock(air.clone()))))
-                }
-                (Some(_), Some(entry)) if entry.fixed => {
-                    editor.status = "Shapes cannot be filled with fixed actors".into();
-                    None
-                }
-                (Some(shape), Some(entry)) => {
-                    Some(queue.push(RegionModify::new(shape, SingleBlock(entry.block.clone()))))
-                }
-                (Some(_), None) => {
-                    editor.status = "Select a block in the palette first".into();
-                    None
-                }
-                (None, _) => None,
-            };
-            match filled {
-                Some(id) if tools.tool == Tool::Line => match &mut state.last_line {
-                    Some(line) if continuing => {
-                        line.end = drag.anchor;
-                        line.next = None;
-                        line.pending.push(id);
+                let continuing = line_tool && drag.is_click();
+                let shape: Option<Box<dyn Shape>> = if continuing {
+                    match &mut state.last_line {
+                        Some(line) => Some(Box::new(line.segment(drag.anchor, tools.thickness))),
+                        None => {
+                            editor.status =
+                                "Drag to draw a line. A click continues the latest line.".into();
+                            None
+                        }
                     }
-                    _ => state.last_line = Some(LastLine::new(root, drag.line_end(), id)),
-                },
-                Some(_) => state.last_line = None,
-                None => {}
+                } else if brush == Brush::Cuboid && drag.is_click() {
+                    // Every Cuboid click covers one cell, even with Walls
+                    // enabled.
+                    Some(Box::new(Cuboid(drag.bounds())))
+                } else {
+                    Some(drag.shape(brush, tools.shape_mode))
+                };
+                if let Some(shape) = shape {
+                    let single = !line_tool && drag.is_click();
+                    let top = if single && drag.mode == ToolMode::Place {
+                        placement_bounds(drag.anchor).max().y
+                    } else {
+                        shape.bounds().max().y
+                    };
+                    if outside_slice(top) {
+                        rejected_drag = Some(drag);
+                    } else {
+                        let fixed = single
+                            && block_at(world, &chunks, &fixed_actors, drag.anchor)
+                                .is_some_and(|(_, _, rotation)| rotation.is_some());
+                        match brush_edit(shape, &drag, single, fixed, &palette, &tools, air) {
+                            Ok(edit) => {
+                                let id = queue.push_boxed(edit);
+                                match &mut state.last_line {
+                                    Some(line) if continuing => {
+                                        line.end = drag.anchor;
+                                        line.next = None;
+                                        line.pending.push(id);
+                                    }
+                                    _ if line_tool => {
+                                        state.last_line =
+                                            Some(LastLine::new(root, drag.line_end(), id))
+                                    }
+                                    _ => state.last_line = None,
+                                }
+                            }
+                            Err(message) => editor.status = message.into(),
+                        }
+                    }
+                }
             }
         }
     } else if let Some(hovered) = hovered
@@ -897,9 +1113,7 @@ pub(crate) fn use_tools(
         && !hover_invalid
     {
         match tools.tool {
-            tool if tool.draws() => {
-                state.drag = Some(Drag::new(target(hovered, erase), erase));
-            }
+            Tool::Brush => state.drag = Some(Drag::new(target(hovered, inside), mode)),
             // Fills the clicked block and the ones like it around it.
             Tool::Flood => {
                 let block = match palette.selected() {
@@ -934,21 +1148,42 @@ pub(crate) fn use_tools(
                     }));
                 }
             }
-            // A selection holds the blocks themselves.
-            Tool::Select => state.drag = Some(Drag::new(hovered.hit.pos, true)),
             Tool::Pick => {
                 let picked = block_at(world, &chunks, &fixed_actors, hovered.hit.pos);
-                if let Some((block, state)) = picked {
+                if let Some((block, state, rotation)) = picked {
                     let asset = blocks.get(&block);
                     let name = asset.map_or("This block", |block| block.name());
-                    if palette.select_block(&block).is_some() {
-                        // A shape is picked with its size, for its tool.
-                        match asset.and_then(|asset| asset.shape(state)) {
-                            Some(properties) => {
+                    if block == *builtin.composite()
+                        && !palette.is_swapped()
+                        && let Some(chunk) = world
+                            .get_chunk(hovered.hit.pos.chunk_pos())
+                            .and_then(|entity| chunks.get(entity).ok())
+                        && let Some(parts) = chunk.composition(state)
+                    {
+                        tools.clear_pick();
+                        tools.picked = Some(Picked::Composite(parts.to_vec()));
+                        tools.select_mode(ToolMode::Place);
+                        palette.selected = None;
+                        editor.status = format!("Picked {name}");
+                    } else if palette.select_block(&block).is_some() {
+                        tools.clear_pick();
+                        if let Some(rotation) = rotation {
+                            tools.actor_rotation = rotation;
+                            tools.picked = Some(Picked::Actor);
+                            tools.select_mode(ToolMode::Place);
+                        } else {
+                            let shape = asset.and_then(|asset| asset.shape(state));
+                            tools.picked = Some(Picked::Block {
+                                id: block.id(),
+                                state,
+                                previous_shape: shape
+                                    .map(|shape| tools.shapes.properties(shape.kind())),
+                            });
+                            tools.select_mode(ToolMode::Place);
+                            if let Some(properties) = shape {
                                 tools.shapes.set(properties);
                                 tools.tool = Tool::for_shape(properties.kind());
                             }
-                            None => tools.tool = Tool::Place,
                         }
                         editor.status = format!("Picked {name}");
                     } else {
@@ -956,6 +1191,7 @@ pub(crate) fn use_tools(
                     }
                 }
             }
+            Tool::Rotate | Tool::EditBlock => {}
             _ if erase => {
                 let pos = hovered.hit.pos;
                 let fixed = world
@@ -968,11 +1204,16 @@ pub(crate) fn use_tools(
                     queue.push(RegionModify::single(pos, air.clone()));
                 }
             }
-            tool if tool.shape_kind().is_some() || tool == Tool::Composite => {
+            tool @ (Tool::Slab
+            | Tool::Ramp
+            | Tool::Edge
+            | Tool::Corner
+            | Tool::Stairs
+            | Tool::Composite) => {
                 let current = block_at(world, &chunks, &fixed_actors, hovered.hit.pos);
                 match shaped_edit(
                     tool,
-                    &tools.shapes,
+                    &tools,
                     palette.selected(),
                     &blocks,
                     hovered,
@@ -985,16 +1226,7 @@ pub(crate) fn use_tools(
                     Err(message) => editor.status = message,
                 }
             }
-            _ => match palette.selected() {
-                Some(entry) => {
-                    queue.push_boxed(place_edit(
-                        entry,
-                        target(hovered, false),
-                        tools.actor_rotation,
-                    ));
-                }
-                None => editor.status = "Select a block in the palette first".into(),
-            },
+            Tool::Chunk => unreachable!("chunk tools are handled separately"),
         }
     }
 
@@ -1008,30 +1240,40 @@ pub(crate) fn use_tools(
 
     // The outline of what a click or drag would change.
     let state = &mut *state;
-    let continuation = state
-        .last_line
-        .as_mut()
-        .filter(|_| tools.tool == Tool::Line);
+    let continuation = state.last_line.as_mut().filter(|_| line_tool);
     let preview = match state.drag.as_mut().or(rejected_drag.as_mut()) {
-        // Clicking continues the latest line.
         Some(drag) if drag.is_click() && continuation.is_some() => {
             let line = continuation.unwrap().segment(drag.anchor, tools.thickness);
             let shape: Arc<dyn Shape> = Arc::new(line);
-            Some((shape, drag.erase))
+            Some((shape, drag.mode == ToolMode::Erase))
         }
-        Some(drag) if tools.tool == Tool::Select => {
-            let shape: Arc<dyn Shape> = Arc::new(Cuboid(drag.bounds()));
-            Some((shape, false))
+        Some(drag) if drag.is_click() && !line_tool => {
+            let bounds = if drag.mode == ToolMode::Place {
+                placement_bounds(drag.anchor)
+            } else {
+                drag.bounds()
+            };
+            let shape: Arc<dyn Shape> = Arc::new(Cuboid(bounds));
+            Some((shape, drag.mode == ToolMode::Erase))
         }
-        Some(drag) => drag
-            .shape(tools.tool, tools.mode)
-            .map(|shape| (Arc::from(shape), drag.erase)),
+        Some(drag) => Some((
+            Arc::from(drag.shape(
+                brush,
+                if selecting {
+                    ShapeMode::Fill
+                } else {
+                    tools.shape_mode
+                },
+            )),
+            drag.mode == ToolMode::Erase,
+        )),
         None => hover_target.map(|pos| {
-            // The line tool shows how thick it draws.
-            let shape: Arc<dyn Shape> = match (tools.tool, continuation) {
-                (Tool::Line, Some(line)) => Arc::new(line.segment(pos, tools.thickness)),
-                (Tool::Line, None) => Arc::new(Line::new(pos, pos, tools.thickness)),
-                _ => Arc::new(Cuboid(placement_bounds(pos))),
+            let shape: Arc<dyn Shape> = if let Some(line) = continuation {
+                Arc::new(line.segment(pos, tools.thickness))
+            } else if line_tool {
+                Arc::new(Line::new(pos, pos, tools.thickness))
+            } else {
+                Arc::new(Cuboid(hover_bounds(pos)))
             };
             (shape, erase)
         }),
@@ -1047,7 +1289,7 @@ pub(crate) fn use_tools(
             let color = match tools.tool {
                 _ if invalid => INVALID_COLOR,
                 Tool::Pick => PICK_COLOR,
-                Tool::Select => SELECT_COLOR,
+                _ if selecting => SELECT_COLOR,
                 _ if erase => ERASE_COLOR,
                 _ => PLACE_COLOR,
             };
@@ -1056,11 +1298,53 @@ pub(crate) fn use_tools(
                 shape,
                 color,
             };
-            match state.preview {
+            let mut entity = match state.preview {
                 Some(entity) => {
-                    commands.entity(entity).insert(preview);
+                    let mut entity = commands.entity(entity);
+                    entity.insert(preview);
+                    entity
                 }
-                None => state.preview = Some(commands.spawn(preview).id()),
+                None => {
+                    let entity = commands.spawn(preview);
+                    state.preview = Some(entity.id());
+                    entity
+                }
+            };
+            let volume = if selecting {
+                Some(PreviewVolume::Select)
+            } else if erase && !invalid {
+                Some(PreviewVolume::Erase)
+            } else {
+                None
+            };
+            if let Some(volume) = volume {
+                entity.insert((ThickOutline, volume));
+            } else {
+                entity.remove::<(ThickOutline, PreviewVolume)>();
+            }
+            let ghost = hovered
+                .filter(|_| !invalid && !hover_invalid)
+                .and_then(|hovered| {
+                    placement_ghost(
+                        &tools,
+                        &palette,
+                        &blocks,
+                        hovered,
+                        state.drag.as_ref(),
+                        mode,
+                        shift,
+                        ctrl,
+                    )
+                })
+                .map(|(pos, model)| GhostTarget {
+                    world: root,
+                    pos,
+                    model,
+                });
+            if let Some(ghost) = ghost {
+                entity.insert(ghost);
+            } else {
+                entity.remove::<GhostTarget>();
             }
         }
         None => {
@@ -1074,6 +1358,68 @@ pub(crate) fn use_tools(
     }
 }
 
+/// Build the edit for a completed editing brush, with actor operations reserved
+/// for single clicks. Selection uses the bounds directly and never queues an
+/// edit.
+fn brush_edit(
+    shape: Box<dyn Shape>,
+    drag: &Drag,
+    single: bool,
+    fixed: bool,
+    palette: &Palette,
+    tools: &Tools,
+    air: &Handle<Block>,
+) -> Result<Box<dyn Edit>, &'static str> {
+    let mode = drag.mode;
+    let anchor = drag.anchor;
+    if mode == ToolMode::Erase {
+        return Ok(if fixed {
+            Box::new(RemoveFixedActor(anchor))
+        } else {
+            Box::new(RegionModify::new(shape, SingleBlock(air.clone())))
+        });
+    }
+    if mode == ToolMode::Place
+        && !palette.is_swapped()
+        && let Some(Picked::Composite(parts)) = &tools.picked
+    {
+        return Ok(Box::new(BrushEdit {
+            shape,
+            fill: BrushFill::Composite(parts.clone()),
+        }));
+    }
+    let entry = palette
+        .selected()
+        .ok_or("Select a block in the palette first")?;
+    if entry.fixed {
+        if mode != ToolMode::Place || !single {
+            return Err("Fixed actors can only be placed with a single click");
+        }
+        return Ok(Box::new(
+            PlaceFixedActor {
+                anchor,
+                block: entry.block.clone(),
+            }
+            .with_rotation(tools.actor_rotation),
+        ));
+    }
+    let block = entry.block.clone();
+    let fill = match mode {
+        ToolMode::Paint => BrushFill::Paint {
+            block,
+            air: air.clone(),
+        },
+        ToolMode::Place => match tools.picked_state(entry) {
+            Some(state) => BrushFill::State(block, state),
+            None => return Ok(Box::new(RegionModify::new(shape, SingleBlock(block)))),
+        },
+        ToolMode::Select | ToolMode::Erase => {
+            unreachable!("selection and erase handled separately")
+        }
+    };
+    Ok(Box::new(BrushEdit { shape, fill }))
+}
+
 /// The edit a shape tool or the composite tool makes for a click.
 ///
 /// A shape tool places the selected block, which must have the tool's
@@ -1083,17 +1429,17 @@ pub(crate) fn use_tools(
 /// clicked face, and shapes get their tool's settings.
 fn shaped_edit(
     tool: Tool,
-    settings: &ShapeSettings,
+    tools: &Tools,
     selected: Option<&PaletteEntry>,
     blocks: &Assets<Block>,
     hovered: Hover,
-    current: Option<(Handle<Block>, u16)>,
+    current: Option<(Handle<Block>, u16, Option<FixedActorRotation>)>,
     reshape: bool,
 ) -> Result<Box<dyn Edit>, String> {
     let kind = tool.shape_kind();
     if let (Some(kind), true) = (kind, reshape) {
-        let (block, state) = current
-            .filter(|(block, _)| {
+        let (block, state, _) = current
+            .filter(|(block, _, _)| {
                 blocks
                     .get(block)
                     .is_some_and(|asset| asset.shape_kind() == Some(kind))
@@ -1102,9 +1448,33 @@ fn shaped_edit(
         return Ok(Box::new(SetBlock {
             pos: hovered.hit.pos,
             block,
-            state: settings.properties(kind).apply(state),
+            state: tools.shapes.properties(kind).apply(state),
         }));
     }
+    let (entry, state) = shaped_placement(tool, tools, selected, blocks, hovered)?;
+    let block = entry.block.clone();
+    Ok(match tool {
+        Tool::Composite => Box::new(AddToComposite {
+            pos: target(hovered, true),
+            block,
+            state,
+        }),
+        _ => Box::new(SetBlock {
+            pos: target(hovered, false),
+            block,
+            state,
+        }),
+    })
+}
+
+fn shaped_placement<'a>(
+    tool: Tool,
+    tools: &Tools,
+    selected: Option<&'a PaletteEntry>,
+    blocks: &Assets<Block>,
+    hovered: Hover,
+) -> Result<(&'a PaletteEntry, u16), String> {
+    let kind = tool.shape_kind();
     let entry = selected.ok_or("Select a block in the palette first")?;
     if entry.fixed {
         return Err("Fixed actors cannot be shaped or combined".into());
@@ -1122,38 +1492,82 @@ fn shaped_edit(
         ));
     }
     let normal = hovered.hit.face.direction_vector();
-    let state = settings.placement_state(asset, normal);
-    let block = entry.block.clone();
-    Ok(match tool {
-        Tool::Composite => Box::new(AddToComposite {
-            pos: target(hovered, true),
-            block,
-            state,
-        }),
-        _ => Box::new(SetBlock {
-            pos: target(hovered, false),
-            block,
-            state,
-        }),
-    })
+    let state = match (tools.picked_state(entry), asset.shape_kind()) {
+        (Some(state), Some(kind)) => {
+            let properties = tools.shapes.properties(kind);
+            if asset.shape(state) == Some(properties) {
+                state
+            } else {
+                properties.apply(state)
+            }
+        }
+        (Some(state), None) => state,
+        (None, _) => tools.shapes.placement_state(asset, normal),
+    };
+    Ok((entry, state))
 }
 
-/// The block and state at a cell. For a fixed actor, its marker block.
+fn placement_ghost(
+    tools: &Tools,
+    palette: &Palette,
+    blocks: &Assets<Block>,
+    hovered: Hover,
+    drag: Option<&Drag>,
+    mode: ToolMode,
+    shift: bool,
+    ctrl: bool,
+) -> Option<(BlockPos, GhostModel)> {
+    let pos = target(hovered, false);
+    if tools.tool.shape_kind().is_some() && !shift && !ctrl {
+        let (entry, state) =
+            shaped_placement(tools.tool, tools, palette.selected(), blocks, hovered).ok()?;
+        return Some((pos, GhostModel::Block(entry.block.clone(), state)));
+    }
+    if tools.tool != Tool::Brush || drag.map_or(mode, |drag| drag.mode) != ToolMode::Place {
+        return None;
+    }
+    if !palette.is_swapped()
+        && let Some(Picked::Composite(parts)) = &tools.picked
+    {
+        return Some((pos, GhostModel::Composite(parts.clone())));
+    }
+    let entry = palette.selected()?;
+    if entry.fixed {
+        if tools.active_brush() == Brush::Line || drag.is_some_and(|drag| !drag.is_click()) {
+            return None;
+        }
+        Some((
+            pos,
+            GhostModel::Actor(entry.block.clone(), tools.actor_rotation),
+        ))
+    } else {
+        Some((
+            pos,
+            GhostModel::Block(entry.block.clone(), tools.picked_state(entry).unwrap_or(0)),
+        ))
+    }
+}
+
+/// The block and state at a cell. For a fixed actor, its marker and rotation.
 fn block_at(
     world: &BWorld,
     chunks: &Query<&BChunk>,
     fixed_actors: &Query<(&FixedActor, &ChildOf)>,
     pos: BlockPos,
-) -> Option<(Handle<Block>, u16)> {
+) -> Option<(Handle<Block>, u16, Option<FixedActorRotation>)> {
     let chunk = chunks.get(world.get_chunk(pos.chunk_pos())?).ok()?;
     let Some(actor) = chunk.get_fixed_actor(pos.local_pos()) else {
         let (block, state) = chunk.get_block_with_state(pos.local_pos());
-        return Some((block.clone(), state));
+        return Some((block.clone(), state, None));
     };
     // The anchor cell holds the marker block.
     let (actor, parent) = fixed_actors.get(actor).ok()?;
     let anchor_chunk = chunks.get(parent.parent()).ok()?;
-    Some((anchor_chunk.get_block(actor.pos()).clone(), 0))
+    Some((
+        anchor_chunk.get_block(actor.pos()).clone(),
+        0,
+        Some(actor.rotation()),
+    ))
 }
 
 /// Makes every chunk pickable, so the tools can target its blocks.
@@ -1167,7 +1581,7 @@ mod tests {
 
     #[test]
     fn the_wheel_raises_the_top_then_lowers_the_bottom() {
-        let mut drag = Drag::new(BlockPos::new(1, 2, 3), false);
+        let mut drag = Drag::new(BlockPos::new(1, 2, 3), ToolMode::Place);
         drag.end = BlockPos::new(10, 3, 10);
         let corners = |drag: &Drag| {
             let bounds = drag.bounds();
@@ -1191,7 +1605,7 @@ mod tests {
 
     #[test]
     fn lines_thicken_and_the_wheel_lifts_both_ends() {
-        let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
+        let mut drag = Drag::new(BlockPos::new(0, 0, 0), ToolMode::Place);
         drag.set_end(BlockPos::new(8, 0, 0));
         assert_eq!(drag.line().len(), 9);
         drag.set_thickness(3);
@@ -1235,11 +1649,11 @@ mod tests {
 
     #[test]
     fn clicks_are_drags_that_go_nowhere() {
-        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), ToolMode::Place);
         assert!(drag.is_click());
         drag.scroll(1.0, Wheel::BothEnds);
         assert!(!drag.is_click());
-        let mut drag = Drag::new(BlockPos::new(1, 1, 1), false);
+        let mut drag = Drag::new(BlockPos::new(1, 1, 1), ToolMode::Place);
         drag.set_end(BlockPos::new(2, 1, 1));
         assert!(!drag.is_click());
         assert_eq!(drag.line_end(), BlockPos::new(2, 1, 1));
@@ -1247,7 +1661,7 @@ mod tests {
 
     #[test]
     fn partial_scrolls_add_up_to_steps() {
-        let mut drag = Drag::new(BlockPos::new(0, 0, 0), false);
+        let mut drag = Drag::new(BlockPos::new(0, 0, 0), ToolMode::Place);
         assert!(!drag.scroll(0.4, Wheel::Height));
         assert!(!drag.scroll(0.4, Wheel::Height));
         assert!(drag.scroll(0.4, Wheel::Height));
@@ -1263,46 +1677,32 @@ mod tests {
     #[test]
     fn shape_tools_build_their_shapes() {
         let bounds = BlockBox::from_corners(BlockPos::new(0, 0, 0), BlockPos::new(4, 4, 4));
-        let count = |tool, mode| {
-            let shape = tool_shape(tool, mode, bounds).unwrap();
+        let count = |brush, mode| {
+            let shape = brush_shape(brush, mode, bounds);
             assert_eq!(shape.bounds(), bounds);
             bounds.blocks().filter(|pos| shape.contains(*pos)).count()
         };
-        assert_eq!(count(Tool::Cube, ShapeMode::Fill), 125);
+        assert_eq!(count(Brush::Cuboid, ShapeMode::Fill), 125);
         // A 5³ box without its 3³ inside.
-        assert_eq!(count(Tool::Cube, ShapeMode::Hollow), 98);
+        assert_eq!(count(Brush::Cuboid, ShapeMode::Hollow), 98);
         // Without the 3×5×3 column inside.
-        assert_eq!(count(Tool::Cube, ShapeMode::Walls), 80);
-        assert!(count(Tool::Sphere, ShapeMode::Fill) < 125);
-        assert!(count(Tool::Cone, ShapeMode::Fill) < count(Tool::Cylinder, ShapeMode::Fill));
-        for tool in [
-            Tool::Place,
-            Tool::Erase,
-            Tool::Pick,
-            Tool::Flood,
-            Tool::Select,
-            Tool::Line,
-            Tool::Slab,
-            Tool::Composite,
-        ] {
-            assert!(tool_shape(tool, ShapeMode::Fill, bounds).is_none());
-        }
+        assert_eq!(count(Brush::Cuboid, ShapeMode::Walls), 80);
+        assert!(count(Brush::Sphere, ShapeMode::Fill) < 125);
+        assert!(count(Brush::Cone, ShapeMode::Fill) < count(Brush::Cylinder, ShapeMode::Fill));
     }
 
     #[test]
     fn toolbar_events_change_the_tools() {
         let mut tools = Tools::default();
-        assert!(tools.apply("tool", &Value::from("sphere")));
+        assert!(tools.apply("brush", &Value::from("sphere")));
         assert!(tools.apply("shape-mode", &Value::from("walls")));
         assert!(!tools.apply("search", &Value::from("grass")));
         assert_eq!(
             tools,
             Tools {
-                tool: Tool::Sphere,
-                mode: ShapeMode::Walls,
-                thickness: 1,
-                shapes: ShapeSettings::default(),
-                actor_rotation: FixedActorRotation::None,
+                brush: Brush::Sphere,
+                shape_mode: ShapeMode::Walls,
+                ..Tools::default()
             }
         );
         assert!(tools.apply("actor-rotation", &Value::from("right")));
@@ -1325,9 +1725,30 @@ mod tests {
         assert_eq!(tools.tool, Tool::Composite);
         assert_eq!(Tool::parse("stairs"), Some(Tool::Stairs));
         assert_eq!(Tool::Stairs.shape_kind(), Some(ShapeKind::Stairs));
-        tools.tool = Tool::Sphere;
-        // Unknown names are ignored.
+        // Unknown names are ignored and preserve the existing tool.
         tools.apply("tool", &Value::from("hammer"));
-        assert_eq!(tools.tool, Tool::Sphere);
+        assert_eq!(tools.tool, Tool::Composite);
+
+        tools.apply("tool-mode", &Value::from("paint"));
+        assert_eq!(
+            (tools.tool, tools.mode, tools.active_brush()),
+            (Tool::Brush, ToolMode::Paint, Brush::Sphere)
+        );
+        tools.apply("brush", &Value::from("cone"));
+        assert_eq!(
+            (tools.mode, tools.active_brush()),
+            (ToolMode::Paint, Brush::Cone)
+        );
+        tools.apply("tool-mode", &Value::from("select"));
+        tools.apply("brush", &Value::from("line"));
+        assert_eq!(
+            (tools.mode, tools.active_brush()),
+            (ToolMode::Select, Brush::Cuboid)
+        );
+        tools.apply("tool-mode", &Value::from("erase"));
+        assert_eq!(
+            (tools.mode, tools.active_brush()),
+            (ToolMode::Erase, Brush::Cone)
+        );
     }
 }

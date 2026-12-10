@@ -95,6 +95,27 @@ impl FixedActor {
         self.rotation
     }
 
+    pub(crate) fn footprint(&self) -> Option<&Footprint> {
+        self.footprint.as_ref()
+    }
+
+    pub(crate) fn turn(
+        &mut self,
+        transform: &mut Transform,
+        size: UVec3,
+        rotation: FixedActorRotation,
+        footprint: Option<Footprint>,
+    ) {
+        let delta = (size.as_vec3() - self.size.as_vec3()) * Vec3::new(0.5, 0.0, 0.5);
+        transform.translation += delta;
+        transform.rotation = rotation.quaternion();
+        self.size = size;
+        self.rotation = rotation;
+        if let Some(footprint) = footprint {
+            self.footprint = Some(footprint);
+        }
+    }
+
     /// The block replaced by an explicitly reserved footprint.
     pub fn replacement_block(&self) -> Option<&Handle<Block>> {
         self.footprint.as_ref().map(|footprint| &footprint.air)

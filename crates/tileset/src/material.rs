@@ -1,5 +1,3 @@
-use std::any::TypeId;
-
 use bevy::asset::AsAssetId;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, StandardMaterialFlags};
@@ -14,6 +12,8 @@ use bevy::shader::ShaderRef;
 pub use bones_cubed_common::mesh::ATTRIBUTE_UV_LAYER;
 
 pub use crate::Tileset;
+pub(crate) mod shader;
+pub use shader::ShaderTilesetMaterial;
 
 /// The default shader path for tilesets.
 pub const DEFAULT_SHADER_PATH: &str = "embedded://bones_cubed/tileset/shader.wesl";
@@ -92,6 +92,16 @@ impl From<&DefaultTilesetMaterial> for TilesetSurface {
     }
 }
 
+impl DefaultTilesetMaterial {
+    /// Copies the material's texture binding with a different alpha mode.
+    /// A blended mesh can set opacity through its vertex colors.
+    #[must_use]
+    pub fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+}
+
 impl Material for DefaultTilesetMaterial {
     fn vertex_shader() -> ShaderRef {
         DEFAULT_SHADER_PATH.into()
@@ -119,14 +129,7 @@ impl Material for DefaultTilesetMaterial {
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        let vertex_layout = layout.0.get_layout(&[
-            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
-            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
-            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
-            ATTRIBUTE_UV_LAYER.at_shader_location(3),
-            Mesh::ATTRIBUTE_COLOR.at_shader_location(4),
-        ])?;
-        descriptor.vertex.buffers = vec![vertex_layout];
+        set_vertex_layout(descriptor, layout)?;
         // Custom materials can reuse the prepass without binding
         // TilesetSurface.
         descriptor
@@ -138,6 +141,20 @@ impl Material for DefaultTilesetMaterial {
         }
         Ok(())
     }
+}
+
+fn set_vertex_layout(
+    descriptor: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
+) -> Result<(), SpecializedMeshPipelineError> {
+    descriptor.vertex.buffers = vec![layout.0.get_layout(&[
+        Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+        Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+        Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+        ATTRIBUTE_UV_LAYER.at_shader_location(3),
+        Mesh::ATTRIBUTE_COLOR.at_shader_location(4),
+    ])?];
+    Ok(())
 }
 
 impl TilesetMaterial for DefaultTilesetMaterial {
@@ -167,64 +184,32 @@ impl AsAssetId for UseTileset {
     }
 }
 
-/// Applies tileset materials to the entities that are currently missing the
-/// correct material.
-pub(super) fn apply_tileset_material<M: TilesetMaterial>(
-    mut type_id_cache: Local<Option<TypeId>>,
+/// Keep the material in sync when either the reference or the tileset changes.
+pub(super) fn update_tileset_material<M: Material>(
     tilesets: Res<Assets<Tileset>>,
-    missing_material: Query<(Entity, &UseTileset), Without<MeshMaterial3d<M>>>,
+    query: Query<(Entity, &UseTileset, Option<&MeshMaterial3d<M>>)>,
     mut commands: Commands,
 ) {
-    if type_id_cache.is_none() {
-        *type_id_cache = Some(TypeId::of::<M>());
-    }
-
-    for (entity, use_tileset) in &missing_material {
+    for (entity, use_tileset, current) in &query {
         let Some(tileset) = tilesets.get(&use_tileset.0) else {
             // tileset still loading
             continue;
         };
 
-        if tileset.material().type_id() != type_id_cache.unwrap() {
-            // Wrong material type.
-            continue;
-        }
-
-        let material_handle = tileset.material().clone().typed::<M>();
-        commands
-            .entity(entity)
-            .insert(MeshMaterial3d(material_handle));
-    }
-}
-
-pub(super) fn update_tileset_material<M: TilesetMaterial>(
-    mut type_id_cache: Local<Option<TypeId>>,
-    tilesets: Res<Assets<Tileset>>,
-    mut query: Query<(Entity, &UseTileset), Changed<UseTileset>>,
-    mut commands: Commands,
-) {
-    if type_id_cache.is_none() {
-        *type_id_cache = Some(TypeId::of::<M>());
-    }
-
-    for (entity, use_tileset) in &mut query {
-        let Some(tileset) = tilesets.get(&use_tileset.0) else {
-            // tileset still loading
-            continue;
-        };
-
-        if tileset.material().type_id() != type_id_cache.unwrap() {
+        let expected = tileset.material();
+        if expected.type_id() == std::any::TypeId::of::<M>() {
+            if current.is_none_or(|material| &material.0 != expected) {
+                commands
+                    .entity(entity)
+                    .insert(MeshMaterial3d(expected.clone().typed::<M>()));
+            }
+        } else if current.is_some() {
             commands.entity(entity).remove::<MeshMaterial3d<M>>();
-        } else {
-            let material_handle = tileset.material().clone().typed::<M>();
-            commands
-                .entity(entity)
-                .insert(MeshMaterial3d(material_handle));
         }
     }
 }
 
-pub(super) fn remove_tileset_material<M: TilesetMaterial>(
+pub(super) fn remove_tileset_material<M: Material>(
     mut commands: Commands,
     query: Query<Entity, (With<MeshMaterial3d<M>>, Without<UseTileset>)>,
 ) {

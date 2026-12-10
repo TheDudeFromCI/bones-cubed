@@ -44,6 +44,8 @@ impl Plugin for TilesetPlugin {
         #[cfg(feature = "render")]
         {
             app.register_tileset_material::<material::DefaultTilesetMaterial>();
+            install_material::<material::ShaderTilesetMaterial>(app);
+            material::shader::install(app);
 
             let constructor = app
                 .world_mut()
@@ -114,19 +116,23 @@ impl RegisterTilesetMaterialExt for App {
             self.insert_resource(constructor);
         }
 
-        self.add_plugins(MaterialPlugin::<M>::default())
-            .add_systems(
-                Update,
-                (
-                    material::apply_tileset_material::<M>
-                        .in_set(TilesetSystemSet::UpdateMaterialReference),
-                    material::update_tileset_material::<M>
-                        .in_set(TilesetSystemSet::UpdateMaterialReference),
-                    material::remove_tileset_material::<M>
-                        .in_set(TilesetSystemSet::UpdateMaterialReference),
-                ),
-            )
+        install_material::<M>(self)
     }
+}
+
+#[cfg(feature = "render")]
+fn install_material<M: Material>(app: &mut App) -> &mut App
+where
+    MaterialPlugin<M>: Plugin,
+{
+    app.add_plugins(MaterialPlugin::<M>::default()).add_systems(
+        Update,
+        (
+            material::update_tileset_material::<M>,
+            material::remove_tileset_material::<M>,
+        )
+            .in_set(TilesetSystemSet::UpdateMaterialReference),
+    )
 }
 
 /// System sets for the tileset plugin.

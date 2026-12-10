@@ -1,0 +1,8 @@
+Block(
+    name: "Brick",
+    allow_rotation: full,
+    model: Generic(
+        tileset: "<tileset:house:interior/interior>",
+        all: (tile: "brick"),
+    ),
+)

@@ -72,18 +72,18 @@ pub(crate) fn render_icons(
         return;
     };
     let id = entry.block.id();
-    let (geometry, pose) = if let Some(actor) = fixed_types.actor(&entry.block) {
+    // Show the south side of the model and frame its posed bounds.
+    let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
+    let geometry = if let Some(actor) = fixed_types.actor(&entry.block) {
         let Some(model) = actors
             .get(actor)
             .and_then(|actor| models.get(actor.model()))
         else {
             return;
         };
-        // Match the facing used by actor instances in the world.
-        let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
-        (actor_icon_mesh(model, &meshes), pose)
+        actor_icon_mesh(model, &meshes)
     } else {
-        (block_icon_mesh(block), Transform::IDENTITY)
+        block_icon_mesh(block)
     };
     let Some((mesh, material, bounds)) = geometry
         .and_then(|(mesh, material)| mesh.get_aabb().map(|bounds| (mesh, material, bounds)))
@@ -127,8 +127,6 @@ pub(crate) fn render_icons(
 }
 
 fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
-    let tileset = block.model().tileset()?.clone();
-    let mut terrain = TerrainMesh::new();
     // Shapes show at a size that reads well as an icon.
     let state = match block.shape_kind() {
         Some(ShapeKind::Slab) => ShapeProperties::Slab(Slab {
@@ -151,13 +149,30 @@ fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
         None => ShapeProperties::Slab(Slab::default()),
     }
     .apply(0);
+    let (mesh, tileset) = block_mesh(block, state)?;
+    Some((mesh, IconMaterial::Tileset(tileset)))
+}
+
+/// The geometry used by the palette and placement ghost. The state's shape,
+/// rotation and mirror bits are interpreted in the same way as world meshing.
+pub(crate) fn block_mesh(block: &Block, state: u16) -> Option<(Mesh, Handle<Tileset>)> {
+    let tileset = block.model().tileset()?.clone();
+    let mut terrain = TerrainMesh::new();
     block
         .model()
         .append_model(state, Culling::empty(), Transform::IDENTITY, &mut terrain);
-    (terrain.tri_count() > 0).then(|| (terrain.into(), IconMaterial::Tileset(tileset)))
+    (terrain.tri_count() > 0).then(|| (terrain.into(), tileset))
 }
 
 fn actor_icon_mesh(model: &BlockbenchModel, meshes: &Assets<Mesh>) -> Option<(Mesh, IconMaterial)> {
+    let (mesh, atlas) = actor_mesh(model, meshes)?;
+    Some((mesh, IconMaterial::ActorAtlas(atlas)))
+}
+
+pub(crate) fn actor_mesh(
+    model: &BlockbenchModel,
+    meshes: &Assets<Mesh>,
+) -> Option<(Mesh, Handle<Image>)> {
     if !model.has_geometry() {
         return None;
     }
@@ -166,5 +181,5 @@ fn actor_icon_mesh(model: &BlockbenchModel, meshes: &Assets<Mesh>) -> Option<(Me
     let mut mesh = meshes.get(model.mesh())?.clone();
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
-    Some((mesh, IconMaterial::ActorAtlas(model.atlas().clone())))
+    Some((mesh, model.atlas().clone()))
 }

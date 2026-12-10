@@ -339,6 +339,10 @@ footprint within one chunk.
 Use `BChunkWriter::try_place_rotated_fixed_actor` to reserve the footprint in
 a chosen `bones_cubed::world::fixed_actor::FixedActorRotation` orientation.
 The target is the minimum corner of the rotated footprint.
+
+`BChunkWriter::try_rotate_fixed_actor` turns an existing actor at its anchor.
+A changed footprint is reserved only when every added cell is loaded and
+air. A turn preserves the actor's entity and persistent ID.
 `FixedActor::rotation` returns the orientation used at placement and
 `FixedActor::size` returns its occupied dimensions.
 
@@ -404,7 +408,7 @@ use bevy::prelude::*;
 use bones_cubed::sqlite::SqliteWorld;
 
 fn open(mut commands: Commands, world: Entity) {
-    let file = SqliteWorld::open("world.sqlite").expect("start SQLite worker");
+    let file = SqliteWorld::open("world.b3world").expect("start SQLite worker");
     commands.entity(world).insert(file);
 }
 ```

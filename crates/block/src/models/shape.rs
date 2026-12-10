@@ -1,7 +1,7 @@
 //! Meshes for parametric shapes, textured like a cube.
 
 use bevy::color::Color;
-use bevy::math::{Vec2, Vec3};
+use bevy::math::{Mat3, Vec2, Vec3};
 use bevy::transform::components::Transform;
 use bones_cubed_common::mesh::{TerrainMesh, TerrainQuad, TerrainVertex};
 
@@ -20,10 +20,24 @@ pub(crate) fn build(
     if culling.contains(Culling::CENTER) {
         return;
     }
+    // Block states rotate by quarter turns. Snap their UV axes to the cell
+    // axes exactly. For an arbitrary model transform, use its local UVs.
+    let rotation = Mat3::from_quat(transform.rotation);
+    let axes = Mat3::from_cols(
+        rotation.x_axis.round(),
+        rotation.y_axis.round(),
+        rotation.z_axis.round(),
+    );
+    let uv_axes = if rotation.abs_diff_eq(axes, 1e-5) {
+        axes
+    } else {
+        Mat3::IDENTITY
+    };
     let mut out = Emitter {
         properties,
         culling,
         transform,
+        uv_axes,
         mesh,
     };
     match shape.solid() {
@@ -41,6 +55,7 @@ struct Emitter<'a> {
     properties: &'a CubeProperties,
     culling: Culling,
     transform: Transform,
+    uv_axes: Mat3,
     mesh: &'a mut TerrainMesh,
 }
 
@@ -236,13 +251,27 @@ impl Emitter<'_> {
         let winding: Vec3 = (0 .. 4)
             .map(|i| corners[i].cross(corners[(i + 1) % 4]))
             .sum();
-        if winding.dot(normal) < 0.0 {
+        let signed_area = winding.dot(normal);
+        // A thin ramp starting at the floor can have a collapsed last fan face.
+        if signed_area.abs() <= f32::EPSILON {
+            return;
+        }
+        if signed_area < 0.0 {
             corners.reverse();
         }
         let face = self.face(texture);
+        let direction = self.uv_axes * texture;
+        let center = Vec3::splat(0.5);
+        let uv_center = Vec2::splat(0.5);
         let vertex = |position: Vec3| TerrainVertex {
             position,
-            uv: face.rotation.matrix * project(position, texture),
+            // Keep the local face's tile, with the UVs of the corresponding
+            // placed cube face. Mirroring reflects geometry and UVs together.
+            uv: (uv_center
+                + face.rotation.matrix
+                    * (project(center + self.uv_axes * (position - center), direction)
+                        - uv_center))
+                .clamp(Vec2::ZERO, Vec2::ONE),
             normal,
             color: Color::WHITE,
             layer: u32::from(face.texture_layer),
@@ -311,6 +340,130 @@ mod tests {
         let mut mesh = TerrainMesh::new();
         build(&cube(), shape, culling, Transform::IDENTITY, &mut mesh);
         mesh
+    }
+
+    #[test]
+    fn shapes_use_upright_cube_uvs_across_states_and_orientations() {
+        use crate::asset::Block;
+        use crate::filelayout::BlockTextureLayout;
+        use crate::filelayout::TextureRotationLayout::*;
+        use crate::models::{BlockModel, cube as cube_model};
+        use crate::rotation::{BlockRotation, MIRRORED};
+        use crate::shape::ShapeKind;
+
+        let directions = [
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+            Vec3::X,
+            Vec3::NEG_X,
+        ];
+        let mut reference = TerrainMesh::new();
+        cube_model::build(
+            &cube(),
+            Culling::empty(),
+            Transform::IDENTITY,
+            &mut reference,
+        );
+        // Recover the UV axes from the corresponding full face of a cube.
+        let cube_axes = |direction: Vec3| {
+            let face = directions
+                .iter()
+                .position(|&normal| normal == direction)
+                .unwrap();
+            let corners = &reference.positions()[face * 4 .. face * 4 + 4];
+            let uvs = &reference.tex_coords()[face * 4 .. face * 4 + 4];
+            let corner =
+                |uv| Vec3::from(corners[uvs.iter().position(|&value| value == uv).unwrap()]);
+            let origin = corner([0.0, 0.0]);
+            (
+                origin,
+                corner([1.0, 0.0]) - origin,
+                corner([0.0, 1.0]) - origin,
+            )
+        };
+        let origin = Vec3::new(3.0, 4.0, 5.0);
+        let center = Vec3::splat(0.5);
+        for (kind, variants) in ShapeKind::ALL.into_iter().zip([16, 1024, 64, 128, 16]) {
+            for bits in 0 .. variants {
+                let shape = ShapeProperties::from_bits(kind, bits);
+                let mut properties = cube();
+                let rotations = std::array::from_fn::<_, 6, _>(|index| {
+                    BlockTextureLayout {
+                        rotation: [Rotate0, Rotate90, Rotate180, Rotate270]
+                            [(index + usize::from(bits)) % 4],
+                        mirror_x: bits & 0b100 != 0,
+                        mirror_y: bits & 0b1000 != 0,
+                        ..Default::default()
+                    }
+                    .tex_rotation()
+                });
+                for (index, face) in [
+                    &mut properties.top_face,
+                    &mut properties.bottom_face,
+                    &mut properties.north_face,
+                    &mut properties.south_face,
+                    &mut properties.east_face,
+                    &mut properties.west_face,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    face.texture_layer = index as u16;
+                    face.rotation = rotations[index];
+                }
+                let block = Block::new("shape", BlockModel::Shape(kind, properties))
+                    .with_rotation(BlockRotation::Full);
+
+                for index in 0 .. 24 {
+                    let [right, up, front] = block.basis(index).map(|axis| axis.as_vec3());
+                    for mirrored in [false, true] {
+                        let state = shape.apply(index | if mirrored { MIRRORED } else { 0 });
+                        let mut mesh = TerrainMesh::default();
+                        block.append_mesh(state, Culling::empty(), origin, &mut mesh);
+                        let context =
+                            || format!("{shape:?}, rotation {index}, mirrored {mirrored}");
+                        assert!(!mesh.indices().is_empty(), "{}", context());
+                        for quad in (0 .. mesh.positions().len()).step_by(4) {
+                            let layer = mesh.layers()[quad] as usize;
+                            let normal = directions[layer];
+                            let (start, u, v) =
+                                cube_axes(right * normal.x + up * normal.y + front * normal.z);
+                            let uv = std::array::from_fn::<_, 4, _>(|corner| {
+                                let index = quad + corner;
+                                let mut position = Vec3::from(mesh.positions()[index]) - origin;
+                                if mirrored {
+                                    // Undo the geometric reflection to recover
+                                    // the original texture.
+                                    position -= 2.0 * right * right.dot(position - center);
+                                }
+                                let point = position - start;
+                                let reference_uv = Vec2::new(point.dot(u), point.dot(v));
+                                let expected = rotations[layer].matrix
+                                    * (reference_uv - Vec2::splat(0.5))
+                                    + Vec2::splat(0.5);
+                                let actual = Vec2::from(mesh.tex_coords()[index]);
+                                assert!(
+                                    actual.cmpge(Vec2::ZERO).all() && actual.cmple(Vec2::ONE).all(),
+                                    "{}: UV {actual:?}",
+                                    context()
+                                );
+                                assert!(
+                                    actual.abs_diff_eq(expected, 1e-5),
+                                    "{}: UV {actual:?}, expected {expected:?}",
+                                    context()
+                                );
+                                actual
+                            });
+                            let area = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs()
+                                + (uv[2] - uv[0]).perp_dot(uv[3] - uv[0]).abs();
+                            assert!(area > 1e-6, "{}: degenerate face {uv:?}", context());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -450,9 +603,9 @@ mod tests {
             ..Ramp::default()
         });
         let mesh = quads(thin, Culling::empty());
-        // Slope, flat and sloped underside, north face, and two sides of
-        // two quads each.
-        assert_eq!(mesh.tri_count(), 2 * (1 + 2 + 1 + 4));
+        // Slope, flat and sloped underside, north face, and two side quads.
+        // The otherwise fifth corner lies on the bottom edge of each side.
+        assert_eq!(mesh.tri_count(), 2 * (1 + 2 + 1 + 2));
         let lowest_north = mesh
             .positions()
             .iter()

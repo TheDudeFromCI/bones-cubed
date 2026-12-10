@@ -1,7 +1,7 @@
 Tileset(
     name: "Rainbow",
     size: 16,
-    material: "rainbow",
+    material: "<shader:rainbow:rainbow>",
 
     tiles: [
         (

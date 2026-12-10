@@ -38,7 +38,7 @@ See [World editor](editor.md) for its options, tools and shortcuts.
 | `composite_stress` | `cargo run --release --example composite_stress -- --cache latest-256` | A benchmark: 1024 seeded random composite blocks in one chunk, remeshed every frame and scattered again with the next seed every 10 seconds. After one minute it prints the average frame rate and mesher time, and exits. `--cache` is `none`, `latest-256`, `complex-256`, `latest-512`, `complex-512` or `all-1024`; `--seconds` changes the length. |
 | `chunk_updates`  | `cargo run --example chunk_updates`       | A chunk rewritten every frame with `BChunkWriter`. |
 | `block_placing`  | `cargo run --example block_placing`       | Picking: **E** places a block, **Q** removes one. |
-| `rainbow_shader` | `cargo run --example rainbow_shader`      | A custom `TilesetMaterial`. |
+| `rainbow_shader` | `cargo run --example rainbow_shader`      | An animated shader loaded from the rainbow pack. |
 | `actors`         | `cargo run --example actors`              | Blockbench actors with appearance edits. **Space** switches animation. |
 | `fixed_actors`   | `cargo run --example fixed_actors`        | Placement palette from `assets/placement/placement.pack`. **1–3** select the first three items, **Tab** cycles through all items, **F** places, **Q** removes a block or fixed actor, and **E** interacts. |
 | `save_load` | `cargo run --features sqlite --example save_load` | **S** saves changes to SQLite and **L** reloads the chunk. Auto-save is enabled for new files. |

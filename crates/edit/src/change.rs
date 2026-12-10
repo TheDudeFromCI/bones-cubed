@@ -31,11 +31,15 @@ pub(crate) struct CellChange {
     pub after: usize,
 }
 
-/// A fixed actor an edit placed or removed.
+/// A fixed actor an edit placed, removed or turned.
 #[derive(Debug, Clone)]
 pub(crate) enum ActorChange {
     Placed(FixedActorRecord),
     Removed(FixedActorRecord),
+    Turned {
+        before: FixedActorRecord,
+        after: FixedActorRecord,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -65,7 +69,7 @@ impl ChangeSet {
         self.chunks.iter().map(|chunk| chunk.cells.len()).sum()
     }
 
-    /// The number of fixed actors placed or removed.
+    /// The number of fixed actor changes.
     pub fn actor_count(&self) -> usize {
         self.actors.len()
     }
@@ -76,8 +80,17 @@ impl ChangeSet {
             .chunks
             .iter()
             .map(|chunk| chunk.pos)
-            .chain(self.actors.iter().flat_map(|change| match change {
-                ActorChange::Placed(record) | ActorChange::Removed(record) => record.chunks(),
+            .chain(self.actors.iter().flat_map(|change| {
+                let records = match change {
+                    ActorChange::Placed(record) | ActorChange::Removed(record) => {
+                        [Some(record), None]
+                    }
+                    ActorChange::Turned { before, after } => [Some(before), Some(after)],
+                };
+                records
+                    .into_iter()
+                    .flatten()
+                    .flat_map(FixedActorRecord::chunks)
             }))
             .collect();
         chunks.sort_by_key(|pos| pos.to_array());

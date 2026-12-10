@@ -1,16 +1,22 @@
 mod actions;
+mod axis_gizmo;
 mod block_icons;
+mod block_inspector;
 mod chunk_tool;
 mod clipboard;
 mod document;
+mod fly_camera;
+mod ghost;
 mod layer_slice;
 mod new_world;
 mod options;
 mod palette;
+mod preview_volume;
 mod recent;
 mod save_indicator;
 mod schematic_doc;
 mod shape_tools;
+mod toast;
 mod tools;
 mod tooltip;
 mod world_panels;
@@ -22,7 +28,10 @@ use bevy::asset::{AssetApp, AssetPlugin};
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::actor::ActorSystemSets;
+use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
+use bones_cubed::tileset::TilesetSystemSet;
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::picking::B3Camera;
@@ -90,11 +99,41 @@ fn main() {
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
+        .init_resource::<block_inspector::Inspector>()
         .init_resource::<clipboard::Clipboard>()
+        .add_message::<toast::Toast>()
         .init_resource::<layer_slice::LayerSlice>()
         .init_resource::<world_panels::WorldPanels>()
         .add_observer(tools::make_chunks_pickable)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, axis_gizmo::spawn))
+        .add_systems(
+            Update,
+            (ghost::show_placement, preview_volume::show_volumes).after(clipboard::use_clipboard),
+        )
+        .add_systems(
+            Update,
+            (
+                ghost::show_worlds
+                    .after(WorldSystemSets::RemeshChunks)
+                    .after(ActorSystemSets::BuildActorModel)
+                    .before(TilesetSystemSet::UpdateMaterialReference),
+                block_inspector::controls.after(clipboard::use_clipboard),
+                toast::show.after(clipboard::use_clipboard),
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            fly_camera::fly
+                .after(bevy_panorbit_camera::PanOrbitCameraSystemSet)
+                .before(TransformSystems::Propagate)
+                .before(axis_gizmo::update),
+        )
+        .add_systems(
+            PostUpdate,
+            axis_gizmo::update
+                .after(bevy_panorbit_camera::PanOrbitCameraSystemSet)
+                .before(bevy::ui::UiSystems::Layout),
+        )
         .add_systems(Update, tooltip::register.after(neko_maid::NekoMaidSystems))
         .add_systems(
             PostUpdate,
@@ -143,13 +182,18 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
             B3Camera,
         ))
         .id();
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 12_000.0,
-            ..default()
-        },
-        Transform::from_xyz(4.0, 8.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    // Split the light so a shadow blocks only half of its direct illumination.
+    let light_transform = Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y);
+    for shadow_maps_enabled in [true, false] {
+        commands.spawn((
+            DirectionalLight {
+                illuminance: 5_500.0,
+                shadow_maps_enabled,
+                ..default()
+            },
+            light_transform,
+        ));
+    }
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
     commands.insert_resource(schematic_doc::MarkerBlocks::load(&assets));
 
@@ -222,13 +266,23 @@ fn update_toolbar(
     editor: Res<Editor>,
     time: Res<Time>,
     slice: Res<layer_slice::LayerSlice>,
+    queues: Query<&EditQueue>,
     mut toolbar: Single<&mut NekoUITree>,
     mut last_warning: Local<String>,
 ) {
     if slice.is_changed() {
+        let (min, max) = slice.limits();
         toolbar.set_var("slice-enabled", slice.enabled);
-        toolbar.set_var("slice-height", slice.height.to_string());
+        toolbar.set_var("slice-height", f64::from(slice.height));
+        toolbar.set_var("slice-min", f64::from(min));
+        toolbar.set_var("slice-max", f64::from(max));
     }
+    let queue = editor
+        .edit_world()
+        .filter(|_| !editor.is_busy())
+        .and_then(|root| queues.get(root).ok());
+    toolbar.set_var("can-undo", queue.is_some_and(|queue| queue.undo_len() > 0));
+    toolbar.set_var("can-redo", queue.is_some_and(|queue| queue.redo_len() > 0));
     let warning = editor.warning(time.elapsed());
     if warning != *last_warning {
         toolbar.set_var("warning-toast", warning);
@@ -456,14 +510,20 @@ mod tests {
                 ),
             ],
         );
-        assert!(warning > open, "the chunk warning toast shows");
-        let cleared = set(&mut app, vec![("warning-toast", Value::from(""))]);
+        assert!(warning > closed, "the chunk warning toast shows");
+        let cleared = set(
+            &mut app,
+            vec![
+                ("warning-toast", Value::from("")),
+                ("tool", Value::from("brush")),
+            ],
+        );
         assert_eq!(cleared, open, "clearing the warning hides the toast");
         let sliced = set(
             &mut app,
             vec![
                 ("slice-enabled", Value::from(true)),
-                ("slice-height", Value::from("-3")),
+                ("slice-height", Value::from(-3.0)),
             ],
         );
         assert!(sliced > open, "Layer Slice shows its height field");
@@ -480,22 +540,32 @@ mod tests {
         let plain = set(&mut app, vec![("palette-groups", groups(""))]);
         assert_eq!(plain + 1, open, "a marker entry has a color swatch");
         set(&mut app, vec![("palette-groups", groups("any_solid"))]);
-        let shape = set(&mut app, vec![("tool", Value::from("sphere"))]);
-        assert!(shape > open, "shape tools show their mode and height");
+        let shape = set(&mut app, vec![("brush", Value::from("sphere"))]);
+        assert_eq!(shape, open, "region brushes share the fill settings");
+        let select = set(&mut app, vec![("tool-mode", Value::from("select"))]);
+        assert!(select < shape, "selection hides the fill settings");
+        let standalone = set(&mut app, vec![("tool", Value::from("composite"))]);
         for tool in ["slab", "ramp", "edge", "corner", "stairs"] {
             let shown = set(&mut app, vec![("tool", Value::from(tool))]);
-            assert!(shown > open, "the {tool} tool shows its settings");
+            assert!(shown > standalone, "the {tool} tool shows its settings");
         }
         let combine = set(&mut app, vec![("tool", Value::from("composite"))]);
-        assert_eq!(combine, open, "the composite tool has no settings");
-        set(&mut app, vec![("tool", Value::from("sphere"))]);
+        assert_eq!(combine, standalone, "the composite tool has no settings");
+        set(
+            &mut app,
+            vec![
+                ("tool", Value::from("brush")),
+                ("tool-mode", Value::from("paint")),
+                ("brush", Value::from("sphere")),
+            ],
+        );
         let searched = set(&mut app, vec![("palette-groups", Value::list::<Value>([]))]);
         assert!(searched < shape, "the palette lists only matches");
         set(
             &mut app,
             vec![
                 ("world-open", Value::from(false)),
-                ("tool", Value::from("place")),
+                ("tool", Value::from("brush")),
             ],
         );
         assert_eq!(nodes(&mut app), closed);

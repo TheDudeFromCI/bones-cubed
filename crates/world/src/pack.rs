@@ -178,14 +178,20 @@ impl AssetLoader for PackAssetLoader {
                 return Err(PackLoadError::ForeignAsset(id.clone()));
             }
         }
-        let assets = layout
-            .assets
-            .iter()
-            .map(|id| {
-                let path = id.resolve(ctx, id.kind())?;
-                Ok::<_, ContentIdError>(ctx.load_builder().load_untyped(path))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut assets = Vec::with_capacity(layout.assets.len());
+        for id in &layout.assets {
+            let path = id.resolve(ctx, id.kind())?;
+            // Tilesets report and fall back from unavailable shaders. Keep a
+            // slot in manifest order without making the whole pack fail.
+            let handle = if id.kind() == ContentKind::Shader
+                && ctx.load_builder().load_untyped_value(&path).await.is_err()
+            {
+                Handle::default()
+            } else {
+                ctx.load_builder().load_untyped(path)
+            };
+            assets.push(handle);
+        }
         Ok(Pack {
             name: layout.name,
             version,

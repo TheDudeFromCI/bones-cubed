@@ -10,6 +10,7 @@ bones-cubed-common.workspace = true
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+wesl = { version = "0.6", default-features = false, optional = true }
 
 [features]
 default = ["render"]
@@ -23,4 +24,5 @@ render = [
     "bevy/bevy_shader",
     "bevy/png",
     "bones-cubed-common/render",
+    "dep:wesl",
 ]

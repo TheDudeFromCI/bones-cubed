@@ -1,0 +1,12 @@
+Block(
+    name: "Rainbow",
+    model: Cube(
+        tileset: "<tileset:rainbow:rainbow/rainbow>",
+        top: (tile: "rainbow"),
+        bottom: (tile: "rainbow"),
+        north: (tile: "rainbow"),
+        south: (tile: "rainbow"),
+        east: (tile: "rainbow"),
+        west: (tile: "rainbow"),
+    ),
+)

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, EditContext};
-use bones_cubed::edit::gizmos::draw_box;
+use bones_cubed::edit::gizmos::{Outline, draw_box};
 use bones_cubed::edit::shape::{BlockBox, Shape};
 use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::pos::{BlockPos, ChunkPos};
@@ -116,7 +116,7 @@ impl Shape for Line {
     }
 
     /// Outlines the cells on the line's surface.
-    fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
+    fn draw_outline(&self, gizmos: &mut dyn Outline, transform: &GlobalTransform, color: Color) {
         let faces = [
             IVec3::X,
             IVec3::NEG_X,

@@ -6,14 +6,51 @@ before applying Bevy's forward PBR lighting. Terrain responds to ambient,
 directional, point and spot lights. It casts and receives shadows from lights
 with `shadow_maps_enabled`. Tilesets with `alpha_mode: Mask`
 use the same alpha cutoff for visible surfaces and shadow maps.
-To use your own shader, write a material and name it in the tileset file.
-
-A complete working version is in `examples/rainbow_shader.rs` and
-`assets/rainbow/shaders/rainbow.wesl`.
-
 Custom tileset materials require the default `render` feature.
 
-## 1. Define the material
+## Pack shaders
+
+Put a WESL shader in the pack's `shaders/` folder and name its content ID
+in a `.tiles` file. `BonesCubedPlugin` registers the material automatically
+in games and in the editor. The rainbow pack's tileset uses this setup.
+
+```ron
+Tileset(
+    name: "Rainbow",
+    size: 16,
+    material: "<shader:rainbow:rainbow>",
+    tiles: [(name: "rainbow", texture: "<texture:rainbow:rainbow/white>")],
+)
+```
+
+The shader supplies `@vertex fn vertex` and `@fragment fn fragment` for
+the forward pass. Use the [terrain vertex layout](#3-shader-inputs) below
+and `constants::MATERIAL_BIND_GROUP` as the group for these bindings:
+
+| Binding | Type | Contents |
+| ------- | ---- | -------- |
+| 0 | `texture_2d_array<f32>` | Tile textures |
+| 1 | `sampler` | Tile texture sampler |
+| 2 | `var<uniform>` `f32` | Elapsed seconds, updated each frame |
+
+The material uses the tileset's `alpha_mode` for pipeline selection and
+blending. Implement any alpha cutoff in `fragment`. The shared prepass
+and shadow shaders use the original mesh geometry and treat masked pack
+shader faces as solid. Use a Rust material for custom bindings or prepasses.
+
+See `assets/rainbow/shaders/rainbow.wesl` for the shader and run
+`cargo run --example rainbow_shader` to see it on a block. The same block
+is available in the editor with `--packs assets`.
+
+The editor's placement ghost uses a blended copy of the default textured
+material. A pack shader's ghost uses its textured fallback material.
+
+## Rust materials
+
+Use a Rust material when a shader needs application-defined uniforms,
+textures, or a custom prepass.
+
+### 1. Define the material
 
 A tileset material is a normal Bevy `Material` that also implements
 `TilesetMaterial`:
@@ -22,7 +59,7 @@ A tileset material is a normal Bevy `Material` that also implements
 use bones_cubed::tileset::material::{TilesetMaterial, TilesetMaterialSettings};
 
 #[derive(Debug, Default, Clone, Asset, TypePath, AsBindGroup)]
-struct RainbowMaterial {
+struct CustomMaterial {
     #[texture(0, dimension = "2d_array")]
     #[sampler(1)]
     texture: Handle<Image>,
@@ -31,7 +68,7 @@ struct RainbowMaterial {
     time: f32,
 }
 
-impl TilesetMaterial for RainbowMaterial {
+impl TilesetMaterial for CustomMaterial {
     // Called once per tileset that uses this material.
     fn init(settings: TilesetMaterialSettings) -> Self {
         Self { texture: settings.texture, time: 0.0 }
@@ -40,12 +77,12 @@ impl TilesetMaterial for RainbowMaterial {
 
     // The name `.tiles` files use to select this material. Must be unique.
     fn name() -> &'static str {
-        "rainbow"
+        "custom"
     }
 }
 ```
 
-## 2. Implement `Material`
+### 2. Implement `Material`
 
 Terrain meshes use an extra vertex attribute, `ATTRIBUTE_UV_LAYER`, which holds
 the texture array layer. Bevy's default vertex layout leaves it out, so you
@@ -55,7 +92,7 @@ alpha cutoff, reuse the built-in prepass shaders:
 ```rust
 use bones_cubed::tileset::material::{ATTRIBUTE_UV_LAYER, DefaultTilesetMaterial};
 
-impl Material for RainbowMaterial {
+impl Material for CustomMaterial {
     fn vertex_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
     fn fragment_shader() -> ShaderRef { "rainbow/shaders/rainbow.wesl".into() }
 
@@ -85,7 +122,7 @@ impl Material for RainbowMaterial {
 }
 ```
 
-## 3. Shader inputs
+### 3. Shader inputs
 
 Your shader receives this vertex layout:
 
@@ -109,12 +146,14 @@ normal and mesh instance index from your vertex shader. The built-in shader in
 custom material that uses an alpha cutoff should also apply that cutoff in its
 prepass fragment shader so its shadow matches the visible surface.
 
-## 4. Register before the plugin
+### 4. Register before the plugin
 
 ```rust
+use bones_cubed::tileset::RegisterTilesetMaterialExt;
+
 App::new()
     .add_plugins(DefaultPlugins)
-    .register_tileset_material::<RainbowMaterial>() // must come first
+    .register_tileset_material::<CustomMaterial>() // must come first
     .add_plugins(BonesCubedPlugin)
     .run();
 ```
@@ -124,20 +163,20 @@ App::new()
 embeds the default shaders, so custom materials can reuse the default prepass.
 Registering after `TilesetPlugin`, or registering a name twice, panics.
 
-## 5. Use it in a tileset
+### 5. Use it in a tileset
 
 ```ron
 Tileset(
-    name: "Rainbow",
+    name: "Custom",
     size: 16,
-    material: "rainbow",
+    material: "custom",
     tiles: [(name: "rainbow", texture: "<texture:rainbow:rainbow/white>")],
 )
 ```
 
 Each tileset gets **its own** material instance, stored as the labelled
 sub-asset `material`. To animate uniforms, update every instance, for example
-by iterating over `Assets<RainbowMaterial>`.
+by iterating over `Assets<CustomMaterial>`.
 
 ## Rendering your own meshes with a tileset
 

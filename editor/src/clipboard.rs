@@ -1,13 +1,8 @@
-//! Selections, the clipboard, and pasting schematics.
-//!
-//! A paste is shown as a temporary second world, the preview, before it is
-//! applied. Its buttons move, turn and mirror it; clicking a block moves it
-//! there. Applying it despawns the preview and queues one
-//! [`PasteSchematic`] edit on the open world.
+//! Selections and the floating schematic shared by copying, pasting and moving.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bevy::ecs::system::SystemParam;
 use bevy::picking::hover::HoverMap;
@@ -16,8 +11,8 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, EditContext};
-use bones_cubed::edit::gizmos::ShapePreview;
-use bones_cubed::edit::queue::EditQueue;
+use bones_cubed::edit::gizmos::{ShapePreview, ThickOutline};
+use bones_cubed::edit::queue::{EditQueue, HistoryState};
 use bones_cubed::edit::shape::{Axis, BlockBox, Cuboid};
 use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::schematic::capture::SchematicCapture;
@@ -36,10 +31,23 @@ use neko_maid::prelude::*;
 use rfd::AsyncFileDialog;
 
 use crate::document::Editor;
+use crate::ghost::GhostWorld;
+use crate::preview_volume::{PreviewVolume, SELECT_COLOR};
+use crate::toast::Toast;
 use crate::tools::{UiNodes, pointer_over_ui};
 
-const SELECTION_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
 const PASTE_COLOR: Color = Color::srgb(0.45, 1.0, 0.55);
+const SOURCE_COLOR: Color = Color::srgb(1.0, 0.66, 0.28);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Following,
+    Paste,
+    Move {
+        source: BlockBox,
+        history: HistoryState,
+    },
+}
 
 /// A schematic being lined up before it is pasted.
 pub(crate) struct Paste {
@@ -47,6 +55,8 @@ pub(crate) struct Paste {
     schematic: Arc<Schematic>,
     /// Where its minimum corner goes.
     origin: BlockPos,
+    phase: Phase,
+    marked: bool,
     /// The temporary world that shows it.
     preview: Option<Entity>,
     /// The outline of its box.
@@ -58,10 +68,13 @@ pub(crate) struct Paste {
 }
 
 impl Paste {
-    fn new(schematic: Arc<Schematic>, origin: BlockPos) -> Self {
+    fn new(schematic: Arc<Schematic>, origin: BlockPos, phase: Phase) -> Self {
+        let marked = schematic.cells().any(|(_, _, marker)| marker.is_some());
         Self {
+            marked,
             schematic,
             origin,
+            phase,
             preview: None,
             outline: None,
             rebuild: true,
@@ -70,7 +83,6 @@ impl Paste {
     }
 
     /// The world box the paste covers.
-    #[cfg(test)]
     fn bounds(&self) -> BlockBox {
         let max = *self.origin + self.schematic.size().as_ivec3() - IVec3::ONE;
         BlockBox::from_corners(self.origin, BlockPos(max))
@@ -143,7 +155,8 @@ pub(crate) struct Clipboard {
     selection_outline: Option<Entity>,
     /// The copied schematic and where it was copied from.
     copied: Option<(Arc<Schematic>, BlockPos)>,
-    pub(crate) paste: Option<Paste>,
+    paste: Option<Paste>,
+    pending_move: Option<PendingMove>,
     /// A save dialog, with the file's bytes.
     export: Option<(Task<Option<PathBuf>>, Vec<u8>)>,
     /// An open dialog.
@@ -151,12 +164,12 @@ pub(crate) struct Clipboard {
 }
 
 impl Clipboard {
-    /// Whether a paste is being lined up. The tools are off meanwhile.
+    /// Whether clipboard placement owns scene input.
     pub(crate) fn is_pasting(&self) -> bool {
-        self.paste.is_some()
+        self.paste.is_some() || self.pending_move.is_some()
     }
 
-    fn has_dialog(&self) -> bool {
+    pub(crate) fn has_dialog(&self) -> bool {
         self.export.is_some() || self.import.is_some()
     }
 
@@ -165,16 +178,17 @@ impl Clipboard {
         &mut self,
         schematic: Arc<Schematic>,
         origin: BlockPos,
+        phase: Phase,
         commands: &mut Commands,
     ) {
         self.cancel_paste(commands);
-        self.paste = Some(Paste::new(schematic, origin));
+        self.paste = Some(Paste::new(schematic, origin, phase));
     }
 
     /// Starts lining up a paste without a copied schematic.
     #[cfg(test)]
     pub(crate) fn paste_for_test(&mut self, schematic: Arc<Schematic>, origin: BlockPos) {
-        self.paste = Some(Paste::new(schematic, origin));
+        self.paste = Some(Paste::new(schematic, origin, Phase::Paste));
     }
 
     /// The preview world of the paste, once it is spawned.
@@ -194,7 +208,19 @@ impl Clipboard {
     fn show(&self, tree: &mut NekoUITree) {
         tree.set_var("has-selection", self.selection.is_some());
         tree.set_var("has-clipboard", self.copied.is_some());
-        tree.set_var("pasting", self.paste.is_some());
+        tree.set_var("pasting", self.is_pasting());
+        tree.set_var(
+            "paste-panel",
+            self.paste
+                .as_ref()
+                .is_some_and(|paste| paste.phase != Phase::Following),
+        );
+        tree.set_var(
+            "moving",
+            self.paste
+                .as_ref()
+                .is_some_and(|paste| matches!(paste.phase, Phase::Move { .. })),
+        );
         tree.set_var(
             "paste-info",
             self.paste.as_ref().map(Paste::info).unwrap_or_default(),
@@ -254,12 +280,14 @@ pub(crate) fn use_clipboard(
     mut previews: Query<&mut EditQueue, Without<PickableWorld>>,
     world_cells: WorldCells,
     (registry, builtin): (Res<ContentRegistry>, Res<BuiltinContent>),
+    mut toasts: MessageWriter<Toast>,
 ) {
     let root = editor.idle_world().filter(|_| !editor.is_busy());
     if clipboard.world != root {
         clipboard.world = root;
         clipboard.selection = None;
         clipboard.cancel_paste(&mut commands);
+        clipboard.pending_move = None;
     }
 
     // File dialogs.
@@ -299,15 +327,30 @@ pub(crate) fn use_clipboard(
     let Ok((picking, mut queue)) = worlds.get_mut(root) else {
         return;
     };
+    if let Some(pending) = &clipboard.pending_move {
+        let Some(result) = pending.result.get() else {
+            events.clear();
+            return;
+        };
+        match result {
+            Ok(()) => {
+                clipboard.selection = Some(pending.destination);
+                editor.status = "Moved selection".into();
+            }
+            Err(error) => editor.status = (*error).into(),
+        }
+        clipboard.pending_move = None;
+    }
+
     let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
     let hovered = picking.hovered.filter(|_| !over_ui);
     let air = builtin.air();
+    let cursor = hovered.map(|hit| hit.pos.shift(hit.face));
 
     // Where a new paste starts: the cell in front of the hovered block, the
     // selection, or where the schematic was copied from.
     let start = |clipboard: &Clipboard, fallback: BlockPos| {
-        hovered
-            .map(|hovered| hovered.pos.shift(hovered.face))
+        cursor
             .or(clipboard.selection.map(|selection| selection.min()))
             .unwrap_or(fallback)
     };
@@ -315,7 +358,8 @@ pub(crate) fn use_clipboard(
     let mut actions: Vec<String> = Vec::new();
     for event in events.read() {
         match &event.value {
-            Value::String(action) => actions.push(action.to_string()),
+            // The clipboard is filled only by the keyboard Copy command.
+            Value::String(action) if action.as_ref() != "copy" => actions.push(action.to_string()),
             value => {
                 if value.get("name").and_then(Value::as_str) == Some("paste-action")
                     && let Some(action) = value.get("value").and_then(Value::as_str)
@@ -330,41 +374,69 @@ pub(crate) fn use_clipboard(
         if ctrl && keys.just_pressed(KeyCode::KeyC) {
             actions.push("copy".into());
         }
-        if ctrl && keys.just_pressed(KeyCode::KeyX) {
-            actions.push("cut".into());
-        }
         if ctrl && keys.just_pressed(KeyCode::KeyV) {
             actions.push("paste".into());
         }
-        if keys.just_pressed(KeyCode::Escape) {
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        if !ctrl
+            && !shift
+            && !keys.any_pressed([
+                KeyCode::AltLeft,
+                KeyCode::AltRight,
+                KeyCode::SuperLeft,
+                KeyCode::SuperRight,
+            ])
+            && keys.just_pressed(KeyCode::KeyG)
+        {
+            actions.push("move-selection".into());
+        }
+        let undo_paste =
+            clipboard.is_pasting() && ctrl && !shift && keys.just_pressed(KeyCode::KeyZ);
+        if keys.just_pressed(KeyCode::Escape) || undo_paste {
             actions.push(if clipboard.is_pasting() {
                 "paste-cancel".into()
             } else {
                 "deselect".into()
             });
         }
-        if clipboard.is_pasting() && keys.just_pressed(KeyCode::Enter) {
-            actions.push("paste-apply".into());
+        if let Some(paste) = &clipboard.paste
+            && keys.just_pressed(KeyCode::Enter)
+        {
+            actions.push(
+                if paste.phase == Phase::Following {
+                    "paste"
+                } else {
+                    "paste-apply"
+                }
+                .into(),
+            );
         }
     }
     if let Some(schematic) = loaded {
         let origin = start(&clipboard, BlockPos::default());
-        clipboard.copied = Some((schematic.clone(), origin));
-        clipboard.start_paste(schematic, origin, &mut commands);
+        clipboard.start_paste(schematic, origin, Phase::Paste, &mut commands);
     }
 
     for action in actions {
         match action.as_str() {
-            "copy" | "cut" | "save-schematic" => {
+            "copy" | "move-selection" | "save-schematic"
+                if clipboard
+                    .paste
+                    .as_ref()
+                    .is_none_or(|paste| paste.phase == Phase::Following && action == "copy") =>
+            {
                 let Some(selection) = clipboard.selection else {
-                    editor.status = "Select a box with the Select tool first".into();
+                    editor.status = "Select a box in Select mode first".into();
                     continue;
                 };
+                if action == "move-selection" && !queue.is_idle() {
+                    editor.status = "Wait for the current edit before moving the selection".into();
+                    continue;
+                }
                 let Some(schematic) = capture.capture(root, selection) else {
                     editor.status = "The selection is too large to copy".into();
                     continue;
                 };
-                let size = selection.size();
                 if action == "save-schematic" {
                     if clipboard.has_dialog() {
                         continue;
@@ -378,26 +450,64 @@ pub(crate) fn use_clipboard(
                     }
                     continue;
                 }
-                clipboard.copied = Some((Arc::new(schematic), selection.min()));
-                if action == "cut" {
-                    // Pasting air clears the box, fixed actors included.
-                    queue.push(PasteSchematic {
-                        schematic: Arc::new(Schematic::new(size, air.clone())),
-                        origin: selection.min(),
-                    });
-                    editor.status = format!("Cut {} x {} x {} blocks", size.x, size.y, size.z);
+                if action == "move-selection" {
+                    if schematic.cells().any(|(_, _, marker)| marker.is_some()) {
+                        editor.status =
+                            "Load all selected chunks before moving the selection".into();
+                        continue;
+                    }
+                    let actor_cells: usize = schematic
+                        .actors()
+                        .iter()
+                        .map(|actor| {
+                            actor
+                                .size
+                                .to_array()
+                                .into_iter()
+                                .map(|length| length as usize)
+                                .product::<usize>()
+                        })
+                        .sum();
+                    if world_cells.actor_cells(root, selection) != actor_cells {
+                        editor.status =
+                            "Select the whole footprint of each fixed actor to move it".into();
+                        continue;
+                    }
+                    clipboard.start_paste(
+                        Arc::new(schematic),
+                        selection.min(),
+                        Phase::Move {
+                            source: selection,
+                            history: queue.history_state(),
+                        },
+                        &mut commands,
+                    );
                 } else {
-                    editor.status = format!("Copied {} x {} x {} blocks", size.x, size.y, size.z);
+                    let schematic = Arc::new(schematic);
+                    let origin = start(&clipboard, selection.min());
+                    clipboard.copied = Some((schematic.clone(), selection.min()));
+                    clipboard.start_paste(schematic, origin, Phase::Following, &mut commands);
+                    editor.status = "Click or press Ctrl+V to position the copy".into();
+                    toasts.write(Toast("Copied".into()));
                 }
             }
-            "paste" => match clipboard.copied.clone() {
-                Some((schematic, from)) => {
-                    let origin = start(&clipboard, from);
-                    clipboard.start_paste(schematic, origin, &mut commands);
+            "paste" => match &mut clipboard.paste {
+                Some(paste) if paste.phase == Phase::Following => {
+                    if let Some(pos) = cursor {
+                        paste.origin = pos;
+                    }
+                    paste.phase = Phase::Paste;
                 }
-                None => editor.status = "Copy a selection first".into(),
+                Some(_) => {}
+                None => match clipboard.copied.clone() {
+                    Some((schematic, from)) => {
+                        let origin = start(&clipboard, from);
+                        clipboard.start_paste(schematic, origin, Phase::Paste, &mut commands);
+                    }
+                    None => editor.status = "Nothing copied".into(),
+                },
             },
-            "load-schematic" if !clipboard.has_dialog() => {
+            "load-schematic" if !clipboard.has_dialog() && clipboard.paste.is_none() => {
                 clipboard.import = Some(IoTaskPool::get().spawn(open_dialog()));
             }
             "deselect" => clipboard.selection = None,
@@ -410,9 +520,34 @@ pub(crate) fn use_clipboard(
                     schematic: paste.schematic.clone(),
                     origin: paste.origin,
                 };
-                let size = paste.schematic.size();
-                editor.status = format!("Pasted {} x {} x {} blocks", size.x, size.y, size.z);
-                queue.push(edit);
+                match paste.phase {
+                    Phase::Following => continue,
+                    Phase::Move { source, history } => {
+                        if !queue.is_idle() || queue.history_state() != history {
+                            editor.status =
+                                "The world changed during the move. Cancel and start again.".into();
+                            continue;
+                        }
+                        let destination = paste.bounds();
+                        let result = Arc::new(OnceLock::new());
+                        queue.push(MoveSelection {
+                            source,
+                            destination: edit,
+                            air: air.clone(),
+                            result: result.clone(),
+                        });
+                        clipboard.pending_move = Some(PendingMove {
+                            destination,
+                            result,
+                        });
+                    }
+                    Phase::Paste => {
+                        let size = paste.schematic.size();
+                        editor.status =
+                            format!("Pasted {} x {} x {} blocks", size.x, size.y, size.z);
+                        queue.push(edit);
+                    }
+                }
                 clipboard.cancel_paste(&mut commands);
             }
             action => {
@@ -425,18 +560,30 @@ pub(crate) fn use_clipboard(
         }
     }
 
-    // Clicking a block moves the paste in front of it.
+    // A carried copy follows the cursor until it is positioned.
     if let Some(paste) = &mut clipboard.paste
-        && let Some(hovered) = hovered
-        && mouse.just_pressed(MouseButton::Left)
+        && let Some(pos) = cursor
     {
-        paste.origin = hovered.pos.shift(hovered.face);
+        let clicked = mouse.just_pressed(MouseButton::Left);
+        if clicked || paste.phase == Phase::Following {
+            paste.origin = pos;
+        }
+        if clicked && paste.phase == Phase::Following {
+            paste.phase = Phase::Paste;
+        }
     }
+    let show_ghost = clipboard
+        .paste
+        .as_ref()
+        .is_some_and(|paste| paste.phase != Phase::Following || cursor.is_some());
 
     // The preview shows what the paste would write where it is now, once
     // the world's own edits, such as an undo, have run.
     let world_busy = !queue.is_idle();
     let resolve = clipboard.paste.as_mut().and_then(|paste| {
+        if !show_ghost || !paste.marked {
+            return None;
+        }
         if world_busy {
             paste.resolved = None;
         }
@@ -451,9 +598,76 @@ pub(crate) fn use_clipboard(
         root,
         air,
         resolve,
+        show_ghost,
         &mut previews,
         &mut commands,
     );
+}
+
+struct PendingMove {
+    destination: BlockBox,
+    result: Arc<OnceLock<Result<(), &'static str>>>,
+}
+
+/// Uses one writer so an overlapping cell keeps its original value in history.
+struct MoveSelection {
+    source: BlockBox,
+    destination: PasteSchematic,
+    air: Handle<Block>,
+    result: Arc<OnceLock<Result<(), &'static str>>>,
+}
+
+impl MoveSelection {
+    fn validate(&self, writer: &mut EditWriter) -> Result<(), &'static str> {
+        let destination = self.destination.bounds();
+        if writer.limit().is_some_and(|limit| {
+            [self.source, destination]
+                .iter()
+                .any(|bounds| !limit.contains(bounds.min()) || !limit.contains(bounds.max()))
+        }) {
+            return Err("Cannot move the selection outside the world bounds");
+        }
+        if self
+            .source
+            .chunks()
+            .chain(destination.chunks())
+            .any(|chunk| writer.get_block(BlockPos(*chunk * 16)).is_none())
+        {
+            return Err("Cannot move the selection into unavailable chunks");
+        }
+        let actors = writer.fixed_types();
+        if self.destination.schematic.actors().iter().any(|actor| {
+            actors
+                .marker(&actor.actor)
+                .and_then(|block| actors.size(block))
+                .is_none_or(|size| actor.rotation.size(size) != actor.size)
+        }) {
+            return Err("A fixed actor's footprint changed. Cancel and reselect the source.");
+        }
+        Ok(())
+    }
+}
+
+impl Edit for MoveSelection {
+    fn chunks(&self, context: &EditContext) -> Vec<ChunkPos> {
+        let mut chunks = self.destination.chunks(context);
+        chunks.extend(self.source.chunks());
+        chunks.sort_by_key(|chunk| chunk.to_array());
+        chunks.dedup();
+        chunks
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        let result = self.validate(writer);
+        if result.is_ok() {
+            for pos in self.source.blocks() {
+                writer.remove_fixed_actor(pos);
+                writer.set_block(pos, &self.air);
+            }
+            self.destination.apply(writer);
+        }
+        let _ = self.result.set(result);
+    }
 }
 
 /// What the tools see of a world's cells.
@@ -465,6 +679,24 @@ pub(crate) struct WorldCells<'w, 's> {
 }
 
 impl WorldCells<'_, '_> {
+    fn actor_cells(&self, world: Entity, bounds: BlockBox) -> usize {
+        let Ok(world) = self.worlds.get(world) else {
+            return 0;
+        };
+        bounds
+            .chunks()
+            .filter_map(|pos| {
+                let chunk = self.chunks.get(world.get_chunk(pos)?).ok()?;
+                Some((chunk, bounds.intersect_chunk(pos)?))
+            })
+            .map(|(chunk, area)| {
+                area.blocks()
+                    .filter(|pos| chunk.get_fixed_actor(pos.local_pos()).is_some())
+                    .count()
+            })
+            .sum()
+    }
+
     /// What a schematic marker sees of a cell, with `air` as the air block.
     fn state(&self, world: Entity, pos: BlockPos, air: &Handle<Block>) -> Option<CellState> {
         let chunk = self.worlds.get(world).ok()?.get_chunk(pos.chunk_pos())?;
@@ -549,22 +781,42 @@ fn update_preview(
     root: Entity,
     air: &Handle<Block>,
     resolve: Option<SetCells>,
+    show_ghost: bool,
     previews: &mut Query<&mut EditQueue, Without<PickableWorld>>,
     commands: &mut Commands,
 ) {
-    let selection = clipboard.selection.filter(|_| clipboard.paste.is_none());
+    let selection = match clipboard.paste.as_ref().map(|paste| paste.phase) {
+        Some(Phase::Move { source, .. }) => Some((source, SOURCE_COLOR, None)),
+        Some(Phase::Paste) => None,
+        _ => clipboard
+            .selection
+            .map(|bounds| (bounds, SELECT_COLOR, Some(PreviewVolume::Select))),
+    };
     match (selection, clipboard.selection_outline) {
-        (Some(bounds), outline) => {
-            let preview = ShapePreview {
-                world: root,
-                shape: Arc::new(Cuboid(bounds)),
-                color: SELECTION_COLOR,
-            };
-            match outline {
+        (Some((bounds, color, volume)), outline) => {
+            let preview = (
+                ShapePreview {
+                    world: root,
+                    shape: Arc::new(Cuboid(bounds)),
+                    color,
+                },
+                ThickOutline,
+            );
+            let entity = match outline {
                 Some(entity) => {
                     commands.entity(entity).insert(preview);
+                    entity
                 }
-                None => clipboard.selection_outline = Some(commands.spawn(preview).id()),
+                None => {
+                    let entity = commands.spawn(preview).id();
+                    clipboard.selection_outline = Some(entity);
+                    entity
+                }
+            };
+            if let Some(volume) = volume {
+                commands.entity(entity).insert(volume);
+            } else {
+                commands.entity(entity).remove::<PreviewVolume>();
             }
         }
         (None, Some(entity)) => {
@@ -591,9 +843,20 @@ fn update_preview(
         queue.push(resolve);
     }
     let preview = paste.preview.unwrap();
-    commands
-        .entity(preview)
-        .insert(Transform::from_translation(paste.origin.as_vec3()));
+    commands.entity(preview).insert((
+        Transform::from_translation(paste.origin.as_vec3()),
+        if show_ghost {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        },
+    ));
+    if !show_ghost {
+        if let Some(entity) = paste.outline.take() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    }
     let outline = ShapePreview {
         world: preview,
         shape: Arc::new(Cuboid(BlockBox::from_corners(
@@ -636,7 +899,7 @@ fn spawn_preview(
     let mut queue = EditQueue::default();
     queue.set_history_limit(0);
     let world = commands
-        .spawn((BWorld::default(), Visibility::default()))
+        .spawn((GhostWorld, BWorld::default(), Visibility::default()))
         .id();
     let bounds = edit.bounds();
     for chunk in bounds.chunks() {
@@ -676,6 +939,7 @@ mod tests {
         let mut paste = Paste::new(
             Arc::new(Schematic::new(UVec3::new(4, 2, 2), block.clone())),
             BlockPos::new(10, 5, 10),
+            Phase::Paste,
         );
         for action in ["x+", "x+", "y-", "z+"] {
             assert!(paste.apply(action, &blocks));

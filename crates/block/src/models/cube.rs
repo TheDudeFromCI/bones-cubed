@@ -7,7 +7,6 @@ use bones_cubed_tileset::material::Tileset;
 
 use crate::asset::BlockLoaderError;
 use crate::filelayout::CubePropertiesLayout;
-use crate::models::BlockModel;
 use crate::models::culling::Culling;
 use crate::models::face::FaceProperties;
 use crate::models::helper::LoadedBlockTileset;
@@ -256,10 +255,10 @@ pub(crate) fn build(
 pub(crate) async fn load(
     properties: CubePropertiesLayout,
     ctx: &mut LoadContext<'_>,
-) -> Result<BlockModel, BlockLoaderError> {
+) -> Result<CubeProperties, BlockLoaderError> {
     let tileset = LoadedBlockTileset::load(ctx, &properties.tileset).await?;
 
-    Ok(BlockModel::Cube(CubeProperties {
+    Ok(CubeProperties {
         tileset: tileset.handle().clone(),
 
         top_face: FaceProperties {
@@ -286,5 +285,5 @@ pub(crate) async fn load(
             texture_layer: tileset.tile_index(&properties.west.tile)?,
             rotation: properties.west.tex_rotation(),
         },
-    }))
+    })
 }
