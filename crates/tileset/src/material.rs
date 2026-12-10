@@ -45,11 +45,15 @@ pub struct TilesetMaterialSettings {
 
     /// The alpha mode of the material.
     pub alpha_mode: AlphaMode,
+
+    /// How strongly side and bottom faces are dimmed. See
+    /// [`DefaultTilesetMaterial::with_face_shading`].
+    pub face_shading: f32,
 }
 
 /// The default tileset material, which uses the default tileset shader and
 /// prepass shader.
-#[derive(Debug, Default, Clone, Asset, TypePath, AsBindGroup)]
+#[derive(Debug, Clone, Asset, TypePath, AsBindGroup)]
 #[type_path = "bones_cubed::tileset::material"]
 #[uniform(2, TilesetSurface)]
 pub struct DefaultTilesetMaterial {
@@ -60,12 +64,26 @@ pub struct DefaultTilesetMaterial {
 
     /// The alpha mode of the material.
     alpha_mode: AlphaMode,
+
+    /// How strongly side and bottom faces are dimmed.
+    face_shading: f32,
+}
+
+impl Default for DefaultTilesetMaterial {
+    fn default() -> Self {
+        Self {
+            texture: Handle::default(),
+            alpha_mode: AlphaMode::default(),
+            face_shading: 1.0,
+        }
+    }
 }
 
 #[derive(ShaderType)]
 struct TilesetSurface {
     flags: u32,
     alpha_cutoff: f32,
+    face_shading: f32,
 }
 
 impl From<&DefaultTilesetMaterial> for TilesetSurface {
@@ -88,6 +106,7 @@ impl From<&DefaultTilesetMaterial> for TilesetSurface {
         Self {
             flags: (Flags::FOG_ENABLED | alpha_flag).bits(),
             alpha_cutoff,
+            face_shading: material.face_shading,
         }
     }
 }
@@ -99,6 +118,25 @@ impl DefaultTilesetMaterial {
     pub fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
         self.alpha_mode = alpha_mode;
         self
+    }
+
+    /// Copies the material with a different face shading strength.
+    ///
+    /// Face shading dims faces by the direction of their untransformed normal,
+    /// after lighting, so neighbouring cube faces stay distinct. At 1.0, top
+    /// faces keep their colour, ±X faces are multiplied by 0.9, ±Z faces by
+    /// 0.8 and bottom faces by 0.7. The dimming scales linearly with the
+    /// strength: 0.5 gives 0.85 for bottom faces, 2.0 gives 0.4, and 0.0 turns
+    /// face shading off. Results below 0 are clamped to 0.
+    #[must_use]
+    pub fn with_face_shading(mut self, strength: f32) -> Self {
+        self.face_shading = strength;
+        self
+    }
+
+    /// The face shading strength. See [`Self::with_face_shading`].
+    pub fn face_shading(&self) -> f32 {
+        self.face_shading
     }
 }
 
@@ -162,6 +200,7 @@ impl TilesetMaterial for DefaultTilesetMaterial {
         Self {
             texture: settings.texture,
             alpha_mode: settings.alpha_mode,
+            face_shading: settings.face_shading,
         }
     }
 

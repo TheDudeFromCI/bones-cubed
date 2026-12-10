@@ -23,6 +23,14 @@ pub struct TilesetFileLayout {
     #[serde(default)]
     pub alpha_mode: AlphaModeLayout,
 
+    /// How strongly the default material dims side and bottom faces so
+    /// neighbouring cube faces stay distinct. At 1.0, ±X faces are multiplied
+    /// by 0.9, ±Z faces by 0.8 and bottom faces by 0.7; top faces keep their
+    /// colour. The dimming scales linearly with this value, and 0.0 turns it
+    /// off. Must be finite and not negative.
+    #[serde(default = "default_face_shading")]
+    pub face_shading: f32,
+
     /// A registered material name or a `<shader:pack:path>` content ID.
     /// Defaults to the built-in material when omitted or unavailable.
     #[serde(default)]
@@ -30,6 +38,10 @@ pub struct TilesetFileLayout {
 
     /// The list of tiles in the tileset. The maximum number of tiles is 65536.
     pub tiles: Vec<TileLayout>,
+}
+
+fn default_face_shading() -> f32 {
+    1.0
 }
 
 impl TilesetFileLayout {
