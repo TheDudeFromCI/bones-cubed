@@ -170,6 +170,24 @@ east, green **Y** points up, and blue **Z** points north.
 | **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
 | **Slab**, **Ramp**, **Edge**, **Corner**, **Stairs** | Places the selected block against the hovered face with the tool's settings. Select a matching [block model](assets.md#shapes). Ctrl+click an existing block of that shape to apply the settings in place. |
 | **Composite** | Adds the selected block, with the current shape sizes, to the hovered cell. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
+| **Rotate block** | Click a placed block or fixed actor to turn it in place. |
+| **Edit block** | Click a placed block or fixed actor to inspect its state and edit it in place. |
+
+With **Rotate block**, click to turn a quarter turn around Y, hold **Shift**
+for X or **Ctrl** for Z, hold **Alt** to reverse direction, or hold **H** for
+a half turn. Composite parts turn according to their own rotation modes.
+Fixed actors turn around Y. Their anchor stays at the same minimum corner.
+A quarter turn that expands their footprint needs free cells, and a half
+turn keeps the footprint. Each successful turn is one undoable edit.
+
+**Edit block** shows the block's name, pack, facing and local up direction.
+Cycle its orientations with the turn buttons. Shape blocks offer the same
+size and profile controls as the placement tools. Select a composite part
+to change it independently, or use **Remove** beside that part. The last
+remaining part becomes an ordinary block. Fixed actors show their facing
+direction and offer Y-axis turns. Edits apply immediately as separate undo
+entries. Press **Escape**, click empty space, or switch tools to close the
+panel.
 
 Each block shape tool shows a panel under the rail while chosen:
 
@@ -183,7 +201,8 @@ Each block shape tool shows a panel under the rail while chosen:
 
 The block shape tools orient palette selections away from the clicked face
 when the block's rotation mode allows it. Picked blocks keep their copied
-orientation. **R** turns the block under the pointer a quarter turn around Y,
+orientation. With the placement tools, **R** turns the block under the pointer
+a quarter turn around Y,
 **Shift+R** around X and
 **Ctrl+R** around Z. Blocks that cannot turn that way are left alone, and a
 composite block turns all its parts.

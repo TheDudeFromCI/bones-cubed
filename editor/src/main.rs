@@ -1,6 +1,7 @@
 mod actions;
 mod axis_gizmo;
 mod block_icons;
+mod block_inspector;
 mod chunk_tool;
 mod clipboard;
 mod document;
@@ -97,6 +98,7 @@ fn main() {
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
+        .init_resource::<block_inspector::Inspector>()
         .init_resource::<clipboard::Clipboard>()
         .add_message::<toast::Toast>()
         .init_resource::<layer_slice::LayerSlice>()
@@ -114,6 +116,7 @@ fn main() {
                     .after(WorldSystemSets::RemeshChunks)
                     .after(ActorSystemSets::BuildActorModel)
                     .before(TilesetSystemSet::UpdateMaterialReference),
+                block_inspector::controls.after(clipboard::use_clipboard),
                 toast::show.after(clipboard::use_clipboard),
             ),
         )

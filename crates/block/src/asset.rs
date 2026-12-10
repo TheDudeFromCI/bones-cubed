@@ -86,6 +86,11 @@ impl Block {
         self.rotation.around(state, axis)
     }
 
+    /// Turns the block by signed quarter turns around the given chunk axis.
+    pub fn rotate_around_by(&self, state: u16, axis: RotationAxis, turns: i32) -> u16 {
+        (0 .. turns.rem_euclid(4)).fold(state, |state, _| self.rotate_around(state, axis))
+    }
+
     /// Reflects the block across the chunk plane that `normal` is
     /// perpendicular to: [`RotationAxis::X`] swaps east and west. The mirror
     /// image keeps the shape properties of `state`, and its geometry and

@@ -159,6 +159,10 @@ air. The actor is despawned with `MarkedForDeletion`, so an open
 Use `PlaceFixedActor::with_rotation` to set an orientation when queueing a
 placement. The anchor is the minimum corner of the rotated footprint.
 
+`EditWriter::rotate_fixed_actor(anchor, entity, rotation)` turns an existing
+actor without replacing it. The queue's history restores the orientation and
+footprint on undo and redo.
+
 Undoing a removal places the actor again with the same orientation and
 `ActorUuid`. The new instance starts with its initial gameplay state.
 
@@ -258,6 +262,7 @@ impl Edit for Pillar {
 | `parts_at(pos)` | The blocks in a cell: a composite block's parts, the cell's own block and state, or an empty list for air. |
 | `set_composite(pos, parts)` | Fills a cell with several blocks. It adds the composition to the cell's chunk and writes the composite block. No parts writes air and one part writes that block. Composite parts are replaced by their own parts and air is left out. |
 | `rotate(pos, axis)` | Like `RotateBlock`. |
+| `rotate_by(pos, axis, turns)` | Turns a block or all composite parts by signed quarter turns. |
 | `composite()` | The composite block, `<block:bones3:composite>`. |
 | `place_fixed_actor(anchor, block)` | Like `PlaceFixedActor`. |
 | `place_rotated_fixed_actor(anchor, block, rotation)` | Places an actor with the given orientation. |

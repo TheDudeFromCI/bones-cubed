@@ -135,10 +135,12 @@ pub(crate) enum Tool {
     Stairs,
     /// Adds blocks to a cell that already holds some.
     Composite,
+    Rotate,
+    EditBlock,
 }
 
 impl Tool {
-    const ONE_SHOTS: [Self; 9] = [
+    const ONE_SHOTS: [Self; 11] = [
         Self::Pick,
         Self::Flood,
         Self::Chunk,
@@ -148,6 +150,8 @@ impl Tool {
         Self::Corner,
         Self::Stairs,
         Self::Composite,
+        Self::Rotate,
+        Self::EditBlock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -162,6 +166,8 @@ impl Tool {
             Self::Corner => "corner",
             Self::Stairs => "stairs",
             Self::Composite => "composite",
+            Self::Rotate => "rotate-block",
+            Self::EditBlock => "edit-block",
         }
     }
 
@@ -353,7 +359,7 @@ impl Tools {
         tree.set_var("tool-mode", self.mode.name());
         tree.set_var("brush", self.active_brush().name());
         tree.set_var("shape-mode", self.shape_mode.name());
-        self.shapes.show(tree);
+        tree.set_var("shape-settings", self.shapes.values());
     }
 }
 
@@ -960,7 +966,9 @@ pub(crate) fn use_tools(
     } else {
         tools.mode
     };
-    let erase = if tools.tool == Tool::Brush {
+    let erase = if matches!(tools.tool, Tool::Rotate | Tool::EditBlock) {
+        false
+    } else if tools.tool == Tool::Brush {
         mode == ToolMode::Erase
     } else {
         shift
@@ -968,7 +976,11 @@ pub(crate) fn use_tools(
     let inside = if tools.tool == Tool::Brush {
         mode != ToolMode::Place
     } else {
-        shift || matches!(tools.tool, Tool::Pick | Tool::Flood | Tool::Composite)
+        shift
+            || matches!(
+                tools.tool,
+                Tool::Pick | Tool::Flood | Tool::Composite | Tool::Rotate | Tool::EditBlock
+            )
     };
     let hover_target = hovered.map(|hovered| target(hovered, inside));
 
@@ -976,6 +988,7 @@ pub(crate) fn use_tools(
     // around Z. A composite block turns all its parts.
     if focus.entity.is_none()
         && editing
+        && !matches!(tools.tool, Tool::Rotate | Tool::EditBlock)
         && keys.just_pressed(KeyCode::KeyR)
         && let Some(hovered) = hovered
         && !outside_slice(hovered.hit.pos.y)
@@ -1178,6 +1191,7 @@ pub(crate) fn use_tools(
                     }
                 }
             }
+            Tool::Rotate | Tool::EditBlock => {}
             _ if erase => {
                 let pos = hovered.hit.pos;
                 let fixed = world

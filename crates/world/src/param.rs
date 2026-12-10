@@ -9,7 +9,13 @@ use bones_cubed_block::models::culling::Culling;
 #[cfg(feature = "render")]
 use crate::chunk::BChunkCulling;
 use crate::chunk::{BChunk, Composition};
-use crate::fixed_actor::{FixedActorRotation, FixedActorTypes, Footprint, spawn_fixed_actor};
+use crate::fixed_actor::{
+    FixedActor,
+    FixedActorRotation,
+    FixedActorTypes,
+    Footprint,
+    spawn_fixed_actor,
+};
 #[cfg(feature = "render")]
 use crate::pos::BlockFace;
 use crate::pos::{BlockPos, LocalPos};
@@ -318,6 +324,90 @@ impl<'w, 's> BChunkWriter<'w, 's> {
                 .occupy_fixed_actor(local, entity, block);
         }
         Some(entity)
+    }
+
+    /// Reorients an existing fixed actor at its minimum corner, preserving
+    /// its entity and state. Supply the fixed actor component of `entity`.
+    /// An expanded footprint must fit in loaded air cells. Returns false if
+    /// the actor cannot turn or is already facing that way.
+    pub fn try_rotate_fixed_actor(
+        &mut self,
+        world: &BWorld,
+        anchor: BlockPos,
+        (entity, actor): (Entity, &FixedActor),
+        rotation: FixedActorRotation,
+    ) -> bool {
+        let Some(anchor_chunk) = world.get_chunk(anchor.chunk_pos()) else {
+            return false;
+        };
+        let Ok(chunk) = self.chunks.get(anchor_chunk) else {
+            return false;
+        };
+        if anchor.local_pos() != actor.pos()
+            || chunk.get_fixed_actor(actor.pos()) != Some(entity)
+            || actor
+                .footprint()
+                .and_then(|footprint| footprint.cells.first())
+                .is_some_and(|cell| *cell != (anchor_chunk, actor.pos()))
+            || actor.rotation() == rotation
+        {
+            return false;
+        }
+        let size = FixedActorRotation::new(
+            i32::from(rotation.turns()) - i32::from(actor.rotation().turns()),
+        )
+        .size(actor.size());
+        let mut new_footprint = None;
+        if size != actor.size() {
+            let Some(old) = actor.footprint() else {
+                return false;
+            };
+            let marker = chunk.get_block(actor.pos()).clone();
+            let Some(new) = Footprint::plan(anchor.0, size, &old.air, |cell| {
+                let pos = BlockPos(cell);
+                let entity_at = world.get_chunk(pos.chunk_pos())?;
+                let local = pos.local_pos();
+                let chunk = self.chunks.get(entity_at).ok()?;
+                match chunk.get_fixed_actor(local) {
+                    Some(occupant) if occupant == entity => Some((entity_at, local)),
+                    None if chunk.get_block(local) == &old.air => Some((entity_at, local)),
+                    _ => None,
+                }
+            }) else {
+                return false;
+            };
+            let old_cells: bevy::platform::collections::HashSet<_> =
+                old.cells.iter().copied().collect();
+            let new_cells: bevy::platform::collections::HashSet<_> =
+                new.cells.iter().copied().collect();
+            if old_cells.iter().any(|(chunk, local)| {
+                self.chunks
+                    .get(*chunk)
+                    .ok()
+                    .and_then(|chunk| chunk.get_fixed_actor(*local))
+                    != Some(entity)
+            }) {
+                return false;
+            }
+            for &(chunk, local) in old_cells.difference(&new_cells) {
+                self.chunk_mut(chunk)
+                    .unwrap()
+                    .clear_fixed_actor(local, entity, &new.air);
+            }
+            for &(chunk, local) in new_cells.difference(&old_cells) {
+                self.chunk_mut(chunk)
+                    .unwrap()
+                    .occupy_fixed_actor(local, entity, &marker);
+            }
+            new_footprint = Some(new);
+        }
+        self.commands.queue(move |ecs: &mut World| {
+            let mut query = ecs.query::<(&mut FixedActor, &mut Transform)>();
+            if let Ok((mut actor, mut transform)) = query.get_mut(ecs, entity) {
+                actor.turn(&mut transform, size, rotation, new_footprint);
+            }
+        });
+        true
     }
 
     /// Gets a writer for the specified chunk entity.

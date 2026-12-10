@@ -1,6 +1,7 @@
 //! Write blocks and fixed actors for an edit, and record what changed.
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::I64Vec3;
 use bevy::prelude::*;
 use bones_cubed_actor::ActorUuid;
 use bones_cubed_block::asset::Block;
@@ -167,6 +168,11 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
     /// rotation mode. A composite block turns every part. Returns whether
     /// the cell changed.
     pub fn rotate(&mut self, pos: BlockPos, axis: RotationAxis) -> bool {
+        self.rotate_by(pos, axis, 1)
+    }
+
+    /// Turns all parts of a cell by signed quarter turns as one change.
+    pub fn rotate_by(&mut self, pos: BlockPos, axis: RotationAxis, turns: i32) -> bool {
         let Some((block, state)) = self.get_block_with_state(pos) else {
             self.clipped += 1;
             return false;
@@ -178,7 +184,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
                 .map(|(part, state)| {
                     let state = self
                         .block_asset(&part)
-                        .map_or(state, |asset| asset.rotate_around(state, axis));
+                        .map_or(state, |asset| asset.rotate_around_by(state, axis, turns));
                     (part, state)
                 })
                 .collect();
@@ -187,7 +193,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         let Some(asset) = self.block_asset(&block) else {
             return false;
         };
-        let turned = asset.rotate_around(state, axis);
+        let turned = asset.rotate_around_by(state, axis, turns);
         self.set_block_with_state(pos, &block, turned)
     }
 
@@ -330,6 +336,62 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         Some(entity)
     }
 
+    /// Reorients a fixed actor in place, recording its original orientation
+    /// and footprint for undo. The anchor and entity remain the same.
+    pub fn rotate_fixed_actor(
+        &mut self,
+        anchor: BlockPos,
+        entity: Entity,
+        rotation: FixedActorRotation,
+    ) -> bool {
+        if self.fixed_actor_at(anchor) != Some(entity) {
+            return false;
+        }
+        let Some(block) = self.get_block(anchor) else {
+            return false;
+        };
+        let Ok((actor, &uuid)) = self.params.actors.get(entity) else {
+            return false;
+        };
+        let before_rotation = actor.rotation();
+        let before_size = actor.size();
+        let after_size = FixedActorRotation::new(
+            i32::from(rotation.turns()) - i32::from(before_rotation.turns()),
+        )
+        .size(before_size);
+        // Check in wide coordinates before converting the footprint back.
+        let max = anchor.as_i64vec3() + after_size.as_i64vec3() - I64Vec3::ONE;
+        if max.cmpgt(I64Vec3::splat(i64::from(i32::MAX))).any()
+            || self.limit.is_some_and(|limit| {
+                !limit.contains(anchor) || !limit.contains(BlockPos(max.as_ivec3()))
+            })
+        {
+            return false;
+        }
+        if !self
+            .params
+            .chunks
+            .try_rotate_fixed_actor(self.world, anchor, (entity, actor), rotation)
+        {
+            return false;
+        }
+        let before = FixedActorRecord {
+            anchor,
+            block,
+            size: before_size,
+            uuid,
+            rotation: before_rotation,
+        };
+        let after = FixedActorRecord {
+            size: after_size,
+            rotation,
+            ..before.clone()
+        };
+        self.recorder.actor(ActorChange::Turned { before, after });
+        self.changed += 1;
+        true
+    }
+
     /// Removes the fixed actor occupying `pos` and deletes it from the world
     /// file. Every cell of its footprint becomes the block it replaced.
     /// Returns whether an actor was removed.
@@ -388,6 +450,7 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
         self.limit = None;
         let mut take = Vec::new();
         let mut put = Vec::new();
+        let mut turn = Vec::new();
         let actors = changes.actor_changes();
         let ordered: Box<dyn Iterator<Item = &ActorChange>> = if undo {
             Box::new(actors.iter().rev())
@@ -401,6 +464,9 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
                 }
                 (ActorChange::Placed(record), true) | (ActorChange::Removed(record), false) => {
                     take.push(record)
+                }
+                (ActorChange::Turned { before, after }, undo) => {
+                    turn.push(if undo { before } else { after });
                 }
             }
         }
@@ -417,6 +483,17 @@ impl<'a, 'w, 's> EditWriter<'a, 'w, 's> {
                     Write::Unchanged => {}
                     Write::Clipped => self.clipped += 1,
                 }
+            }
+        }
+        for record in turn {
+            if let Some(entity) = self.fixed_actor_at(record.anchor)
+                && self
+                    .params
+                    .actors
+                    .get(entity)
+                    .is_ok_and(|(_, uuid)| *uuid == record.uuid)
+            {
+                self.rotate_fixed_actor(record.anchor, entity, record.rotation);
             }
         }
         for record in put {

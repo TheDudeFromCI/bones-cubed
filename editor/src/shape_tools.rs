@@ -116,34 +116,39 @@ impl ShapeSettings {
         true
     }
 
-    /// Writes the settings to the UI's variables.
-    pub fn show(&self, tree: &mut NekoUITree) {
+    /// The controls' display values, shared by placement and the inspector.
+    pub fn values(&self) -> Value {
         let size = |value: u8| u32::from(value) + 1;
-        tree.set_var("slab-height", size(self.slab.height));
-        tree.set_var("slab-centered", self.slab.centered);
-        tree.set_var("ramp-start", u32::from(self.ramp.start));
-        tree.set_var("ramp-end", u32::from(self.ramp.end));
-        tree.set_var(
-            "ramp-profile",
-            match self.ramp.profile {
-                RampProfile::Thickness(_) => RAMP_PROFILES[0],
-                RampProfile::Width(_) => RAMP_PROFILES[1],
-            },
-        );
-        tree.set_var("ramp-size", u32::from(self.ramp.profile.size()));
-        tree.set_var("edge-thickness", size(self.edge.thickness));
-        tree.set_var("edge-face", self.edge.face);
-        tree.set_var("edge-center", self.edge.center);
-        tree.set_var("corner-thickness", size(self.corner.thickness));
-        tree.set_var("corner-edge", self.corner.edge);
-        tree.set_var("corner-face", self.corner.face);
-        tree.set_var("corner-center", self.corner.center);
-        tree.set_var(
-            "stairs-steps",
-            STAIR_STEPS[usize::from(self.stairs.steps & 0b11)],
-        );
-        tree.set_var("stairs-inner", self.stairs.inner);
-        tree.set_var("stairs-outer", self.stairs.outer);
+        Value::dict([
+            ("slab-height", Value::from(size(self.slab.height))),
+            ("slab-centered", Value::from(self.slab.centered)),
+            ("ramp-start", Value::from(u32::from(self.ramp.start))),
+            ("ramp-end", Value::from(u32::from(self.ramp.end))),
+            (
+                "ramp-profile",
+                Value::from(match self.ramp.profile {
+                    RampProfile::Thickness(_) => RAMP_PROFILES[0],
+                    RampProfile::Width(_) => RAMP_PROFILES[1],
+                }),
+            ),
+            (
+                "ramp-size",
+                Value::from(u32::from(self.ramp.profile.size())),
+            ),
+            ("edge-thickness", Value::from(size(self.edge.thickness))),
+            ("edge-face", Value::from(self.edge.face)),
+            ("edge-center", Value::from(self.edge.center)),
+            ("corner-thickness", Value::from(size(self.corner.thickness))),
+            ("corner-edge", Value::from(self.corner.edge)),
+            ("corner-face", Value::from(self.corner.face)),
+            ("corner-center", Value::from(self.corner.center)),
+            (
+                "stairs-steps",
+                Value::from(STAIR_STEPS[usize::from(self.stairs.steps & 0b11)]),
+            ),
+            ("stairs-inner", Value::from(self.stairs.inner)),
+            ("stairs-outer", Value::from(self.stairs.outer)),
+        ])
     }
 
     /// The state to place `block` with, against a face pointing along
