@@ -178,10 +178,13 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
     // comes from ambient light, so back faces are as dark as shadowed faces.
     const SUN_ILLUMINANCE: f32 = 5_500.0;
     let light_transform = Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y);
-    // Direct diffuse light is `albedo * lux * N·L / π`, and ambient light is
-    // about `albedo * brightness`. Match the sun's light on a top face.
-    let ambient_brightness =
-        SUN_ILLUMINANCE * light_transform.forward().dot(Vec3::NEG_Y) / std::f32::consts::PI;
+    // Direct diffuse light is `albedo * lux * N·L / π`. Bevy's ambient light
+    // is `albedo * brightness * F_AB.x`, where `F_AB.x` is about 0.45 for the
+    // fully rough tileset material. Match the sun's light on a top face.
+    const AMBIENT_DIFFUSE_FACTOR: f32 = 0.4524;
+    let ambient_brightness = SUN_ILLUMINANCE * light_transform.forward().dot(Vec3::NEG_Y)
+        / std::f32::consts::PI
+        / AMBIENT_DIFFUSE_FACTOR;
     let camera = commands
         .spawn((
             Camera3d::default(),
