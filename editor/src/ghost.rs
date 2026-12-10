@@ -134,28 +134,146 @@ impl GhostMeshes<'_> {
             ));
             return true;
         };
-        let Some(material) = self.tileset_materials.get(&material).cloned() else {
+        let Some(tileset) = blended_tileset(tileset, &material, &mut self.tileset_materials) else {
             return false;
         };
-        if let Some(VertexAttributeValues::Float32x4(colors)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
-        {
-            for color in colors {
-                color[3] *= OPACITY;
-            }
-        }
-        let name = tileset.name().to_owned();
-        let material = self
-            .tileset_materials
-            .add(material.with_alpha_mode(AlphaMode::Blend));
-        let tileset = self
-            .tilesets
-            .add(Tileset::new(name, vec![], material).with_alpha_mode(AlphaMode::Blend));
+        fade_vertices(&mut mesh);
+        let tileset = self.tilesets.add(tileset);
         commands.spawn((
             Self::part(root, self.meshes.add(mesh), Transform::IDENTITY),
             UseTileset(tileset),
         ));
         true
+    }
+}
+
+fn fade_vertices(mesh: &mut Mesh) {
+    if let Some(VertexAttributeValues::Float32x4(colors)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+    {
+        for color in colors {
+            color[3] *= OPACITY;
+        }
+    }
+}
+
+fn blended_tileset(
+    tileset: &Tileset,
+    material: &Handle<DefaultTilesetMaterial>,
+    materials: &mut Assets<DefaultTilesetMaterial>,
+) -> Option<Tileset> {
+    let material = materials
+        .get(material)?
+        .clone()
+        .with_alpha_mode(AlphaMode::Blend);
+    let material = materials.add(material);
+    Some(
+        Tileset::new(tileset.name().to_owned(), vec![], material).with_alpha_mode(AlphaMode::Blend),
+    )
+}
+
+/// A temporary clipboard world. Its mesh batching, composition trimming,
+/// and actor geometry come from the regular world renderer.
+#[derive(Component)]
+pub(crate) struct GhostWorld;
+
+#[derive(Component)]
+pub(crate) struct GhostSurface(Option<AssetId<Mesh>>);
+
+pub(crate) fn show_worlds(
+    mut commands: Commands,
+    worlds: Query<(), With<GhostWorld>>,
+    parents: Query<&ChildOf>,
+    surfaces: Query<
+        (
+            Entity,
+            Ref<Mesh3d>,
+            Option<&UseTileset>,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&GhostSurface>,
+        ),
+        Or<(Changed<Mesh3d>, Changed<MeshMaterial3d<StandardMaterial>>)>,
+    >,
+    (mut meshes, mut tilesets, mut tileset_materials, mut standard_materials): (
+        ResMut<Assets<Mesh>>,
+        ResMut<Assets<Tileset>>,
+        ResMut<Assets<DefaultTilesetMaterial>>,
+        ResMut<Assets<StandardMaterial>>,
+    ),
+) {
+    if worlds.is_empty() {
+        return;
+    }
+    for (entity, mesh, tileset, standard, surface) in &surfaces {
+        if !parents.iter_ancestors(entity).any(|id| worlds.contains(id)) {
+            continue;
+        }
+        let mut ghost_mesh = None;
+        if let Some(UseTileset(tileset)) = tileset {
+            // Remeshing swaps the chunk's private mesh asset while retaining
+            // the mesh entity and its translucent tileset.
+            if !mesh.is_changed() || surface.is_some_and(|surface| surface.0 == Some(mesh.0.id())) {
+                continue;
+            }
+            let Some(mut faded) = meshes.get(&mesh.0).cloned() else {
+                continue;
+            };
+            if surface.is_none() {
+                let Some(tileset) = tilesets.get(tileset) else {
+                    continue;
+                };
+                let Some(material) = tileset.default_material() else {
+                    let flat = standard_materials.add(StandardMaterial {
+                        base_color: Color::WHITE.with_alpha(OPACITY),
+                        alpha_mode: AlphaMode::Blend,
+                        unlit: true,
+                        ..default()
+                    });
+                    commands
+                        .entity(entity)
+                        .remove::<UseTileset>()
+                        .insert(MeshMaterial3d(flat));
+                    commands.entity(entity).insert((
+                        GhostSurface(None),
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        Pickable::IGNORE,
+                    ));
+                    continue;
+                };
+                let Some(blended) = blended_tileset(tileset, &material, &mut tileset_materials)
+                else {
+                    continue;
+                };
+                commands
+                    .entity(entity)
+                    .insert(UseTileset(tilesets.add(blended)));
+            }
+            fade_vertices(&mut faded);
+            // Give the renderer a fresh asset for the transparent geometry.
+            let mesh = meshes.add(faded);
+            ghost_mesh = Some(mesh.id());
+            commands.entity(entity).insert(Mesh3d(mesh));
+        } else if let Some(material) = standard {
+            let Some(mut material) = standard_materials.get(&material.0).cloned() else {
+                continue;
+            };
+            if surface.is_some() && material.alpha_mode == AlphaMode::Blend && material.unlit {
+                continue;
+            }
+            material.base_color = material.base_color.with_alpha(OPACITY);
+            material.alpha_mode = AlphaMode::Blend;
+            material.unlit = true;
+            commands
+                .entity(entity)
+                .insert(MeshMaterial3d(standard_materials.add(material)));
+        }
+        commands.entity(entity).insert((
+            GhostSurface(ghost_mesh),
+            NotShadowCaster,
+            NotShadowReceiver,
+            Pickable::IGNORE,
+        ));
     }
 }
 

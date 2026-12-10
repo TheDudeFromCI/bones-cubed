@@ -10,6 +10,7 @@ var world-name = "No world open";
 var modified = false;
 var status = "";
 var warning-toast = "";
+var toasts = [];
 var busy = false;
 // The panel under the toolbar: "", "new-world", "unlisted-packs",
 // "unsaved", "settings", "stats" or "recent".
@@ -90,6 +91,8 @@ var has-selection = false;
 var has-clipboard = false;
 var pasting = false;
 var paste-info = "";
+var moving = false;
+var paste-panel = false;
 
 // Schematic documents.
 var schematic-open = false;
@@ -422,7 +425,7 @@ style div +palette-tooltip {
 
 style div +paste-panel {
   position: absolute;
-  left: 72px;
+  left: 168px;
   bottom: 40px;
   padding: 12px;
   padding-left: 16px;
@@ -451,6 +454,24 @@ style div +warning-pill {
   background-color: #332b19;
 }
 style p +warning-text { color: #ffdf81; }
+
+style div +toast-stack {
+  position: absolute;
+  top: 70px;
+  left: 0px;
+  right: 0px;
+  align-items: center;
+  flex-direction: column;
+  row-gap: 6px;
+  global-z-index: 100;
+}
+style div +toast-pill {
+  padding: 7px;
+  padding-left: 14px;
+  padding-right: 14px;
+  border-radius: 6px;
+  background-color: #243448;
+}
 
 style div +save-indicator {
   position: absolute;
@@ -527,22 +548,17 @@ layout div {
         on click { emit "redo"; }
       }
       with div { class divider; }
-      with icon-button {
-        icon: "copy";
-        tip: "Copy the selection (Ctrl+C)";
-        off: !$has-selection || $pasting;
-        on click { emit "copy"; }
-      }
-      with icon-button {
-        icon: "cut";
-        tip: "Cut the selection (Ctrl+X)";
-        off: !$has-selection || $pasting;
-        on click { emit "cut"; }
+      with button {
+        class tool;
+        disabled: !$has-selection || $pasting;
+        on click { emit "move-selection"; }
+        with p { text: "Move"; }
+        with tooltip { text: "Move the selection (G)"; class neko-tooltip-below; }
       }
       with icon-button {
         icon: "paste";
         tip: "Paste (Ctrl+V)";
-        off: !$has-clipboard;
+        off: !$has-clipboard || $paste-panel;
         on click { emit "paste"; }
       }
       with div { class divider; }
@@ -556,6 +572,7 @@ layout div {
         icon: "export-schematic";
         flip: true;
         tip: "Load a schematic to paste";
+        off: $pasting;
         on click { emit "load-schematic"; }
       }
     }
@@ -925,7 +942,7 @@ layout div {
         else if $world-open && $tool == "flood-fill"
         then "Click: fill the connected blocks  |  Shift: fill with air  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $tool == "brush" && $tool-mode == "select"
-        then "Drag to select a box  |  Scroll while dragging: height  |  Esc: clear selection"
+        then "Drag to select  |  Scroll: height  |  Ctrl+C: copy  |  G: move  |  Esc: clear"
         else if $world-open && $tool == "brush" && $tool-mode == "place" && $palette-fixed
         then "Click: place actor  |  [ ]: turn actor  |  Shift: erase"
         else if $world-open && $tool == "brush" && $brush == "line"
@@ -1292,10 +1309,10 @@ layout div {
     with p { line-break: word-or-char; text: $palette-tooltip["label"]; }
   }
 
-  // Lining up a paste: the schematic shows as a second world.
-  with div if $pasting && $dialog == "" {
+  // Shared placement controls for paste and move.
+  with div if $paste-panel && $dialog == "" {
     class paste-panel;
-    with p { font-size: 16px; text: "Paste"; }
+    with p { font-size: 16px; text: if $moving then "Move Selection" else "Paste"; }
     with p { class hint; text: $paste-info; }
     with div {
       class row;
@@ -1330,20 +1347,30 @@ layout div {
       with button { class tool; on click { emit { name: "paste-action", value: "mirror-y" }; } with p { text: "Y"; } }
       with button { class tool; on click { emit { name: "paste-action", value: "mirror-z" }; } with p { text: "Z"; } }
     }
-    with p { class hint; text: "Click a block to move the paste in front of it"; }
+    with p { class hint; text: "Click a block to position the preview"; }
+    with p if $moving { class hint; text: "The orange outline marks the source to clear"; }
     with div {
       class row;
       with button {
         class tool;
         class primary;
         on click { emit { name: "paste-action", value: "apply" }; }
-        with p { text: "Paste Here"; }
+        with p { text: if $moving then "Move Here" else "Paste Here"; }
       }
       with button {
         class tool;
         on click { emit { name: "paste-action", value: "cancel" }; }
         with p { text: "Cancel"; }
       }
+    }
+  }
+
+  with div if len($toasts) > 0 {
+    class toast-stack;
+    with div for local toast of $toasts {
+      class toast-pill;
+      opacity: $toast["opacity"];
+      with p { text: $toast["text"]; }
     }
   }
 

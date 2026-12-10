@@ -28,7 +28,7 @@ uses this repository's sample packs. Its own UI assets are in
 The editor's buttons are icons. Hover over one to see what it does and its
 shortcut. The bar along the top holds the file buttons (open, new, recent
 files, save) and the open document's name. Once a document is open, it also
-holds undo and redo, copy, cut and paste, saving or loading a schematic,
+holds undo and redo, Move and Paste, saving or loading a schematic,
 Layer Slice, stats and, for a world, its settings. The rail on
 the left holds the tools. The status bar along the bottom shows the latest
 message on the left and the mouse and key controls for the current tool on
@@ -210,23 +210,28 @@ height is limited to the document bounds when those are set.
 
 The selection is outlined in blue. **Escape** clears it.
 
-| Button | Key | Does |
+| Action | Key | Does |
 | ------ | --- | ---- |
-| **Copy** | **Ctrl+C** | Copies the selection, with the fixed actors whose whole footprint is inside it. |
-| **Cut** | **Ctrl+X** | Copies the selection, then clears it to air, fixed actors included, as one undoable edit. |
-| **Paste** | **Ctrl+V** | Starts lining up the copied blocks. |
+| **Copy selection** | **Ctrl+C** | Copies the selected blocks and any fixed actors whose whole footprint is inside the box. A translucent preview follows the pointer and a **Copied** toast appears. |
+| **Paste** | **Ctrl+V** | Positions the copied blocks in front of the block under the pointer. With no copy, the editor reports **Nothing copied**. |
+| **Move** | **G** | Lifts a selection into the same preview controls. The orange source outline marks the cells the move will clear. |
 | **Save the selection as a schematic** | | Saves the selection as a `.b3schem` file. |
-| **Load a schematic to paste** | | Opens a `.b3schem` file, makes it the copied blocks, and starts lining it up. Its packs must be loaded with compatible versions. |
+| **Load a schematic to paste** | | Opens a `.b3schem` file and starts positioning it. Its packs must be loaded with compatible versions. The clipboard keeps its previous copy. |
 
-A paste first shows as a temporary second world, outlined in green, in front
-of the block under the pointer (or at the selection, or where the blocks
-were copied from). The paste panel moves it one block at a time along X, Y
-and Z, rotates it a quarter turn left or right around its center, and
-mirrors it along X, Y or Z. Clicking a block moves the paste in front of it;
-the tools are off meanwhile. **Paste Here** or **Enter** removes the
-temporary world and pastes at that spot as one undoable edit. **Cancel**,
-**Escape**, or **Ctrl+Z** removes the preview. Redo shortcuts are inactive
-during a paste preview. The toolbar history buttons act on the document.
+Click in the world or press **Ctrl+V** to position a carried copy. The panel
+can nudge the preview along X, Y and Z, turn it a quarter turn around its
+center, or mirror it along X, Y or Z. Click another block to position it in
+front of that block.
+
+**Paste Here**, **Move Here**, or **Enter** confirms the position as one
+undoable edit. A move clears the source and overwrites the destination,
+including the selection's air cells. Overlapping moves use the original
+selection as the source, and the selection follows a confirmed move.
+Select all of a fixed actor's footprint to move it.
+
+**Cancel**, **Escape**, or **Ctrl+Z** dismisses the preview. The world stays
+as it was before positioning. Redo shortcuts are inactive during placement,
+and the toolbar history buttons act on the document.
 
 Where a [schematic marker](schematics.md#markers) keeps the world's block,
 the preview cell is empty, so the world shows through. Every other cell

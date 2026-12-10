@@ -14,6 +14,7 @@ mod recent;
 mod save_indicator;
 mod schematic_doc;
 mod shape_tools;
+mod toast;
 mod tools;
 mod tooltip;
 mod world_panels;
@@ -25,8 +26,10 @@ use bevy::asset::{AssetApp, AssetPlugin};
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
+use bones_cubed::actor::ActorSystemSets;
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::sqlite::{PackLoadOptions, SqliteWorldPlugin};
+use bones_cubed::tileset::TilesetSystemSet;
 use bones_cubed::world::WorldSystemSets;
 use bones_cubed::world::pack::Pack;
 use bones_cubed::world::picking::B3Camera;
@@ -95,6 +98,7 @@ fn main() {
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
         .init_resource::<clipboard::Clipboard>()
+        .add_message::<toast::Toast>()
         .init_resource::<layer_slice::LayerSlice>()
         .init_resource::<world_panels::WorldPanels>()
         .add_observer(tools::make_chunks_pickable)
@@ -102,6 +106,16 @@ fn main() {
         .add_systems(
             Update,
             (ghost::show_placement, preview_volume::show_volumes).after(clipboard::use_clipboard),
+        )
+        .add_systems(
+            Update,
+            (
+                ghost::show_worlds
+                    .after(WorldSystemSets::RemeshChunks)
+                    .after(ActorSystemSets::BuildActorModel)
+                    .before(TilesetSystemSet::UpdateMaterialReference),
+                toast::show.after(clipboard::use_clipboard),
+            ),
         )
         .add_systems(
             PostUpdate,

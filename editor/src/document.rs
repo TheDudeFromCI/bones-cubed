@@ -911,6 +911,7 @@ mod tests {
             SqliteWorldPlugin,
         ))
         .init_asset::<StandardMaterial>()
+        .add_message::<crate::toast::Toast>()
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .init_resource::<LayerSlice>()
@@ -1448,6 +1449,377 @@ mod tests {
             finish_edits(&mut app, root);
             assert_eq!(block_at(&app, root, BlockPos::new(5, 1, z)), air);
         }
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn clipboard_key(app: &mut App, system: bevy::ecs::system::SystemId, keys: &[KeyCode]) {
+        {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            for key in keys {
+                input.press(*key);
+            }
+        }
+        app.world_mut().run_system(system).unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn clipboard_action(app: &mut App, system: bevy::ecs::system::SystemId, action: &str) {
+        emit_toolbar(
+            app,
+            Value::dict([
+                ("name", Value::from("paste-action")),
+                ("value", Value::from(action)),
+            ]),
+        );
+        app.world_mut().run_system(system).unwrap();
+    }
+
+    #[test]
+    fn copy_carries_a_ghost_and_paste_requires_an_explicit_copy() {
+        use bones_cubed::edit::shape::BlockBox;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+        use crate::ghost::GhostWorld;
+
+        let (mut app, dir, root) = tool_test_world();
+        let clipboard = app.world_mut().register_system(use_clipboard);
+        app.world_mut().run_system(clipboard).unwrap();
+        let aim = |app: &mut App, pos| {
+            app.world_mut()
+                .get_mut::<PickableWorld>(root)
+                .unwrap()
+                .hovered = Some(HoveredBlock {
+                pos,
+                face: BlockFace::Top,
+            });
+        };
+        let ctrl_v = [KeyCode::ControlLeft, KeyCode::KeyV];
+        let source = BlockPos::new(1, 0, 1);
+        let grass = block_at(&app, root, source);
+        app.world_mut().resource_mut::<Clipboard>().selection = Some(BlockBox::single(source));
+        aim(&mut app, source);
+        clipboard_key(&mut app, clipboard, &ctrl_v);
+        assert!(!app.world().resource::<Clipboard>().is_pasting());
+        assert_eq!(app.world().resource::<Editor>().status, "Nothing copied");
+
+        // Loading a schematic opens placement independently of the copy slot.
+        let schematic =
+            bones_cubed::schematic::schematic::Schematic::new(UVec3::ONE, grass.clone());
+        app.world_mut()
+            .resource_mut::<Clipboard>()
+            .paste_for_test(std::sync::Arc::new(schematic), source);
+        clipboard_key(&mut app, clipboard, &[KeyCode::Escape]);
+        clipboard_key(&mut app, clipboard, &ctrl_v);
+        assert!(!app.world().resource::<Clipboard>().is_pasting());
+
+        clipboard_key(&mut app, clipboard, &[KeyCode::ControlLeft, KeyCode::KeyC]);
+        let preview = app.world().resource::<Clipboard>().preview().unwrap();
+        assert!(app.world().get::<GhostWorld>(preview).is_some());
+        assert_eq!(
+            app.world().get::<Transform>(preview).unwrap().translation,
+            Vec3::new(1.0, 1.0, 1.0)
+        );
+        app.add_systems(
+            Update,
+            crate::ghost::show_worlds
+                .after(bones_cubed::world::WorldSystemSets::RemeshChunks)
+                .before(bones_cubed::tileset::TilesetSystemSet::UpdateMaterialReference),
+        );
+        wait(&mut app, "translucent carry mesh", |ecs| {
+            let mut query = ecs.query_filtered::<
+                (&bones_cubed::tileset::material::UseTileset, &Mesh3d),
+                With<crate::ghost::GhostSurface>,
+            >();
+            query.iter(ecs).any(|(tileset, mesh)| {
+                let blended = ecs
+                    .resource::<Assets<bones_cubed::tileset::Tileset>>()
+                    .get(&tileset.0)
+                    .is_some_and(|tileset| tileset.alpha_mode() == AlphaMode::Blend);
+                let faded = ecs
+                    .resource::<Assets<Mesh>>()
+                    .get(&mesh.0)
+                    .is_some_and(|mesh| {
+                        matches!(
+                            mesh.attribute(Mesh::ATTRIBUTE_COLOR),
+                            Some(bevy::mesh::VertexAttributeValues::Float32x4(colors))
+                                if colors.iter().all(|color| color[3] > 0.0 && color[3] < 1.0)
+                        )
+                    });
+                blended && faded
+            })
+        });
+        let target = BlockPos::new(4, 0, 1);
+        aim(&mut app, target);
+        app.world_mut().run_system(clipboard).unwrap();
+        assert_eq!(
+            app.world().get::<Transform>(preview).unwrap().translation,
+            Vec3::new(4.0, 1.0, 1.0)
+        );
+
+        // Pinning uses the same ghost. A later hover leaves the position alone.
+        clipboard_key(&mut app, clipboard, &ctrl_v);
+        aim(&mut app, source);
+        app.world_mut().run_system(clipboard).unwrap();
+        assert_eq!(app.world().resource::<Clipboard>().preview(), Some(preview));
+        assert_eq!(
+            app.world().get::<Transform>(preview).unwrap().translation,
+            Vec3::new(4.0, 1.0, 1.0)
+        );
+        clip_confirm(&mut app, clipboard, root);
+        assert_eq!(block_at(&app, root, BlockPos::new(4, 1, 1)), grass);
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn clip_confirm(app: &mut App, system: bevy::ecs::system::SystemId, world: Entity) {
+        clipboard_key(app, system, &[KeyCode::Enter]);
+        finish_edits(app, world);
+        app.world_mut().run_system(system).unwrap();
+    }
+
+    #[test]
+    fn moves_clear_air_at_the_destination_and_undo_in_one_step_with_or_without_overlap() {
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::edit::shape::BlockBox;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+
+        for offset in [1, 4] {
+            let (mut app, dir, root) = tool_test_world();
+            let clipboard = app.world_mut().register_system(use_clipboard);
+            app.world_mut().run_system(clipboard).unwrap();
+            let pos = |x| BlockPos::new(x, 1, 1);
+            let air = block_at(&app, root, pos(2));
+            let grass = block_at(&app, root, BlockPos::new(1, 0, 1));
+            let dirt = app
+                .world()
+                .resource::<ContentRegistry>()
+                .handle(&"<block:terrain:dirt>".parse().unwrap())
+                .unwrap()
+                .clone()
+                .typed::<Block>();
+            let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+            for (x, block) in [
+                (1, &grass),
+                (3, &dirt),
+                (4, &grass),
+                (5, &dirt),
+                (6, &grass),
+                (7, &grass),
+            ] {
+                queue.push(RegionModify::single(pos(x), block.clone()));
+            }
+            finish_edits(&mut app, root);
+            let before: Vec<_> = (1 ..= 7).map(|x| block_at(&app, root, pos(x))).collect();
+            let undo_before = app.world().get::<EditQueue>(root).unwrap().undo_len();
+            let selection = BlockBox::from_corners(pos(1), pos(3));
+            app.world_mut().resource_mut::<Clipboard>().selection = Some(selection);
+            clipboard_key(&mut app, clipboard, &[KeyCode::KeyG]);
+            assert!(app.world().resource::<Clipboard>().is_pasting());
+            for _ in 0 .. offset {
+                clipboard_action(&mut app, clipboard, "x+");
+            }
+            assert_eq!(
+                (1 ..= 7)
+                    .map(|x| block_at(&app, root, pos(x)))
+                    .collect::<Vec<_>>(),
+                before
+            );
+            clip_confirm(&mut app, clipboard, root);
+            let destination = BlockBox::from_corners(pos(1 + offset), pos(3 + offset));
+            assert_eq!(
+                app.world().resource::<Clipboard>().selection,
+                Some(destination)
+            );
+            for x in 1 ..= 7 {
+                let expected = if destination.contains(pos(x)) {
+                    &before[(x - offset - 1) as usize]
+                } else if selection.contains(pos(x)) {
+                    &air
+                } else {
+                    &before[(x - 1) as usize]
+                };
+                assert_eq!(
+                    &block_at(&app, root, pos(x)),
+                    expected,
+                    "offset {offset} at x={x}"
+                );
+            }
+
+            let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+            assert_eq!(queue.undo_len(), undo_before + 1);
+            queue.undo();
+            finish_edits(&mut app, root);
+            assert_eq!(
+                (1 ..= 7)
+                    .map(|x| block_at(&app, root, pos(x)))
+                    .collect::<Vec<_>>(),
+                before
+            );
+            app.world_mut()
+                .get_mut::<EditQueue>(root)
+                .unwrap()
+                .set_limit(Some(selection));
+            app.world_mut().resource_mut::<Clipboard>().selection = Some(selection);
+            clipboard_key(&mut app, clipboard, &[KeyCode::KeyG]);
+            clipboard_action(&mut app, clipboard, "x+");
+            clip_confirm(&mut app, clipboard, root);
+            assert_eq!(
+                app.world().resource::<Editor>().status,
+                "Cannot move the selection outside the world bounds"
+            );
+            assert_eq!(
+                app.world().resource::<Clipboard>().selection,
+                Some(selection)
+            );
+            assert_eq!(
+                (1 ..= 7)
+                    .map(|x| block_at(&app, root, pos(x)))
+                    .collect::<Vec<_>>(),
+                before
+            );
+
+            clipboard_key(&mut app, clipboard, &[KeyCode::ControlLeft, KeyCode::KeyV]);
+            assert!(
+                !app.world().resource::<Clipboard>().is_pasting(),
+                "moving does not populate the clipboard"
+            );
+            drop(app);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn move_rotates_fixed_actors_and_cancel_leaves_the_source_in_place() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::edit::edit::PlaceFixedActor;
+        use bones_cubed::edit::shape::BlockBox;
+        use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation};
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+
+        let (mut app, dir, root) = tool_test_world();
+        let pack: Handle<Pack> = app
+            .world()
+            .resource::<AssetServer>()
+            .load("packs://placement/placement.pack");
+        app.world_mut()
+            .resource_mut::<EditorAssets>()
+            .packs
+            .push(pack);
+        wait(&mut app, "placement pack", |world| {
+            world
+                .resource::<ContentRegistry>()
+                .contains_pack("placement")
+        });
+        app.world_mut()
+            .run_system_once(crate::palette::build_palette)
+            .unwrap();
+        let types = app
+            .world()
+            .resource::<bones_cubed::world::fixed_actor::FixedActorTypes>();
+        let registry = app.world().resource::<ContentRegistry>();
+        let actor = registry
+            .handle(&"<actor:placement:door>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed();
+        let block = types.marker(&actor).unwrap().clone();
+        let anchor = BlockPos::new(1, 1, 1);
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        queue.push(PlaceFixedActor { anchor, block }.with_rotation(FixedActorRotation::Left));
+        finish_edits(&mut app, root);
+        let initial = chunk_at(&app, root, anchor)
+            .get_fixed_actor(anchor.local_pos())
+            .unwrap();
+        let history = app.world().get::<EditQueue>(root).unwrap().history_state();
+
+        let clipboard = app.world_mut().register_system(use_clipboard);
+        app.world_mut().run_system(clipboard).unwrap();
+        app.world_mut().resource_mut::<Clipboard>().selection = Some(BlockBox::single(anchor));
+        clipboard_key(&mut app, clipboard, &[KeyCode::KeyG]);
+        assert!(
+            !app.world().resource::<Clipboard>().is_pasting(),
+            "partial actors cannot be lifted"
+        );
+
+        let selection = BlockBox::from_corners(anchor, BlockPos::new(2, 2, 1));
+        app.world_mut().resource_mut::<Clipboard>().selection = Some(selection);
+        for cancel in [
+            &[KeyCode::Escape][..],
+            &[KeyCode::ControlLeft, KeyCode::KeyZ][..],
+        ] {
+            clipboard_key(&mut app, clipboard, &[KeyCode::KeyG]);
+            clipboard_action(&mut app, clipboard, "x+");
+            clipboard_action(&mut app, clipboard, "rotate-left");
+            clipboard_key(&mut app, clipboard, cancel);
+            assert!(!app.world().resource::<Clipboard>().is_pasting());
+            assert_eq!(
+                app.world().resource::<Clipboard>().selection,
+                Some(selection)
+            );
+            assert_eq!(
+                app.world().get::<EditQueue>(root).unwrap().history_state(),
+                history
+            );
+            assert!(app.world().get::<FixedActor>(initial).is_some());
+        }
+
+        clipboard_key(&mut app, clipboard, &[KeyCode::KeyG]);
+        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+        mouse.press(MouseButton::Left);
+        app.world_mut()
+            .get_mut::<PickableWorld>(root)
+            .unwrap()
+            .hovered = Some(HoveredBlock {
+            pos: BlockPos::new(5, 0, 4),
+            face: BlockFace::Top,
+        });
+        app.world_mut().run_system(clipboard).unwrap();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+        clipboard_action(&mut app, clipboard, "rotate-left");
+        clip_confirm(&mut app, clipboard, root);
+
+        let destination = BlockPos::new(5, 1, 3);
+        let moved = chunk_at(&app, root, destination)
+            .get_fixed_actor(destination.local_pos())
+            .unwrap();
+        assert_eq!(
+            app.world().get::<FixedActor>(moved).unwrap().rotation(),
+            FixedActorRotation::Half
+        );
+        assert_eq!(
+            chunk_at(&app, root, anchor).get_fixed_actor(anchor.local_pos()),
+            None
+        );
+        assert_eq!(
+            app.world().resource::<Clipboard>().selection.unwrap().min(),
+            destination
+        );
+
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        finish_edits(&mut app, root);
+        assert_eq!(
+            chunk_at(&app, root, destination).get_fixed_actor(destination.local_pos()),
+            None
+        );
+        let restored = chunk_at(&app, root, anchor)
+            .get_fixed_actor(anchor.local_pos())
+            .unwrap();
+        assert_eq!(
+            app.world().get::<FixedActor>(restored).unwrap().rotation(),
+            FixedActorRotation::Left
+        );
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
