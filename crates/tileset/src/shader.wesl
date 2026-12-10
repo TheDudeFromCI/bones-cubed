@@ -27,16 +27,34 @@ struct VertexOutput {
     @location(3) color: vec4<f32>,
     @location(4) world_position: vec4<f32>,
     @location(5) @interpolate(flat) instance_index: u32,
+    @location(6) face_darkness: f32,
 }
 
 struct TilesetSurface {
     flags: u32,
     alpha_cutoff: f32,
+    face_shading: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var texture: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var texture_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var<uniform> surface: TilesetSurface;
+
+/// How much each face direction is darkened at face shading strength 1.0:
+/// top faces 0.0, ±X faces 0.1, ±Z faces 0.2 and bottom faces 0.3.
+const FACE_DARKNESS_TOP: f32 = 0.0;
+const FACE_DARKNESS_X: f32 = 0.1;
+const FACE_DARKNESS_Z: f32 = 0.2;
+const FACE_DARKNESS_BOTTOM: f32 = 0.3;
+
+/// The darkness of a face from its untransformed normal. Axis-aligned faces
+/// get their value exactly. Other faces blend the values by the squared normal
+/// components, which sum to 1.
+fn face_darkness(normal: vec3<f32>) -> f32 {
+    let n = normalize(normal);
+    let vertical = select(FACE_DARKNESS_BOTTOM, FACE_DARKNESS_TOP, n.y > 0.0);
+    return dot(n * n, vec3<f32>(FACE_DARKNESS_X, vertical, FACE_DARKNESS_Z));
+}
 
 @vertex
 fn vertex(input: VertexInput) -> VertexOutput {
@@ -50,6 +68,7 @@ fn vertex(input: VertexInput) -> VertexOutput {
     output.uv = input.uv;
     output.layer = input.layer;
     output.color = input.color;
+    output.face_darkness = face_darkness(input.normal);
     output.instance_index = input.instance_index;
     return output;
 }
@@ -70,8 +89,12 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     pbr_input.material.perceptual_roughness = 1.0;
     pbr_input.material.base_color = alpha_discard(surface.flags, surface.alpha_cutoff, base_color);
 
+    // Face shading applies to the lit colour, before fog and other
+    // post-lighting effects.
+    let face_shade = max(1.0 - surface.face_shading * input.face_darkness, 0.0);
     let lit_color = apply_pbr_lighting(pbr_input);
-    let color = main_pass_post_lighting_processing(pbr_input, lit_color);
+    let shaded_color = vec4<f32>(lit_color.rgb * face_shade, lit_color.a);
+    let color = main_pass_post_lighting_processing(pbr_input, shaded_color);
 
 @if(MATERIAL_OIT_ENABLED) {
     @if(BLEND_PREMULTIPLIED_ALPHA)

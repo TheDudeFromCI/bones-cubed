@@ -45,6 +45,7 @@ struct VertexOutput {
 struct TilesetSurface {
     flags: u32,
     alpha_cutoff: f32,
+    face_shading: f32,
 }
 
 @if(DEFAULT_TILESET_MATERIAL && MAY_DISCARD)

@@ -55,6 +55,7 @@ impl AssetLoader for TilesetLoader {
 
         validate_size(layout.size)?;
         validate_tile_count(layout.tiles.len())?;
+        validate_face_shading(layout.face_shading)?;
 
         if settings.names_only {
             let tiles = layout
@@ -108,6 +109,7 @@ impl AssetLoader for TilesetLoader {
         let settings = TilesetMaterialSettings {
             texture: img_handle,
             alpha_mode,
+            face_shading: layout.face_shading,
         };
         let mut fallback = None;
         let material = if let Some(constructor) = self.materials.get(material_name.as_str()) {
@@ -240,7 +242,7 @@ mod tests {
             root.insert_asset_text(
                 Path::new(&format!("sample/tilesets/{name}.tiles")),
                 &format!(
-                    r#"Tileset(name: "{name}", size: 16, alpha_mode: Blend, material: "{material}",
+                    r#"Tileset(name: "{name}", size: 16, alpha_mode: Blend, face_shading: 0.5, material: "{material}",
                     tiles: [(name: "tile", texture: "<texture:sample:tile>")])"#
                 ),
             );
@@ -288,14 +290,19 @@ mod tests {
             let loaded = tilesets.get(handle).unwrap();
             assert_eq!(loaded.material_name(), "default");
             let defaults = app.world().resource::<Assets<DefaultTilesetMaterial>>();
-            assert_eq!(
-                defaults
-                    .get(loaded.material().id().typed())
-                    .unwrap()
-                    .alpha_mode(),
-                AlphaMode::Blend
-            );
+            let default_material = defaults.get(loaded.material().id().typed()).unwrap();
+            assert_eq!(default_material.alpha_mode(), AlphaMode::Blend);
+            assert_eq!(default_material.face_shading(), 0.5);
         }
+    }
+
+    #[test]
+    fn face_shading_must_be_finite_and_not_negative() {
+        assert!(validate_face_shading(0.0).is_ok());
+        assert!(validate_face_shading(2.0).is_ok());
+        assert!(validate_face_shading(-0.1).is_err());
+        assert!(validate_face_shading(f32::NAN).is_err());
+        assert!(validate_face_shading(f32::INFINITY).is_err());
     }
 }
 
@@ -315,6 +322,14 @@ fn validate_size(size: u32) -> Result<(), TilesetLoaderError> {
         return Err(TilesetLoaderError::SizeNotPowerOfTwo(size));
     }
 
+    Ok(())
+}
+
+/// Validates that the face shading strength is finite and not negative.
+fn validate_face_shading(strength: f32) -> Result<(), TilesetLoaderError> {
+    if !strength.is_finite() || strength < 0.0 {
+        return Err(TilesetLoaderError::InvalidFaceShading(strength));
+    }
     Ok(())
 }
 
@@ -519,6 +534,10 @@ pub enum TilesetLoaderError {
     /// The tile size is not a power of two or is larger than the maximum size.
     #[error("Tile size must be a power of two, found {0}")]
     SizeNotPowerOfTwo(u32),
+
+    /// The face shading strength is negative or not finite.
+    #[error("Face shading must be finite and at least 0, found {0}")]
+    InvalidFaceShading(f32),
 
     /// Legacy error for an unregistered material. The loader now falls back
     /// to the default material in this case.
