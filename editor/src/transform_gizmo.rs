@@ -23,6 +23,8 @@ use crate::tools::{UiNodes, pointer_over_ui};
 const PICK_DISTANCE: f32 = 8.0;
 /// The handles' size, as a fraction of their distance from the camera.
 const SCREEN_SCALE: f32 = 0.045;
+/// How much larger the handles on a single block are.
+const BLOCK_SCALE: f32 = 3.0;
 /// Points in each ring.
 const RING_SEGMENTS: usize = 48;
 
@@ -336,7 +338,10 @@ pub(crate) fn update(
     let distance = camera_transform
         .translation()
         .distance(world.transform_point(target.bounds.center()));
-    let size = (distance * SCREEN_SCALE).clamp(0.2, 8.0) / block_length;
+    let mut size = (distance * SCREEN_SCALE).clamp(0.2, 8.0) / block_length;
+    if !target.kind.moves() {
+        size *= BLOCK_SCALE;
+    }
     let layout = Layout::new(target.kind, target.bounds, size);
     let to_world = |point: Vec3| world.transform_point(point);
     let project = |point: Vec3| {

@@ -270,8 +270,10 @@ pub(crate) fn build_palette(
 }
 
 /// How long the pointer rests on an icon before the tooltip shows it
-/// enlarged.
-pub(crate) const ENLARGE_AFTER: Duration = Duration::from_secs(5);
+/// enlarged and hover mode starts.
+pub(crate) const ENLARGE_AFTER: Duration = Duration::from_secs(3);
+/// How long the pointer can stay off the icons before hover mode ends.
+pub(crate) const HOVER_MODE_GRACE: Duration = Duration::from_secs(1);
 
 /// The palette icon under the pointer.
 pub(crate) struct IconHover {
@@ -283,11 +285,46 @@ pub(crate) struct IconHover {
     since: Duration,
 }
 
+/// Whether the tooltip shows icons enlarged.
+///
+/// Hover mode starts once the pointer has rested on one icon for
+/// [`ENLARGE_AFTER`]. While it lasts, every hovered icon shows enlarged at
+/// once. It ends when the pointer has been off the icons for
+/// [`HOVER_MODE_GRACE`].
+#[derive(Default)]
+pub(crate) struct HoverMode {
+    active: bool,
+    /// When the pointer last left the icons, if it is off them.
+    left_at: Option<Duration>,
+}
+
+impl HoverMode {
+    /// Updates the mode from the icon under the pointer (`hover_since`, the
+    /// time the pointer moved onto it) and returns whether it is active.
+    fn update(&mut self, hover_since: Option<Duration>, now: Duration) -> bool {
+        match hover_since {
+            Some(since) => {
+                self.left_at = None;
+                if now.saturating_sub(since) >= ENLARGE_AFTER {
+                    self.active = true;
+                }
+            }
+            None => {
+                let left_at = *self.left_at.get_or_insert(now);
+                if now.saturating_sub(left_at) >= HOVER_MODE_GRACE {
+                    self.active = false;
+                }
+            }
+        }
+        self.active
+    }
+}
+
 /// The tooltip lives outside the scroll pane so the pane cannot clip it.
-/// Once the pointer has rested on an icon for [`ENLARGE_AFTER`], the
-/// tooltip also shows the icon enlarged.
+/// In [`HoverMode`] the tooltip also shows the icon enlarged.
 pub(crate) fn show_tooltip(
     mut hover: Local<Option<IconHover>>,
+    mut mode: Local<HoverMode>,
     mut events: MessageReader<NekoEvent>,
     nodes: Query<(&ComputedNode, &UiGlobalTransform)>,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -334,13 +371,13 @@ pub(crate) fn show_tooltip(
         }
     }
 
+    let enlarged = mode.update(hover.as_ref().map(|hover| hover.since), time.elapsed());
     let tooltip = hover.as_ref().and_then(|hover| {
         let IconHover {
             entity,
             label: name,
             ..
         } = hover;
-        let enlarged = time.elapsed().saturating_sub(hover.since) >= ENLARGE_AFTER;
         let (node, position) = nodes.get(*entity).ok()?;
         let inverse_scale = node.inverse_scale_factor();
         let right = (window.physical_width() as f32 - position.translation.x - node.size().x / 2.0)
@@ -379,6 +416,24 @@ pub(crate) fn show_tooltip(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_mode_starts_after_a_rest_and_ends_after_a_grace() {
+        let secs = Duration::from_secs_f32;
+        let mut mode = HoverMode::default();
+        assert!(!mode.update(Some(secs(0.0)), secs(2.9)));
+        assert!(mode.update(Some(secs(0.0)), secs(3.0)));
+        // Another icon shows enlarged at once.
+        assert!(mode.update(Some(secs(3.5)), secs(3.5)));
+        // A short gap between icons keeps the mode.
+        assert!(mode.update(None, secs(4.0)));
+        assert!(mode.update(None, secs(4.9)));
+        assert!(mode.update(Some(secs(4.95)), secs(4.95)));
+        assert!(mode.update(None, secs(5.0)));
+        assert!(!mode.update(None, secs(6.0)));
+        // A new icon waits for the full rest again.
+        assert!(!mode.update(Some(secs(6.5)), secs(7.0)));
+    }
 
     fn entry(label: &str, pack: &str) -> PaletteEntry {
         PaletteEntry {

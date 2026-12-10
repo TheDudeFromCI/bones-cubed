@@ -108,8 +108,10 @@ loaded packs, grouped by pack. Blocks and fixed actors appear as 3D icons
 rendered from their models and textures, with their south side facing the
 icon camera. Hover over an icon to see its
 display name in a tooltip, or click it to select the entry. Rest the pointer
-on an icon for 5 seconds and the tooltip also shows the icon enlarged. The search box
-filters by name or pack. Empty blocks, such as air, and dynamic actors are
+on an icon for 3 seconds to enter hover mode: the tooltip also shows the
+icon enlarged, and other icons show enlarged as soon as you hover over them.
+Hover mode ends once the pointer has been off the icons for 1 second. The
+search box filters by name or pack. Empty blocks, such as air, and dynamic actors are
 not listed.
 
 The sample house pack lists Brick and five [shape variants](assets.md#generic-blocks).
@@ -210,7 +212,7 @@ direction and offer Y-axis turns. Edits apply immediately as separate undo
 entries. Press **Escape**, click empty space, or switch tools to close the
 panel.
 
-While a block is inspected, rings around it turn it a quarter turn around X
+While a block is inspected, large rings around it turn it a quarter turn around X
 (red), Y (green) or Z (blue), and plates outside the rings mirror it along
 that axis. Hold **Alt** to turn the other way. Only the turns and mirrors its
 rotation mode allows are shown, and a composite shows those of any of its
