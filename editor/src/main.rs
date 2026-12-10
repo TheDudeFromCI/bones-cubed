@@ -5,6 +5,7 @@ mod block_inspector;
 mod chunk_tool;
 mod clipboard;
 mod document;
+mod fly_camera;
 mod ghost;
 mod layer_slice;
 mod new_world;
@@ -119,6 +120,13 @@ fn main() {
                 block_inspector::controls.after(clipboard::use_clipboard),
                 toast::show.after(clipboard::use_clipboard),
             ),
+        )
+        .add_systems(
+            PostUpdate,
+            fly_camera::fly
+                .after(bevy_panorbit_camera::PanOrbitCameraSystemSet)
+                .before(TransformSystems::Propagate)
+                .before(axis_gizmo::update),
         )
         .add_systems(
             PostUpdate,

@@ -169,7 +169,7 @@ impl Clipboard {
         self.paste.is_some() || self.pending_move.is_some()
     }
 
-    fn has_dialog(&self) -> bool {
+    pub(crate) fn has_dialog(&self) -> bool {
         self.export.is_some() || self.import.is_some()
     }
 

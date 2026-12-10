@@ -87,8 +87,10 @@ editor forwards hits on those chunks to the document world before the tools
 and clipboard read them. Tooltip positions are constrained to the render
 target after Bevy lays out the UI and before it computes clipping. Clipboard
 previews reuse world remeshing and actor model building. The editor applies
-translucent materials before tileset references are resolved. Rotate and Edit Block handle
-viewport input after the clipboard resolves its placement state.
+translucent materials before tileset references are resolved. Rotate and
+Edit Block handle viewport input after the clipboard resolves its placement
+state. Keyboard flight translates the camera and its orbit focus in
+`PostUpdate`, after mouse orbit and before transform propagation.
 
 ## Data flow: from a block edit to pixels
 

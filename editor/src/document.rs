@@ -2512,6 +2512,114 @@ mod tests {
     }
 
     #[test]
+    fn flight_moves_the_camera_and_both_orbit_focus_points_at_the_same_speed() {
+        use bevy_panorbit_camera::PanOrbitCamera;
+
+        let (mut app, dir, _) = tool_test_world();
+        let camera = app.world().resource::<Editor>().camera();
+        let transform = *app.world().get::<Transform>(camera).unwrap();
+        let forward = *transform.forward();
+        assert!(forward.y.abs() > 0.1, "the framed camera looks down");
+        let mut orbit = *app.world().get::<PanOrbitCamera>(camera).unwrap();
+        // A mouse pan can still be interpolating when flight starts.
+        orbit.target_focus = orbit.focus + Vec3::new(1.0, 0.0, 2.0);
+        let system = app.world_mut().register_system(crate::fly_camera::fly);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+
+        let travel = |app: &mut App, frames: usize, direction: Vec3| {
+            app.world_mut()
+                .entity_mut(camera)
+                .insert((transform, orbit));
+            for _ in 0 .. frames {
+                app.world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f64(0.5 / frames as f64));
+                app.world_mut().run_system(system).unwrap();
+            }
+            let moved = app.world().get::<Transform>(camera).unwrap();
+            let focused = app.world().get::<PanOrbitCamera>(camera).unwrap();
+            let delta = moved.translation - transform.translation;
+            assert!(delta.length() > 0.0);
+            assert!(delta.normalize().abs_diff_eq(direction, 0.0001));
+            assert!(delta.abs_diff_eq(focused.focus - orbit.focus, 0.0002));
+            assert!(delta.abs_diff_eq(focused.target_focus - orbit.target_focus, 0.0002));
+            assert_eq!(moved.rotation, transform.rotation);
+            delta
+        };
+        let slow_frames = travel(&mut app, 15, forward);
+        let fast_frames = travel(&mut app, 60, forward);
+        assert!(slow_frames.abs_diff_eq(fast_frames, 0.0002));
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::AltLeft);
+        assert!(travel(&mut app, 15, forward).abs_diff_eq(slow_frames * 3.0, 0.0002));
+        for (key, direction) in [
+            (KeyCode::KeyS, -forward),
+            (KeyCode::KeyA, -*transform.right()),
+            (KeyCode::KeyD, *transform.right()),
+            (KeyCode::Space, Vec3::Y),
+            (KeyCode::KeyQ, Vec3::NEG_Y),
+        ] {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            let delta = travel(&mut app, 1, direction);
+            assert!((delta.length() - slow_frames.length()).abs() < 0.0002);
+        }
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn flight_is_ignored_while_typing_using_shortcuts_or_outside_a_document() {
+        use bevy_panorbit_camera::PanOrbitCamera;
+        use neko_maid::NekoFocus;
+
+        let (mut app, dir, _) = tool_test_world();
+        let camera = app.world().resource::<Editor>().camera();
+        let original = *app.world().get::<Transform>(camera).unwrap();
+        let orbit = *app.world().get::<PanOrbitCamera>(camera).unwrap();
+        let system = app.world_mut().register_system(crate::fly_camera::fly);
+        let run = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(40));
+            app.world_mut().run_system(system).unwrap();
+            assert_eq!(*app.world().get::<Transform>(camera).unwrap(), original);
+            assert_eq!(*app.world().get::<PanOrbitCamera>(camera).unwrap(), orbit);
+        };
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        let field = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<NekoFocus>().entity = Some(field);
+        run(&mut app);
+
+        app.world_mut().resource_mut::<NekoFocus>().entity = None;
+        app.world_mut().resource_mut::<Editor>().dialog = Dialog::Recent;
+        run(&mut app);
+
+        app.world_mut().resource_mut::<Editor>().dialog = Dialog::None;
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release(KeyCode::KeyW);
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyS);
+        run(&mut app);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ControlLeft);
+        app.world_mut().resource_mut::<Editor>().active_world = None;
+        run(&mut app);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn opening_a_world_frames_the_chunks_with_blocks() {
         use bevy_panorbit_camera::PanOrbitCamera;
 

@@ -225,6 +225,19 @@ search box has focus.
 and **Down** while the slice is active to move it one block at a time. The
 height is limited to the document bounds when those are set.
 
+## Camera controls
+
+Drag with the right mouse button to pan, drag with the middle button to
+orbit, and scroll to zoom. **W/S** fly forward and backward along the
+direction you are looking, including pitch. **A/D** strafe left and right.
+**Space** rises and **Q** descends along the world's vertical axis.
+
+Flight speed scales with the orbit distance. Hold **Alt** to fly three times
+faster. Flight moves the orbit focus with the camera, so the next mouse
+orbit starts from your new position. Keyboard flight pauses during brush
+drags, while a text field has focus or a modal dialog is open, and when
+there is no open document.
+
 ## Copying and pasting
 
 The selection is outlined in blue. **Escape** clears it.
@@ -259,9 +272,6 @@ time the paste moves, turns or mirrors, and after an undo or redo. Turning a
 paste also turns its block models and fixed actors, including their
 footprints. Mirroring a paste mirrors its block models too, textures
 included; fixed actors only move with their footprints. See [Schematics](schematics.md#rotating-and-mirroring).
-
-Drag with the right mouse button to pan, drag with the middle button to
-orbit, and scroll to zoom.
 
 On Linux the file chooser uses an XDG desktop portal, or Zenity without
 one.

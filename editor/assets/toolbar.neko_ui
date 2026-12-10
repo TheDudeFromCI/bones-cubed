@@ -1046,7 +1046,7 @@ layout div {
         else if $world-open && $tool == "brush" && $tool-mode == "paint"
         then "Click or drag to paint occupied cells  |  Scroll while dragging: height  |  Shift: erase"
         else if $world-open && $tool == "brush"
-        then "Click or drag to edit  |  Scroll while dragging: height  |  Shift: erase  |  Right drag: pan  |  Middle drag: orbit"
+        then "Click or drag: edit  |  Scroll in drag: height  |  Shift: erase  |  WASD: fly  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && ($tool == "slab" || $tool == "ramp" || $tool == "edge" || $tool == "corner" || $tool == "stairs")
         then "Click: place on the face  |  Ctrl+click: resize  |  R / Shift+R / Ctrl+R: turn around Y / X / Z  |  Shift: erase"
         else if $world-open && $tool == "composite"
