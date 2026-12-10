@@ -144,6 +144,23 @@ To place a fixed actor, choose **Place** and click with a region brush.
 Use the turn buttons or press **[** and **]** to turn the actor left or
 right by 90°. The outline shows the footprint the actor will occupy.
 
+### Viewport previews
+
+Select shows a faint blue box with a thicker outline, and keeps it visible
+around the active selection. Erase shows a faint red box with a thicker
+outline. For curved erase brushes, the box shows the bounds and the
+wireframe shows the brush's shape. Spheres have a horizontal ring at each
+block layer, sampled at regular intervals for tall spheres.
+
+Place and the standalone block shape tools show a translucent model at the
+cursor. It follows the orientation and state that the edit will use,
+including eyedropper copies, shape settings, and fixed actor rotation.
+During a brush drag, it follows the cursor cell. The ghost disappears
+during a paste or when the pointer is over the toolbar or palette.
+
+The bottom-left axis gizmo turns as you orbit the camera. Red **X** points
+east, green **Y** points up, and blue **Z** points north.
+
 ### Standalone tools
 
 | Tool | Left click |

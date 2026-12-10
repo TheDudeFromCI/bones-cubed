@@ -92,6 +92,16 @@ impl From<&DefaultTilesetMaterial> for TilesetSurface {
     }
 }
 
+impl DefaultTilesetMaterial {
+    /// Copies the material's texture binding with a different alpha mode.
+    /// A blended mesh can set opacity through its vertex colors.
+    #[must_use]
+    pub fn with_alpha_mode(mut self, alpha_mode: AlphaMode) -> Self {
+        self.alpha_mode = alpha_mode;
+        self
+    }
+}
+
 impl Material for DefaultTilesetMaterial {
     fn vertex_shader() -> ShaderRef {
         DEFAULT_SHADER_PATH.into()

@@ -55,7 +55,7 @@ the registry, block and actor data, and world core APIs.
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
 | `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
-| `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing. |
+| `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing and the wide outline group. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
 | `B3GizmosPlugin`  | Debug wireframes (`gizmos` feature only). |
 

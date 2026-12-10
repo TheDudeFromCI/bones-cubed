@@ -102,10 +102,21 @@ pub trait Shape: Send + Sync + 'static {
     /// [`Self::bounds`].
     fn contains(&self, pos: BlockPos) -> bool;
 
-    /// Draws an outline of the shape in block space. The default draws the
-    /// bounds. `transform` maps block space to world space.
+    /// Draws an outline in the default gizmo group.
     #[cfg(feature = "gizmos")]
     fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
+        self.draw_outline(gizmos, transform, color);
+    }
+
+    /// Draws the outline for any preview group. The default draws the bounds.
+    /// `transform` maps block space to world space.
+    #[cfg(feature = "gizmos")]
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
         crate::gizmos::draw_box(gizmos, transform, self.bounds(), color);
     }
 }
@@ -122,6 +133,16 @@ impl Shape for Box<dyn Shape> {
     #[cfg(feature = "gizmos")]
     fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
         (**self).draw(gizmos, transform, color);
+    }
+
+    #[cfg(feature = "gizmos")]
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
+        (**self).draw_outline(gizmos, transform, color);
     }
 }
 
@@ -202,7 +223,12 @@ impl Shape for Sphere {
     }
 
     #[cfg(feature = "gizmos")]
-    fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
         crate::gizmos::draw_sphere(gizmos, transform, self.0, color);
     }
 }
@@ -226,7 +252,12 @@ impl Shape for Cylinder {
     }
 
     #[cfg(feature = "gizmos")]
-    fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
         crate::gizmos::draw_cylinder(gizmos, transform, self.bounds, self.axis, [1.0, 1.0], color);
     }
 }
@@ -258,7 +289,12 @@ impl Shape for Cone {
     }
 
     #[cfg(feature = "gizmos")]
-    fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
         let ends = if self.tip_positive {
             [1.0, 0.0]
         } else {
@@ -300,6 +336,16 @@ impl<S: Shape> Shape for Hollow<S> {
     fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
         self.shape.draw(gizmos, transform, color);
     }
+
+    #[cfg(feature = "gizmos")]
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
+        self.shape.draw_outline(gizmos, transform, color);
+    }
 }
 
 /// Keeps the blocks of a shape within `thickness` blocks of its sides along X
@@ -327,6 +373,16 @@ impl<S: Shape> Shape for Walls<S> {
     #[cfg(feature = "gizmos")]
     fn draw(&self, gizmos: &mut Gizmos, transform: &GlobalTransform, color: Color) {
         self.shape.draw(gizmos, transform, color);
+    }
+
+    #[cfg(feature = "gizmos")]
+    fn draw_outline(
+        &self,
+        gizmos: &mut dyn crate::gizmos::Outline,
+        transform: &GlobalTransform,
+        color: Color,
+    ) {
+        self.shape.draw_outline(gizmos, transform, color);
     }
 }
 

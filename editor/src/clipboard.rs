@@ -16,7 +16,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
 use bones_cubed::block::asset::Block;
 use bones_cubed::edit::edit::{Edit, EditContext};
-use bones_cubed::edit::gizmos::ShapePreview;
+use bones_cubed::edit::gizmos::{ShapePreview, ThickOutline};
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::edit::shape::{Axis, BlockBox, Cuboid};
 use bones_cubed::edit::writer::EditWriter;
@@ -36,9 +36,9 @@ use neko_maid::prelude::*;
 use rfd::AsyncFileDialog;
 
 use crate::document::Editor;
+use crate::preview_volume::{PreviewVolume, SELECT_COLOR};
 use crate::tools::{UiNodes, pointer_over_ui};
 
-const SELECTION_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
 const PASTE_COLOR: Color = Color::srgb(0.45, 1.0, 0.55);
 
 /// A schematic being lined up before it is pasted.
@@ -558,11 +558,15 @@ fn update_preview(
     let selection = clipboard.selection.filter(|_| clipboard.paste.is_none());
     match (selection, clipboard.selection_outline) {
         (Some(bounds), outline) => {
-            let preview = ShapePreview {
-                world: root,
-                shape: Arc::new(Cuboid(bounds)),
-                color: SELECTION_COLOR,
-            };
+            let preview = (
+                ShapePreview {
+                    world: root,
+                    shape: Arc::new(Cuboid(bounds)),
+                    color: SELECT_COLOR,
+                },
+                ThickOutline,
+                PreviewVolume::Select,
+            );
             match outline {
                 Some(entity) => {
                     commands.entity(entity).insert(preview);

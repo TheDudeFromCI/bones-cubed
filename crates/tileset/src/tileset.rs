@@ -3,7 +3,7 @@ use std::fmt;
 use bevy::prelude::*;
 
 #[cfg(feature = "render")]
-use crate::material::{ShaderTilesetMaterial, TilesetMaterial};
+use crate::material::{DefaultTilesetMaterial, ShaderTilesetMaterial, TilesetMaterial};
 
 /// The tile names and, with rendering enabled, the material of a tileset.
 #[derive(Clone, Asset, TypePath)]
@@ -106,6 +106,17 @@ impl Tileset {
             Some((material, true)) => material,
             _ => &self.material,
         }
+    }
+
+    /// The ordinary textured material, including the fallback of a tileset
+    /// that uses a pack shader.
+    #[cfg(feature = "render")]
+    pub fn default_material(&self) -> Option<Handle<DefaultTilesetMaterial>> {
+        let handle = self
+            .fallback
+            .as_ref()
+            .map_or(&self.material, |(fallback, _)| fallback);
+        handle.clone().try_typed().ok()
     }
 
     /// Get the name of the material type of the tileset.

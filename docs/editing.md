@@ -300,8 +300,14 @@ fn preview(commands: &mut Commands, world: Entity, bounds: BlockBox) -> Entity {
 
 Despawn the entity, or remove the component, to stop drawing. Every default
 shape draws its own outline. A custom shape draws its bounds unless it
-overrides `Shape::draw`, which can use `draw_box`, `draw_sphere` and
-`draw_cylinder` from the same module.
+overrides `Shape::draw_outline`. Its `&mut dyn Outline` draws segments in
+either preview gizmo group. `Shape::draw` also supports custom drawing in
+the default group. Use `draw_box`, `draw_sphere`, or `draw_cylinder` from
+the same module. Spheres show layer cross-sections
+alongside the three great ellipses, sampling up to 32 layers.
+
+Add `bones_cubed::edit::gizmos::ThickOutline` to the preview entity to use
+the dedicated wider line group. Other previews keep the default width.
 
 ## System sets
 

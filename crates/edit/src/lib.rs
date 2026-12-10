@@ -38,10 +38,13 @@ impl Plugin for EditPlugin {
         );
 
         #[cfg(feature = "gizmos")]
-        app.add_systems(
-            PostUpdate,
-            gizmos::draw_previews.after(TransformSystems::Propagate),
-        );
+        {
+            gizmos::configure(app);
+            app.add_systems(
+                PostUpdate,
+                gizmos::draw_previews.after(TransformSystems::Propagate),
+            );
+        }
     }
 }
 

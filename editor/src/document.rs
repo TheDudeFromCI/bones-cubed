@@ -1194,9 +1194,12 @@ mod tests {
     fn sphere_erases_its_cells_and_select_temporarily_uses_cuboid() {
         use bones_cubed::edit::edit::RegionModify;
         use bones_cubed::edit::filter::SingleBlock;
+        use bones_cubed::edit::gizmos::ThickOutline;
         use bones_cubed::edit::shape::{BlockBox, Cuboid};
 
-        use crate::clipboard::Clipboard;
+        use crate::clipboard::{Clipboard, use_clipboard};
+        use crate::ghost::GhostTarget;
+        use crate::preview_volume::PreviewVolume;
         use crate::tools::{Brush, ToolMode, Tools, use_tools};
 
         let (mut app, dir, root) = tool_test_world();
@@ -1216,6 +1219,8 @@ mod tests {
         finish_edits(&mut app, root);
 
         let system = app.world_mut().register_system(use_tools);
+        let clipboard = app.world_mut().register_system(use_clipboard);
+        app.world_mut().run_system(clipboard).unwrap();
         app.world_mut().resource_mut::<Tools>().brush = Brush::Sphere;
         let key = |app: &mut App, key| {
             app.world_mut()
@@ -1230,6 +1235,17 @@ mod tests {
         key(&mut app, KeyCode::KeyE);
         tool_frame(&mut app, system, root, first, Some(true));
         clear_keys(&mut app);
+        let mut previews = app.world_mut().query::<(&PreviewVolume, &ThickOutline)>();
+        assert!(matches!(
+            previews.single(app.world()).unwrap().0,
+            PreviewVolume::Erase
+        ));
+        assert!(
+            app.world_mut()
+                .query::<&GhostTarget>()
+                .single(app.world())
+                .is_err()
+        );
         tool_frame(&mut app, system, root, last, Some(false));
         finish_edits(&mut app, root);
         assert_eq!(block_at(&app, root, center), air);
@@ -1243,6 +1259,14 @@ mod tests {
         tool_frame(&mut app, system, root, last, Some(false));
         assert_eq!(app.world().resource::<Clipboard>().selection, Some(bounds));
         assert_eq!(block_at(&app, root, first), grass);
+        app.world_mut().run_system(clipboard).unwrap();
+        // The live outline and the selected volume both use the thick group.
+        assert_eq!(previews.iter(app.world()).count(), 2);
+        assert!(
+            previews
+                .iter(app.world())
+                .all(|(volume, _)| matches!(volume, PreviewVolume::Select))
+        );
 
         key(&mut app, KeyCode::KeyB);
         tool_frame(&mut app, system, root, first, None);
@@ -1269,6 +1293,7 @@ mod tests {
         use bones_cubed::block::shape::{ShapeProperties, Stairs};
         use bones_cubed::edit::edit::{AddToComposite, SetBlock};
 
+        use crate::ghost::{GhostModel, GhostTarget};
         use crate::palette::{Palette, build_palette};
         use crate::tools::{Tool, Tools, tool_events, use_tools};
 
@@ -1309,6 +1334,14 @@ mod tests {
         app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
         click(&mut app, source);
         assert_eq!(app.world().resource::<Tools>().tool, Tool::Stairs);
+        tool_frame(&mut app, system, root, floor(2), None);
+        let ghost = app
+            .world_mut()
+            .query::<&GhostTarget>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!((ghost.world, ghost.pos), (root, above(2)));
+        assert_eq!(ghost.model, GhostModel::Block(stairs.clone(), state));
         click(&mut app, floor(2));
         assert_eq!(
             block_state_at(&app, root, above(2)),
@@ -2200,6 +2233,7 @@ mod tests {
         use bones_cubed::edit::edit::PlaceFixedActor;
         use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation};
 
+        use crate::ghost::{GhostModel, GhostTarget};
         use crate::palette::{Palette, build_palette};
         use crate::tools::{Tool, Tools, use_tools};
 
@@ -2279,6 +2313,17 @@ mod tests {
         tool_frame(&mut app, system, root, BlockPos::new(1, 2, 1), Some(false));
         assert_eq!(app.world().resource::<Tools>().tool, Tool::Brush);
         let floor = BlockPos::new(5, 0, 1);
+        tool_frame(&mut app, system, root, floor, None);
+        let ghost = app
+            .world_mut()
+            .query::<&GhostTarget>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(ghost.pos, BlockPos::new(5, 1, 1));
+        assert!(matches!(
+            ghost.model,
+            GhostModel::Actor(_, FixedActorRotation::Left)
+        ));
         tool_frame(&mut app, system, root, floor, Some(true));
         tool_frame(&mut app, system, root, floor, Some(false));
         finish_edits(&mut app, root);

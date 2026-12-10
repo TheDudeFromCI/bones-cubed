@@ -127,8 +127,6 @@ pub(crate) fn render_icons(
 }
 
 fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
-    let tileset = block.model().tileset()?.clone();
-    let mut terrain = TerrainMesh::new();
     // Shapes show at a size that reads well as an icon.
     let state = match block.shape_kind() {
         Some(ShapeKind::Slab) => ShapeProperties::Slab(Slab {
@@ -151,13 +149,30 @@ fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
         None => ShapeProperties::Slab(Slab::default()),
     }
     .apply(0);
+    let (mesh, tileset) = block_mesh(block, state)?;
+    Some((mesh, IconMaterial::Tileset(tileset)))
+}
+
+/// The geometry used by the palette and placement ghost. The state's shape,
+/// rotation and mirror bits are interpreted in the same way as world meshing.
+pub(crate) fn block_mesh(block: &Block, state: u16) -> Option<(Mesh, Handle<Tileset>)> {
+    let tileset = block.model().tileset()?.clone();
+    let mut terrain = TerrainMesh::new();
     block
         .model()
         .append_model(state, Culling::empty(), Transform::IDENTITY, &mut terrain);
-    (terrain.tri_count() > 0).then(|| (terrain.into(), IconMaterial::Tileset(tileset)))
+    (terrain.tri_count() > 0).then(|| (terrain.into(), tileset))
 }
 
 fn actor_icon_mesh(model: &BlockbenchModel, meshes: &Assets<Mesh>) -> Option<(Mesh, IconMaterial)> {
+    let (mesh, atlas) = actor_mesh(model, meshes)?;
+    Some((mesh, IconMaterial::ActorAtlas(atlas)))
+}
+
+pub(crate) fn actor_mesh(
+    model: &BlockbenchModel,
+    meshes: &Assets<Mesh>,
+) -> Option<(Mesh, Handle<Image>)> {
     if !model.has_geometry() {
         return None;
     }
@@ -166,5 +181,5 @@ fn actor_icon_mesh(model: &BlockbenchModel, meshes: &Assets<Mesh>) -> Option<(Me
     let mut mesh = meshes.get(model.mesh())?.clone();
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
-    Some((mesh, IconMaterial::ActorAtlas(model.atlas().clone())))
+    Some((mesh, model.atlas().clone()))
 }

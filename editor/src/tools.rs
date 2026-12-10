@@ -21,7 +21,7 @@ use bones_cubed::edit::edit::{
     SetBlock,
 };
 use bones_cubed::edit::filter::SingleBlock;
-use bones_cubed::edit::gizmos::ShapePreview;
+use bones_cubed::edit::gizmos::{ShapePreview, ThickOutline};
 use bones_cubed::edit::queue::{EditEvent, EditId, EditQueue};
 use bones_cubed::edit::shape::{BlockBox, Cone, Cuboid, Cylinder, Hollow, Shape, Sphere, Walls};
 use bones_cubed::edit::writer::EditWriter;
@@ -37,8 +37,10 @@ use neko_maid::prelude::*;
 use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
+use crate::ghost::{GhostModel, GhostTarget};
 use crate::layer_slice::LayerSlice;
 use crate::palette::{Palette, PaletteEntry};
+use crate::preview_volume::{ERASE_COLOR, PreviewVolume, SELECT_COLOR};
 use crate::shape_tools::ShapeSettings;
 
 /// Pixels of a touchpad scroll that make one step of shape height.
@@ -49,9 +51,7 @@ const PIXELS_PER_STEP: f32 = 40.0;
 pub(crate) const FLOOD_RADIUS: i32 = 32;
 
 const PLACE_COLOR: Color = Color::srgb(0.95, 0.95, 0.95);
-const ERASE_COLOR: Color = Color::srgb(1.0, 0.35, 0.3);
 const PICK_COLOR: Color = Color::srgb(1.0, 0.85, 0.3);
-const SELECT_COLOR: Color = Color::srgb(0.35, 0.8, 1.0);
 pub(crate) const INVALID_COLOR: Color = Color::srgb(1.0, 0.1, 0.1);
 const SLICE_EDIT_ERROR: &str = "Cannot edit blocks above Layer Slice";
 
@@ -354,10 +354,6 @@ impl Tools {
         tree.set_var("brush", self.active_brush().name());
         tree.set_var("shape-mode", self.shape_mode.name());
         self.shapes.show(tree);
-        tree.set_var(
-            "actor-angle",
-            format!("{}°", u16::from(self.actor_rotation.turns()) * 90),
-        );
     }
 }
 
@@ -1288,11 +1284,53 @@ pub(crate) fn use_tools(
                 shape,
                 color,
             };
-            match state.preview {
+            let mut entity = match state.preview {
                 Some(entity) => {
-                    commands.entity(entity).insert(preview);
+                    let mut entity = commands.entity(entity);
+                    entity.insert(preview);
+                    entity
                 }
-                None => state.preview = Some(commands.spawn(preview).id()),
+                None => {
+                    let entity = commands.spawn(preview);
+                    state.preview = Some(entity.id());
+                    entity
+                }
+            };
+            let volume = if selecting {
+                Some(PreviewVolume::Select)
+            } else if erase && !invalid {
+                Some(PreviewVolume::Erase)
+            } else {
+                None
+            };
+            if let Some(volume) = volume {
+                entity.insert((ThickOutline, volume));
+            } else {
+                entity.remove::<(ThickOutline, PreviewVolume)>();
+            }
+            let ghost = hovered
+                .filter(|_| !invalid && !hover_invalid)
+                .and_then(|hovered| {
+                    placement_ghost(
+                        &tools,
+                        &palette,
+                        &blocks,
+                        hovered,
+                        state.drag.as_ref(),
+                        mode,
+                        shift,
+                        ctrl,
+                    )
+                })
+                .map(|(pos, model)| GhostTarget {
+                    world: root,
+                    pos,
+                    model,
+                });
+            if let Some(ghost) = ghost {
+                entity.insert(ghost);
+            } else {
+                entity.remove::<GhostTarget>();
             }
         }
         None => {
@@ -1399,6 +1437,30 @@ fn shaped_edit(
             state: tools.shapes.properties(kind).apply(state),
         }));
     }
+    let (entry, state) = shaped_placement(tool, tools, selected, blocks, hovered)?;
+    let block = entry.block.clone();
+    Ok(match tool {
+        Tool::Composite => Box::new(AddToComposite {
+            pos: target(hovered, true),
+            block,
+            state,
+        }),
+        _ => Box::new(SetBlock {
+            pos: target(hovered, false),
+            block,
+            state,
+        }),
+    })
+}
+
+fn shaped_placement<'a>(
+    tool: Tool,
+    tools: &Tools,
+    selected: Option<&'a PaletteEntry>,
+    blocks: &Assets<Block>,
+    hovered: Hover,
+) -> Result<(&'a PaletteEntry, u16), String> {
+    let kind = tool.shape_kind();
     let entry = selected.ok_or("Select a block in the palette first")?;
     if entry.fixed {
         return Err("Fixed actors cannot be shaped or combined".into());
@@ -1428,19 +1490,48 @@ fn shaped_edit(
         (Some(state), None) => state,
         (None, _) => tools.shapes.placement_state(asset, normal),
     };
-    let block = entry.block.clone();
-    Ok(match tool {
-        Tool::Composite => Box::new(AddToComposite {
-            pos: target(hovered, true),
-            block,
-            state,
-        }),
-        _ => Box::new(SetBlock {
-            pos: target(hovered, false),
-            block,
-            state,
-        }),
-    })
+    Ok((entry, state))
+}
+
+fn placement_ghost(
+    tools: &Tools,
+    palette: &Palette,
+    blocks: &Assets<Block>,
+    hovered: Hover,
+    drag: Option<&Drag>,
+    mode: ToolMode,
+    shift: bool,
+    ctrl: bool,
+) -> Option<(BlockPos, GhostModel)> {
+    let pos = target(hovered, false);
+    if tools.tool.shape_kind().is_some() && !shift && !ctrl {
+        let (entry, state) =
+            shaped_placement(tools.tool, tools, palette.selected(), blocks, hovered).ok()?;
+        return Some((pos, GhostModel::Block(entry.block.clone(), state)));
+    }
+    if tools.tool != Tool::Brush || drag.map_or(mode, |drag| drag.mode) != ToolMode::Place {
+        return None;
+    }
+    if !palette.is_swapped()
+        && let Some(Picked::Composite(parts)) = &tools.picked
+    {
+        return Some((pos, GhostModel::Composite(parts.clone())));
+    }
+    let entry = palette.selected()?;
+    if entry.fixed {
+        if tools.active_brush() == Brush::Line || drag.is_some_and(|drag| !drag.is_click()) {
+            return None;
+        }
+        Some((
+            pos,
+            GhostModel::Actor(entry.block.clone(), tools.actor_rotation),
+        ))
+    } else {
+        Some((
+            pos,
+            GhostModel::Block(entry.block.clone(), tools.picked_state(entry).unwrap_or(0)),
+        ))
+    }
 }
 
 /// The block and state at a cell. For a fixed actor, its marker and rotation.

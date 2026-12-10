@@ -56,7 +56,6 @@ var tool = "brush";
 var tool-mode = "place";
 var brush = "cuboid";
 var shape-mode = "fill";
-var actor-angle = "0°";
 var palette-fixed = false;
 
 // The shape block tools. Sizes count from 1: eighths of a block for slabs,
@@ -812,7 +811,6 @@ layout div {
         flip: true;
         on click { emit { name: "actor-rotation", value: "left" }; }
       }
-      with p { class hint; text: $actor-angle; }
       with icon-button {
         compact: true;
         icon: "rotate";

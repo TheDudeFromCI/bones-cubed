@@ -1,12 +1,15 @@
 mod actions;
+mod axis_gizmo;
 mod block_icons;
 mod chunk_tool;
 mod clipboard;
 mod document;
+mod ghost;
 mod layer_slice;
 mod new_world;
 mod options;
 mod palette;
+mod preview_volume;
 mod recent;
 mod save_indicator;
 mod schematic_doc;
@@ -95,7 +98,17 @@ fn main() {
         .init_resource::<layer_slice::LayerSlice>()
         .init_resource::<world_panels::WorldPanels>()
         .add_observer(tools::make_chunks_pickable)
-        .add_systems(Startup, setup)
+        .add_systems(Startup, (setup, axis_gizmo::spawn))
+        .add_systems(
+            Update,
+            (ghost::show_placement, preview_volume::show_volumes).after(clipboard::use_clipboard),
+        )
+        .add_systems(
+            PostUpdate,
+            axis_gizmo::update
+                .after(bevy_panorbit_camera::PanOrbitCameraSystemSet)
+                .before(bevy::ui::UiSystems::Layout),
+        )
         .add_systems(Update, tooltip::register.after(neko_maid::NekoMaidSystems))
         .add_systems(
             PostUpdate,

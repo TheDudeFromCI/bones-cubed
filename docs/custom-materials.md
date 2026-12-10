@@ -42,6 +42,9 @@ See `assets/rainbow/shaders/rainbow.wesl` for the shader and run
 `cargo run --example rainbow_shader` to see it on a block. The same block
 is available in the editor with `--packs assets`.
 
+The editor's placement ghost uses a blended copy of the default textured
+material. A pack shader's ghost uses its textured fallback material.
+
 ## Rust materials
 
 Use a Rust material when a shader needs application-defined uniforms,
