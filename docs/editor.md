@@ -34,6 +34,10 @@ the left holds the tools. The status bar along the bottom shows the latest
 message on the left and the mouse and key controls for the current tool on
 the right.
 
+The keyboard button at the right of the top bar, or **F1**, opens
+**Shortcuts**, a list of every key and mouse control. **Close**, **F1** or
+**Escape** closes it.
+
 New worlds default to `untitled.b3world`. If you omit an extension, the
 editor adds `.b3world`. **Open** also accepts existing `.sqlite`, `.sqlite3`,
 `.db`, and `.world` files. It loads the world and every chunk it has. The
@@ -103,12 +107,29 @@ on the right. The palette lists the blocks and fixed actors of the
 loaded packs, grouped by pack. Blocks and fixed actors appear as 3D icons
 rendered from their models and textures, with their south side facing the
 icon camera. Hover over an icon to see its
-display name in a tooltip, or click it to select the entry. The search box
+display name in a tooltip, or click it to select the entry. Rest the pointer
+on an icon for 5 seconds and the tooltip also shows the icon enlarged. The search box
 filters by name or pack. Empty blocks, such as air, and dynamic actors are
 not listed.
 
 The sample house pack lists Brick and five [shape variants](assets.md#generic-blocks).
 Each variant has its own icon and can be selected and placed like other blocks.
+
+### Bookmarks
+
+**Ctrl+D**, or the bookmark button beside the palette's title, bookmarks the
+selected entry with the state the tools place it with: a picked block's
+orientation and shape, the settings of the chosen block shape tool, a fixed
+actor's turn, or a picked composite. Bookmarks are listed first in the
+palette, under **Bookmarks**, with icons that show their state. Click one to
+select its entry and state again. A picked state switches to **Place** or the
+matching block shape tool, as **Pick** does, and a bookmark with shape tool
+settings switches to that tool. While the selection matches a bookmark, the
+button is highlighted, and **Ctrl+D** removes the bookmark. Bookmarks are not
+shown in a schematic's markers layer.
+
+Bookmarks are kept in `bones-cubed-editor/bookmarks.txt`, beside the recent
+files list. Bookmarks of packs that are not loaded stay in the file.
 
 ### Modes and brushes
 
@@ -189,6 +210,12 @@ direction and offer Y-axis turns. Edits apply immediately as separate undo
 entries. Press **Escape**, click empty space, or switch tools to close the
 panel.
 
+While a block is inspected, rings around it turn it a quarter turn around X
+(red), Y (green) or Z (blue), and plates outside the rings mirror it along
+that axis. Hold **Alt** to turn the other way. Only the turns and mirrors its
+rotation mode allows are shown, and a composite shows those of any of its
+parts. A fixed actor shows the Y ring only.
+
 Each block shape tool shows a panel under the rail while chosen:
 
 | Tool | Settings |
@@ -254,6 +281,23 @@ Click in the world or press **Ctrl+V** to position a carried copy. The panel
 can nudge the preview along X, Y and Z, turn it a quarter turn around its
 center, or mirror it along X, Y or Z. Click another block to position it in
 front of that block.
+
+### Transform handles
+
+While a paste or move is positioned, and around the selection in Select
+mode, handles surround the box: an arrow out of each face, a ring around Y,
+and a mirror plate past each of the +X, +Y and +Z arrows. They are red for X,
+green for Y and blue for Z, draw over the blocks, and turn yellow under the
+pointer.
+
+| Handle | Does |
+| ------ | ---- |
+| Arrow | Drag to move the box along its axis, a block at a time. |
+| Ring | Click to turn the box a quarter turn left, like **Turn left**. Hold **Alt** to turn it right. |
+| Plate | Click to mirror the box along that axis. |
+
+Using a handle of the selection starts a **Move** first. While the pointer
+is on a handle, the tools and clicks that position the paste ignore it.
 
 **Paste Here**, **Move Here**, or **Enter** confirms the position as one
 undoable edit. A move clears the source and overwrites the destination,

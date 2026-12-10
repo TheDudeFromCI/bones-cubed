@@ -43,6 +43,7 @@ use crate::layer_slice::LayerSlice;
 use crate::palette::{Palette, PaletteEntry};
 use crate::preview_volume::{ERASE_COLOR, PreviewVolume, SELECT_COLOR};
 use crate::shape_tools::ShapeSettings;
+use crate::transform_gizmo::TransformGizmo;
 
 /// Pixels of a touchpad scroll that make one step of shape height.
 const PIXELS_PER_STEP: f32 = 40.0;
@@ -911,7 +912,7 @@ pub(crate) fn use_tools(
     mut tools: ResMut<Tools>,
     mut palette: ResMut<Palette>,
     mut clipboard: ResMut<Clipboard>,
-    slice: Res<LayerSlice>,
+    (slice, gizmo): (Res<LayerSlice>, Res<TransformGizmo>),
     (mouse, keys, focus): (
         Res<ButtonInput<MouseButton>>,
         Res<ButtonInput<KeyCode>>,
@@ -1070,7 +1071,8 @@ pub(crate) fn use_tools(
         return;
     }
 
-    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
+    // The pointer on a transform handle is not on the world.
+    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes) || gizmo.captures_pointer();
     // While a paste is lined up, clicks move it instead.
     let hovered = picking
         .hovered

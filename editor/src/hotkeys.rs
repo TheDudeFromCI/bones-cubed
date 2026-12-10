@@ -74,6 +74,16 @@ pub(crate) const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
             ("G", "Move the selection"),
             ("Enter", "Confirm the paste or move"),
             ("Escape or Ctrl+Z", "Cancel the paste or move"),
+            ("Drag an arrow", "Move the selection or paste"),
+            (
+                "Click a ring",
+                "Turn the selection, paste or inspected block",
+            ),
+            ("Alt+click a ring", "Turn the other way"),
+            (
+                "Click a mirror plate",
+                "Mirror the selection, paste or inspected block",
+            ),
         ],
     ),
     (

@@ -918,6 +918,10 @@ mod tests {
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .init_resource::<LayerSlice>()
+        .init_resource::<crate::tools::Tools>()
+        .init_resource::<crate::bookmarks::Bookmarks>()
+        .init_resource::<crate::transform_gizmo::TransformGizmo>()
+        .init_gizmo_group::<crate::transform_gizmo::TransformGizmos>()
         .add_message::<PointerHits>()
         .add_observer(crate::tools::make_chunks_pickable)
         .add_systems(Update, update_document);

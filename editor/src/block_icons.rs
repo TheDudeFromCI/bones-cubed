@@ -16,7 +16,7 @@ use bones_cubed::world::fixed_actor::FixedActorTypes;
 use neko_maid::prelude::*;
 
 use crate::bookmarks::Bookmarks;
-use crate::palette::{Palette, icon_key};
+use crate::palette::{Palette, StatesKey, icon_key};
 
 // The editor world and its lights use Bevy's default layer.
 const ICON_LAYER: usize = 1;
@@ -33,7 +33,7 @@ enum IconKey {
     /// A palette entry's block.
     Entry(AssetId<Block>),
     /// Bookmarked block states.
-    States(Vec<(AssetId<Block>, u16)>),
+    States(StatesKey),
 }
 
 enum IconMaterial {

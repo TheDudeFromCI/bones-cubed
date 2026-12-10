@@ -21,6 +21,7 @@ mod shape_tools;
 mod toast;
 mod tools;
 mod tooltip;
+mod transform_gizmo;
 mod world_panels;
 
 use std::path::Path;
@@ -111,8 +112,13 @@ fn main() {
         .add_message::<toast::Toast>()
         .init_resource::<layer_slice::LayerSlice>()
         .init_resource::<world_panels::WorldPanels>()
+        .init_resource::<transform_gizmo::TransformGizmo>()
+        .init_gizmo_group::<transform_gizmo::TransformGizmos>()
         .add_observer(tools::make_chunks_pickable)
-        .add_systems(Startup, (setup, axis_gizmo::spawn))
+        .add_systems(
+            Startup,
+            (setup, axis_gizmo::spawn, transform_gizmo::configure),
+        )
         .add_systems(
             Update,
             (ghost::show_placement, preview_volume::show_volumes).after(clipboard::use_clipboard),
@@ -171,7 +177,11 @@ fn main() {
                 schematic_doc::show_layer_palette,
                 palette::build_palette,
                 block_icons::render_icons,
-                (tools::tool_events, bookmarks::controls),
+                (
+                    transform_gizmo::update,
+                    tools::tool_events,
+                    bookmarks::controls,
+                ),
                 (tools::use_tools, chunk_tool::use_chunk_tool).chain(),
                 clipboard::use_clipboard,
                 save_indicator::track_saves,

@@ -34,7 +34,8 @@ use crate::document::Editor;
 use crate::ghost::GhostWorld;
 use crate::preview_volume::{PreviewVolume, SELECT_COLOR};
 use crate::toast::Toast;
-use crate::tools::{UiNodes, pointer_over_ui};
+use crate::tools::{Tool, ToolMode, Tools, UiNodes, pointer_over_ui};
+use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo};
 
 const PASTE_COLOR: Color = Color::srgb(0.45, 1.0, 0.55);
 const SOURCE_COLOR: Color = Color::srgb(1.0, 0.66, 0.28);
@@ -281,7 +282,10 @@ pub(crate) fn use_clipboard(
     world_cells: WorldCells,
     (registry, builtin): (Res<ContentRegistry>, Res<BuiltinContent>),
     mut toasts: MessageWriter<Toast>,
+    (mut gizmo, tools): (ResMut<TransformGizmo>, Res<Tools>),
 ) {
+    // Set again below while there is a selection or paste to show them on.
+    gizmo.set_target(None);
     let root = editor.idle_world().filter(|_| !editor.is_busy());
     if clipboard.world != root {
         clipboard.world = root;
@@ -342,7 +346,7 @@ pub(crate) fn use_clipboard(
         clipboard.pending_move = None;
     }
 
-    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
+    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes) || gizmo.captures_pointer();
     let hovered = picking.hovered.filter(|_| !over_ui);
     let air = builtin.air();
     let cursor = hovered.map(|hit| hit.pos.shift(hit.face));
@@ -411,6 +415,12 @@ pub(crate) fn use_clipboard(
                 .into(),
             );
         }
+    }
+    // The selection's handles start a move, then act on it.
+    let gizmo_actions =
+        gizmo.take_actions(|kind| matches!(kind, GizmoKind::Selection | GizmoKind::Paste));
+    if !gizmo_actions.is_empty() && clipboard.paste.is_none() && clipboard.selection.is_some() {
+        actions.push("move-selection".into());
     }
     if let Some(schematic) = loaded {
         let origin = start(&clipboard, BlockPos::default());
@@ -560,6 +570,23 @@ pub(crate) fn use_clipboard(
         }
     }
 
+    if let Some(paste) = &mut clipboard.paste
+        && paste.phase != Phase::Following
+    {
+        let blocks = &world_cells.blocks;
+        for action in gizmo_actions {
+            match action {
+                GizmoAction::Move(step) => paste.origin = BlockPos(*paste.origin + step),
+                GizmoAction::Turn(_, turns) => {
+                    paste.transform(|schematic| schematic.rotated(turns, blocks));
+                }
+                GizmoAction::Mirror(axis) => {
+                    paste.transform(|schematic| schematic.mirrored(axis, blocks));
+                }
+            }
+        }
+    }
+
     // A carried copy follows the cursor until it is positioned.
     if let Some(paste) = &mut clipboard.paste
         && let Some(pos) = cursor
@@ -602,6 +629,23 @@ pub(crate) fn use_clipboard(
         &mut previews,
         &mut commands,
     );
+
+    // Handles on the paste being positioned, or on the selection in Select
+    // mode.
+    let selecting = tools.tool == Tool::Brush && tools.mode == ToolMode::Select;
+    let target = match &clipboard.paste {
+        Some(paste) if paste.phase != Phase::Following => Some((paste.bounds(), GizmoKind::Paste)),
+        Some(_) => None,
+        None if selecting && clipboard.pending_move.is_none() => clipboard
+            .selection
+            .map(|selection| (selection, GizmoKind::Selection)),
+        None => None,
+    };
+    gizmo.set_target(target.map(|(bounds, kind)| GizmoTarget {
+        world: root,
+        bounds,
+        kind,
+    }));
 }
 
 struct PendingMove {

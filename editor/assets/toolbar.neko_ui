@@ -1057,11 +1057,11 @@ layout div {
         else if $world-open && $tool == "rotate-block"
         then "Click: Y  |  Shift: X  |  Ctrl: Z  |  Alt: reverse  |  H: half turn"
         else if $world-open && $tool == "edit-block"
-        then "Click a block to inspect it  |  Esc: close inspector"
+        then "Click a block to inspect it  |  Click a ring: turn  |  Click a plate: mirror  |  Esc: close inspector"
         else if $world-open && $tool == "flood-fill"
         then "Click: fill the connected blocks  |  Shift: fill with air  |  Right drag: pan  |  Middle drag: orbit"
         else if $world-open && $tool == "brush" && $tool-mode == "select"
-        then "Drag to select  |  Scroll: height  |  Ctrl+C: copy  |  G: move  |  Esc: clear"
+        then "Drag to select  |  Scroll: height  |  Arrows, rings, plates: move, turn, mirror  |  Ctrl+C: copy  |  G: move  |  Esc: clear"
         else if $world-open && $tool == "brush" && $tool-mode == "place" && $palette-fixed
         then "Click: place actor  |  [ ]: turn actor  |  Shift: erase"
         else if $world-open && $tool == "brush" && $brush == "line"
@@ -1521,6 +1521,7 @@ layout div {
       with button { class tool; on click { emit { name: "paste-action", value: "mirror-z" }; } with p { text: "Z"; } }
     }
     with p { class hint; text: "Click a block to position the preview"; }
+    with p { class hint; text: "Drag an arrow to move it, or click a ring to turn it or a plate to mirror it"; }
     with p if $moving { class hint; text: "The orange outline marks the source to clear"; }
     with div {
       class row;

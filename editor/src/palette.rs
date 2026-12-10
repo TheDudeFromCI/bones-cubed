@@ -39,7 +39,7 @@ pub(crate) struct Palette {
     pub icons: HashMap<AssetId<Block>, Option<Handle<Image>>>,
     /// Cached captures of bookmarked states that the entries' icons do not
     /// show, by their blocks and states.
-    pub state_icons: HashMap<Vec<(AssetId<Block>, u16)>, Option<Handle<Image>>>,
+    pub state_icons: HashMap<StatesKey, Option<Handle<Image>>>,
     /// Every pack has loaded or failed, and the palette is complete.
     built: bool,
     /// The pack entries and their selection, while other entries are
@@ -192,8 +192,11 @@ impl Palette {
 /// The group the bookmarks are listed in.
 const BOOKMARKS: &str = "Bookmarks";
 
+/// Identifies a capture of block states.
+pub(crate) type StatesKey = Vec<(AssetId<Block>, u16)>;
+
 /// The key of a capture of these block states.
-pub(crate) fn icon_key(parts: &[(Handle<Block>, u16)]) -> Vec<(AssetId<Block>, u16)> {
+pub(crate) fn icon_key(parts: &[(Handle<Block>, u16)]) -> StatesKey {
     parts
         .iter()
         .map(|(block, state)| (block.id(), *state))
