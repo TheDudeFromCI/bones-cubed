@@ -23,8 +23,8 @@ use crate::tools::{UiNodes, pointer_over_ui};
 const PICK_DISTANCE: f32 = 8.0;
 /// The handles' size, as a fraction of their distance from the camera.
 const SCREEN_SCALE: f32 = 0.045;
-/// How much larger the handles on a single block are.
-const BLOCK_SCALE: f32 = 3.0;
+/// The gap, in blocks, between the box and its handles.
+const BUFFER: f32 = 1.0;
 /// Points in each ring.
 const RING_SEGMENTS: usize = 48;
 
@@ -219,13 +219,14 @@ impl Layout {
     /// An arrow's start and end.
     fn arrow(&self, axis: usize, sign: i32) -> (Vec3, Vec3) {
         let direction = unit(axis) * sign as f32;
-        let start = self.center + direction * (self.half[axis] + 0.15 * self.size);
+        let start = self.center + direction * (self.half[axis] + BUFFER);
         (start, start + direction * 1.6 * self.size)
     }
 
     fn ring_radius(&self, axis: usize) -> f32 {
         let (u, v) = across(axis);
-        self.half[u].hypot(self.half[v]) + 0.35 * self.size
+        // Measured from the box's corners, so the ring stays clear of it.
+        self.half[u].hypot(self.half[v]) + BUFFER
     }
 
     /// A ring's points, closed.
@@ -244,12 +245,12 @@ impl Layout {
     fn plate(&self, axis: usize) -> (Vec3, Vec<Vec3>) {
         // Past the arrow, or outside the rings of a block.
         let reach = if self.kind.moves() {
-            self.half[axis] + 2.3 * self.size
+            self.half[axis] + BUFFER + 2.15 * self.size
         } else {
             (0 .. 3)
                 .filter(|ring| self.kind.turns(*ring))
                 .map(|ring| self.ring_radius(ring) + 0.5 * self.size)
-                .fold(self.half[axis] + 0.6 * self.size, f32::max)
+                .fold(self.half[axis] + BUFFER + 0.3 * self.size, f32::max)
         };
         let center = self.center + unit(axis) * reach;
         let (u, v) = across(axis);
@@ -338,10 +339,7 @@ pub(crate) fn update(
     let distance = camera_transform
         .translation()
         .distance(world.transform_point(target.bounds.center()));
-    let mut size = (distance * SCREEN_SCALE).clamp(0.2, 8.0) / block_length;
-    if !target.kind.moves() {
-        size *= BLOCK_SCALE;
-    }
+    let size = (distance * SCREEN_SCALE).clamp(0.2, 8.0) / block_length;
     let layout = Layout::new(target.kind, target.bounds, size);
     let to_world = |point: Vec3| world.transform_point(point);
     let project = |point: Vec3| {
@@ -534,18 +532,19 @@ mod tests {
 
     #[test]
     fn handles_sit_outside_the_box() {
-        let layout = Layout::new(GizmoKind::Paste, cube(), 1.0);
+        // Small handles still keep a block's gap from the box.
+        let layout = Layout::new(GizmoKind::Paste, cube(), 0.1);
         let (start, end) = layout.arrow(0, 1);
-        assert!(start.x > 4.0 && end.x > start.x);
+        assert!(start.x >= 4.0 + BUFFER - 1e-5 && end.x > start.x);
         let (start, end) = layout.arrow(0, -1);
-        assert!(start.x < 0.0 && end.x < start.x);
+        assert!(start.x <= -BUFFER + 1e-5 && end.x < start.x);
         let (center, corners) = layout.plate(1);
         assert!(center.y > end.y.max(2.0));
         assert_eq!(corners.first(), corners.last());
         let ring = layout.ring(1);
         assert_eq!(ring.len(), RING_SEGMENTS + 1);
         let radius = ring[0].distance(layout.center);
-        assert!(radius > layout.half.x.hypot(layout.half.z));
+        assert!(radius >= layout.half.x.hypot(layout.half.z) + BUFFER - 1e-5);
         assert!(
             ring.iter()
                 .all(|point| (point.y - layout.center.y).abs() < 1e-5)

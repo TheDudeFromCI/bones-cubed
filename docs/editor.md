@@ -212,7 +212,7 @@ direction and offer Y-axis turns. Edits apply immediately as separate undo
 entries. Press **Escape**, click empty space, or switch tools to close the
 panel.
 
-While a block is inspected, large rings around it turn it a quarter turn around X
+While a block is inspected, rings around it turn it a quarter turn around X
 (red), Y (green) or Z (blue), and plates outside the rings mirror it along
 that axis. Hold **Alt** to turn the other way. Only the turns and mirrors its
 rotation mode allows are shown, and a composite shows those of any of its
@@ -287,8 +287,9 @@ front of that block.
 ### Transform handles
 
 While a paste or move is positioned, and around the selection in Select
-mode, handles surround the box: an arrow out of each face, a ring around Y,
-and a mirror plate past each of the +X, +Y and +Z arrows. They are red for X,
+mode, handles surround the box, one block clear of it: an arrow out of each
+face, a ring around Y, and a mirror plate past each of the +X, +Y and +Z
+arrows. The handles of an inspected block keep the same gap. They are red for X,
 green for Y and blue for Z, draw over the blocks, and turn yellow under the
 pointer.
 
