@@ -52,6 +52,8 @@ pub(crate) enum Dialog {
     Stats,
     /// The recently opened files.
     Recent,
+    /// The keyboard and mouse shortcuts.
+    Hotkeys,
 }
 
 impl Dialog {
@@ -64,6 +66,7 @@ impl Dialog {
             Dialog::Settings => "settings",
             Dialog::Stats => "stats",
             Dialog::Recent => "recent",
+            Dialog::Hotkeys => "hotkeys",
         }
     }
 }

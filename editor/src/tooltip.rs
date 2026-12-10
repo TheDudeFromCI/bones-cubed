@@ -13,7 +13,15 @@ const TOOLTIP_LAYER: i32 = 100;
 pub(crate) fn register(
     mut commands: Commands,
     nodes: Query<(Entity, &GlobalZIndex, &Children), (With<NekoElement>, Changed<GlobalZIndex>)>,
+    grown: Query<&Children, (With<EditorTooltip>, Changed<Children>)>,
 ) {
+    // Content added later, such as the palette's enlarged icon, must not
+    // take the pointer from the element the tooltip belongs to.
+    for children in &grown {
+        for child in children.iter() {
+            commands.entity(child).insert(Pickable::IGNORE);
+        }
+    }
     for (entity, layer, children) in &nodes {
         if layer.0 != TOOLTIP_LAYER {
             continue;

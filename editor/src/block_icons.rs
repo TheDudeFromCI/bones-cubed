@@ -15,15 +15,25 @@ use bones_cubed::tileset::material::UseTileset;
 use bones_cubed::world::fixed_actor::FixedActorTypes;
 use neko_maid::prelude::*;
 
-use crate::palette::Palette;
+use crate::bookmarks::Bookmarks;
+use crate::palette::{Palette, icon_key};
 
 // The editor world and its lights use Bevy's default layer.
 const ICON_LAYER: usize = 1;
-const ICON_SIZE: u32 = 96;
+/// Large enough for the enlarged popup, which shows the icon at this size.
+pub(crate) const ICON_SIZE: u32 = 160;
 
 pub(crate) struct PendingIcon {
     scene: Entity,
-    block: AssetId<Block>,
+    key: IconKey,
+}
+
+/// What a capture is for.
+enum IconKey {
+    /// A palette entry's block.
+    Entry(AssetId<Block>),
+    /// Bookmarked block states.
+    States(Vec<(AssetId<Block>, u16)>),
 }
 
 enum IconMaterial {
@@ -31,11 +41,13 @@ enum IconMaterial {
     ActorAtlas(Handle<Image>),
 }
 
+#[allow(clippy::too_many_arguments, reason = "Bevy system parameters")]
 pub(crate) fn render_icons(
     mut commands: Commands,
     mut pending: Local<Option<PendingIcon>>,
     mut ready: MessageReader<Neko3dViewReady>,
     mut palette: ResMut<Palette>,
+    bookmarks: Res<Bookmarks>,
     blocks: Res<Assets<Block>>,
     (fixed_types, actors, models): (
         Res<FixedActorTypes>,
@@ -52,8 +64,11 @@ pub(crate) fn render_icons(
         if let Some(icon) = pending.as_ref()
             && result.scene == icon.scene
         {
-            palette.icons.insert(icon.block, Some(result.image.clone()));
-            *pending = None;
+            let image = Some(result.image.clone());
+            match pending.take().unwrap().key {
+                IconKey::Entry(block) => palette.icons.insert(block, image),
+                IconKey::States(key) => palette.state_icons.insert(key, image),
+            };
         }
     }
     if pending.is_some() {
@@ -63,55 +78,89 @@ pub(crate) fn render_icons(
     // NekoMaid releases the temporary scene on completion. Reuse the layer
     // for the next block and keep only the finished texture in the palette.
     // The visible palette can switch between pack blocks and schematic markers.
-    let Some((entry, block)) = palette
+    let entry = palette
         .entries
         .iter()
         .filter(|entry| entry.swatch.is_none() && !palette.icons.contains_key(&entry.block.id()))
-        .find_map(|entry| blocks.get(&entry.block).map(|block| (entry, block)))
-    else {
-        return;
-    };
-    let id = entry.block.id();
-    // Show the south side of the model and frame its posed bounds.
-    let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
-    let geometry = if let Some(actor) = fixed_types.actor(&entry.block) {
-        let Some(model) = actors
-            .get(actor)
-            .and_then(|actor| models.get(actor.model()))
+        .find_map(|entry| blocks.get(&entry.block).map(|block| (entry, block)));
+    let (key, geometry) = if let Some((entry, block)) = entry {
+        let geometry = if let Some(actor) = fixed_types.actor(&entry.block) {
+            let Some(model) = actors
+                .get(actor)
+                .and_then(|actor| models.get(actor.model()))
+            else {
+                return;
+            };
+            actor_icon_mesh(model, &meshes).map(|part| vec![part])
+        } else {
+            block_icon_mesh(block).map(|part| vec![part])
+        };
+        (IconKey::Entry(entry.block.id()), geometry)
+    } else {
+        // Bookmarked states, once their blocks have loaded.
+        let Some(parts) = bookmarks
+            .list
+            .iter()
+            .filter_map(|saved| saved.bookmark.icon_parts())
+            .find(|parts| {
+                !palette.state_icons.contains_key(&icon_key(parts))
+                    && parts.iter().all(|(block, _)| blocks.contains(block))
+            })
         else {
             return;
         };
-        actor_icon_mesh(model, &meshes)
-    } else {
-        block_icon_mesh(block)
+        let geometry = parts
+            .iter()
+            .filter_map(|(block, state)| {
+                let (mesh, tileset) = block_mesh(blocks.get(block)?, *state)?;
+                Some((mesh, IconMaterial::Tileset(tileset)))
+            })
+            .collect::<Vec<_>>();
+        (IconKey::States(icon_key(&parts)), Some(geometry))
     };
-    let Some((mesh, material, bounds)) = geometry
-        .and_then(|(mesh, material)| mesh.get_aabb().map(|bounds| (mesh, material, bounds)))
-    else {
-        palette.icons.insert(id, None);
+    // The bounds of every part.
+    let bounds = geometry.as_ref().and_then(|parts| {
+        parts
+            .iter()
+            .filter_map(|(mesh, _)| mesh.get_aabb())
+            .map(|aabb| {
+                let (center, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+                (center - half, center + half)
+            })
+            .reduce(|(min, max), (other_min, other_max)| (min.min(other_min), max.max(other_max)))
+    });
+    let (Some(parts), Some((min, max))) = (geometry, bounds) else {
+        match key {
+            IconKey::Entry(block) => palette.icons.insert(block, None),
+            IconKey::States(key) => palette.state_icons.insert(key, None),
+        };
         return;
     };
-    let center = pose.transform_point(Vec3::from(bounds.center));
+    // Show the south side of the model and frame its posed bounds.
+    let pose = Transform::from_rotation(Quat::from_rotation_y(PI));
+    let center = pose.transform_point((min + max) / 2.0);
     // Frame the model's bounds with padding, including tall actors and props.
-    let distance = 3.0 * bounds.half_extents.length().max(0.1);
+    let distance = 3.0 * ((max - min) / 2.0).length().max(0.1);
     let direction = Vec3::new(1.0, 0.85, 1.0).normalize();
     let camera =
         Transform::from_translation(center + direction * distance).looking_at(center, Vec3::Y);
 
     let view = Neko3dView::new(&mut images, UVec2::splat(ICON_SIZE), ICON_LAYER);
     let scene = view.spawn_once(&mut commands, camera, |scene| {
-        let mut model = scene.spawn((Mesh3d(meshes.add(mesh)), pose, view.layers()));
-        match material {
-            IconMaterial::Tileset(tileset) => {
-                model.insert(UseTileset(tileset));
-            }
-            IconMaterial::ActorAtlas(atlas) => {
-                model.insert(MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color_texture: Some(atlas),
-                    alpha_mode: AlphaMode::Mask(0.05),
-                    perceptual_roughness: 1.0,
-                    ..default()
-                })));
+        for (mesh, material) in parts {
+            let mut model = scene.spawn((Mesh3d(meshes.add(mesh)), pose, view.layers()));
+            match material {
+                IconMaterial::Tileset(tileset) => {
+                    model.insert(UseTileset(tileset));
+                }
+                IconMaterial::ActorAtlas(atlas) => {
+                    model.insert(MeshMaterial3d(materials.add(StandardMaterial {
+                        base_color_texture: Some(atlas),
+                        alpha_mode: AlphaMode::Mask(0.05),
+                        perceptual_roughness: 1.0,
+                        ..default()
+                    })));
+                }
             }
         }
         scene.spawn((
@@ -123,7 +172,7 @@ pub(crate) fn render_icons(
             view.layers(),
         ));
     });
-    *pending = Some(PendingIcon { scene, block: id });
+    *pending = Some(PendingIcon { scene, key });
 }
 
 fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {

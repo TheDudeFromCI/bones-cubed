@@ -35,6 +35,7 @@ use neko_maid::NekoFocus;
 use neko_maid::prelude::*;
 
 use crate::actions::{FloodFill, Line, MAX_LINE_THICKNESS, flood_bounds};
+use crate::bookmarks::{Bookmark, Bookmarks};
 use crate::clipboard::Clipboard;
 use crate::document::Editor;
 use crate::ghost::{GhostModel, GhostTarget};
@@ -301,6 +302,109 @@ impl Tools {
             Some(Picked::Actor) => self.actor_rotation = FixedActorRotation::None,
             _ => {}
         }
+    }
+
+    /// Picks `state` of `block`, as the Pick tool does: Place, or the
+    /// shape's tool with the state's shape settings.
+    fn pick_state(&mut self, block: AssetId<Block>, state: u16, asset: Option<&Block>) {
+        let shape = asset.and_then(|asset| asset.shape(state));
+        self.picked = Some(Picked::Block {
+            id: block,
+            state,
+            previous_shape: shape.map(|shape| self.shapes.properties(shape.kind())),
+        });
+        self.select_mode(ToolMode::Place);
+        if let Some(properties) = shape {
+            self.shapes.set(properties);
+            self.tool = Tool::for_shape(properties.kind());
+        }
+    }
+
+    /// The selected palette entry and the state the tools place it with,
+    /// to bookmark. `None` without a selection, or in a schematic's markers
+    /// layer.
+    pub(crate) fn bookmark(&self, palette: &Palette, blocks: &Assets<Block>) -> Option<Bookmark> {
+        if palette.is_swapped() {
+            return None;
+        }
+        if let Some(Picked::Composite(parts)) = &self.picked {
+            return Some(Bookmark::Composite(parts.clone()));
+        }
+        let entry = palette.selected()?;
+        if entry.fixed {
+            return Some(Bookmark::Actor {
+                block: entry.block.clone(),
+                rotation: self.actor_rotation,
+            });
+        }
+        let state = self.picked_state(entry);
+        // The shape tools' settings, when the chosen tool shapes this block.
+        let shape = self
+            .tool
+            .shape_kind()
+            .filter(|kind| {
+                state.is_none()
+                    && blocks
+                        .get(&entry.block)
+                        .and_then(Block::shape_kind)
+                        .is_some_and(|block| block == *kind)
+            })
+            .map(|kind| self.shapes.properties(kind));
+        Some(Bookmark::Block {
+            block: entry.block.clone(),
+            state,
+            shape,
+        })
+    }
+
+    /// Selects a bookmark's block and state again. Returns an error if its
+    /// block is no longer in the palette.
+    pub(crate) fn restore(
+        &mut self,
+        bookmark: &Bookmark,
+        palette: &mut Palette,
+        blocks: &Assets<Block>,
+    ) -> Result<(), &'static str> {
+        const MISSING: &str = "The bookmarked block is not in the palette";
+        if palette.is_swapped() {
+            return Err("Bookmarks are not available in the markers layer");
+        }
+        match bookmark {
+            Bookmark::Composite(parts) => {
+                self.clear_pick();
+                self.picked = Some(Picked::Composite(parts.clone()));
+                self.select_mode(ToolMode::Place);
+                palette.selected = None;
+            }
+            Bookmark::Actor { block, rotation } => {
+                palette.select_block(block).ok_or(MISSING)?;
+                self.clear_pick();
+                self.actor_rotation = *rotation;
+                self.picked = Some(Picked::Actor);
+                self.select_mode(ToolMode::Place);
+            }
+            Bookmark::Block {
+                block,
+                state,
+                shape,
+            } => {
+                palette.select_block(block).ok_or(MISSING)?;
+                self.clear_pick();
+                match (state, shape) {
+                    (Some(state), _) => self.pick_state(block.id(), *state, blocks.get(block)),
+                    (None, Some(shape)) => {
+                        self.shapes.set(*shape);
+                        self.tool = Tool::for_shape(shape.kind());
+                    }
+                    (None, None) => {
+                        if self.tool == Tool::Pick || self.tool.shape_kind().is_some() {
+                            self.select_mode(ToolMode::Place);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Makes lines `steps` blocks thicker, or thinner if negative, from 1
@@ -720,7 +824,10 @@ pub(crate) fn tool_events(
         match name {
             "search" => palette.search = value.as_str().unwrap_or_default().to_owned(),
             "palette" => {
-                if let Some(index) = value.as_f64().map(|index| index as usize)
+                if let Some(index) = value
+                    .as_f64()
+                    .filter(|index| *index >= 0.0)
+                    .map(|index| index as usize)
                     && index < palette.entries.len()
                 {
                     palette.select(index);
@@ -739,13 +846,27 @@ pub(crate) fn tool_events(
 pub(crate) fn show_tools(
     tools: Res<Tools>,
     palette: Res<Palette>,
+    bookmarks: Res<Bookmarks>,
+    blocks: Res<Assets<Block>>,
     mut toolbar: Single<&mut NekoUITree>,
 ) {
     if tools.is_changed() {
         tools.show(&mut toolbar);
     }
-    if palette.is_changed() || tools.is_changed() {
-        palette.show(&mut toolbar);
+    if palette.is_changed() || tools.is_changed() || bookmarks.is_changed() {
+        palette.show(&mut toolbar, &bookmarks);
+        let current = tools.bookmark(&palette, &blocks);
+        let selected = current
+            .as_ref()
+            .and_then(|current| bookmarks.position(current));
+        toolbar.set_var("can-bookmark", current.is_some());
+        toolbar.set_var("bookmarked", selected.is_some());
+        toolbar.set_var(
+            "bookmark-selected",
+            selected.map_or(Value::Null, |index| {
+                Value::from(Bookmarks::item_index(index) as f64)
+            }),
+        );
         if matches!(tools.picked, Some(Picked::Composite(_))) && !palette.is_swapped() {
             toolbar.set_var("palette-label", "Composite");
         }
@@ -1172,18 +1293,7 @@ pub(crate) fn use_tools(
                             tools.picked = Some(Picked::Actor);
                             tools.select_mode(ToolMode::Place);
                         } else {
-                            let shape = asset.and_then(|asset| asset.shape(state));
-                            tools.picked = Some(Picked::Block {
-                                id: block.id(),
-                                state,
-                                previous_shape: shape
-                                    .map(|shape| tools.shapes.properties(shape.kind())),
-                            });
-                            tools.select_mode(ToolMode::Place);
-                            if let Some(properties) = shape {
-                                tools.shapes.set(properties);
-                                tools.tool = Tool::for_shape(properties.kind());
-                            }
+                            tools.pick_state(block.id(), state, asset);
                         }
                         editor.status = format!("Picked {name}");
                     } else {
