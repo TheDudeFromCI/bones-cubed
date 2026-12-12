@@ -10,7 +10,7 @@ use bones_cubed::block::asset::Block;
 use bones_cubed::block::rotation::{BlockRotation, RotationAxis, is_mirrored};
 use bones_cubed::edit::edit::{Edit, EditContext};
 use bones_cubed::edit::queue::EditQueue;
-use bones_cubed::edit::shape::BlockBox;
+use bones_cubed::edit::shape::{Axis, BlockBox};
 use bones_cubed::edit::writer::EditWriter;
 use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::{BChunk, Composition};
@@ -27,6 +27,7 @@ use crate::document::Editor;
 use crate::layer_slice::LayerSlice;
 use crate::shape_tools::ShapeSettings;
 use crate::tools::{Tool, Tools, UiNodes, pointer_over_ui};
+use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo};
 
 #[derive(Resource, Default)]
 pub(crate) struct Inspector {
@@ -288,6 +289,7 @@ pub(crate) fn controls(
     mut worlds: Query<(&BWorld, &PickableWorld, &mut EditQueue)>,
     cells: InspectorCells,
     mut toolbar: Option<Single<&mut NekoUITree>>,
+    mut gizmo: ResMut<TransformGizmo>,
 ) {
     let root = editor.edit_world().filter(|_| !editor.is_busy());
     if root != inspector.world {
@@ -306,9 +308,7 @@ pub(crate) fn controls(
     };
     let Some((world, pick, mut queue)) =
         root.and_then(|root| worlds.get_mut(root).ok()).filter(|_| {
-            matches!(tools.tool, Tool::Rotate | Tool::EditBlock)
-                && !clipboard.is_pasting()
-                && root == editor.idle_world()
+            tools.tool == Tool::EditBlock && !clipboard.is_pasting() && root == editor.idle_world()
         })
     else {
         inspector.close();
@@ -321,43 +321,12 @@ pub(crate) fn controls(
     if focus.entity.is_none() && keys.just_pressed(KeyCode::Escape) {
         inspector.close();
     }
-    if mouse.just_pressed(MouseButton::Left) && !pointer_over_ui(hover_map.as_deref(), &nodes) {
+    if mouse.just_pressed(MouseButton::Left)
+        && !pointer_over_ui(hover_map.as_deref(), &nodes)
+        && !gizmo.captures_pointer()
+    {
         let hit = pick.hovered.filter(|hit| !outside_slice(hit.pos.y));
-        if tools.tool == Tool::Rotate && queue.is_idle() {
-            if let Some(hit) = hit {
-                let axis = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-                    RotationAxis::X
-                } else if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-                    RotationAxis::Z
-                } else {
-                    RotationAxis::Y
-                };
-                let turns = if keys.pressed(KeyCode::KeyH) {
-                    2
-                } else if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
-                    -1
-                } else {
-                    1
-                };
-                match cells.at(world, hit.pos) {
-                    Some(Cell::Block(_)) => {
-                        inspector.rotate(&mut queue, Turn::Block(hit.pos, axis, turns))
-                    }
-                    Some(Cell::Actor(actor)) if axis == RotationAxis::Y => {
-                        rotate_actor(
-                            &mut inspector,
-                            &mut queue,
-                            &mut editor,
-                            actor,
-                            -turns,
-                            outside_slice,
-                        );
-                    }
-                    Some(Cell::Actor(_)) => editor.status = "Fixed actors turn around Y".into(),
-                    None => {}
-                }
-            }
-        } else if tools.tool == Tool::EditBlock {
+        if tools.tool == Tool::EditBlock {
             inspector.part = 0;
             inspector.pos = hit.and_then(|hit| match cells.at(world, hit.pos)? {
                 Cell::Block(_) => Some(hit.pos),
@@ -429,11 +398,105 @@ pub(crate) fn controls(
                 Cell::Actor(_) => {}
             }
         }
+
+        // The rings and mirror plates around the block.
+        for action in gizmo.take_actions(|kind| matches!(kind, GizmoKind::Block { .. })) {
+            if !queue.is_idle() {
+                continue;
+            }
+            match (action, &cell) {
+                (GizmoAction::Turn(axis, turns), Cell::Block(_)) => {
+                    inspector.rotate(&mut queue, Turn::Block(pos, axis, turns));
+                }
+                (GizmoAction::Turn(RotationAxis::Y, turns), Cell::Actor(_)) => {
+                    if let Some(Cell::Actor(actor)) = cells.at(world, pos) {
+                        rotate_actor(
+                            &mut inspector,
+                            &mut queue,
+                            &mut editor,
+                            actor,
+                            -turns,
+                            outside_slice,
+                        );
+                    }
+                }
+                (GizmoAction::Mirror(axis), Cell::Block(parts)) => {
+                    let normal = match axis {
+                        Axis::X => RotationAxis::X,
+                        Axis::Y => RotationAxis::Y,
+                        Axis::Z => RotationAxis::Z,
+                    };
+                    let after: Composition = parts
+                        .iter()
+                        .map(|(handle, state)| {
+                            let state = cells
+                                .blocks
+                                .get(handle)
+                                .map_or(*state, |block| block.mirror(*state, normal));
+                            (handle.clone(), state)
+                        })
+                        .collect();
+                    if after == *parts {
+                        editor.status = "This block cannot be mirrored that way".into();
+                    } else {
+                        queue.push(ChangeParts {
+                            pos,
+                            before: parts.clone(),
+                            after,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(root) = root {
+            let (bounds, kind) = gizmo_target(&cells.blocks, pos, &cell);
+            gizmo.set_target(Some(GizmoTarget {
+                world: root,
+                bounds,
+                kind,
+            }));
+        }
         show(cells.view(pos, &cell, inspector.part));
     } else {
         inspector.close();
         events.clear();
         show(Value::Null);
+    }
+}
+
+/// The box and handles of the inspected cell: rings for the axes a block
+/// turns around and plates for the axes it mirrors along. Fixed actors turn
+/// around Y and do not mirror.
+fn gizmo_target(blocks: &Assets<Block>, pos: BlockPos, cell: &Cell) -> (BlockBox, GizmoKind) {
+    const AXES: [RotationAxis; 3] = [RotationAxis::X, RotationAxis::Y, RotationAxis::Z];
+    match cell {
+        Cell::Block(parts) => {
+            let any = |changes: &dyn Fn(&Block, u16, RotationAxis) -> bool| {
+                AXES.map(|axis| {
+                    parts.iter().any(|(handle, state)| {
+                        blocks
+                            .get(handle)
+                            .is_some_and(|block| changes(block, *state, axis))
+                    })
+                })
+            };
+            let kind = GizmoKind::Block {
+                turn: any(&|block, state, axis| block.rotate_around(state, axis) != state),
+                mirror: any(&|block, state, axis| block.mirror(state, axis) != state),
+            };
+            (BlockBox::single(pos), kind)
+        }
+        Cell::Actor(actor) => {
+            let kind = GizmoKind::Block {
+                turn: [false, true, false],
+                mirror: [false; 3],
+            };
+            let bounds = actor
+                .bounds(actor.rotation)
+                .unwrap_or_else(|| BlockBox::single(pos));
+            (bounds, kind)
+        }
     }
 }
 

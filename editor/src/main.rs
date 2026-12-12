@@ -2,11 +2,13 @@ mod actions;
 mod axis_gizmo;
 mod block_icons;
 mod block_inspector;
+mod bookmarks;
 mod chunk_tool;
 mod clipboard;
 mod document;
 mod fly_camera;
 mod ghost;
+mod hotkeys;
 mod layer_slice;
 mod new_world;
 mod options;
@@ -19,6 +21,7 @@ mod shape_tools;
 mod toast;
 mod tools;
 mod tooltip;
+mod transform_gizmo;
 mod world_panels;
 
 use std::path::Path;
@@ -99,13 +102,23 @@ fn main() {
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
         .init_resource::<tools::Tools>()
+        .insert_resource(
+            bookmarks::default_file()
+                .map(bookmarks::Bookmarks::load)
+                .unwrap_or_default(),
+        )
         .init_resource::<block_inspector::Inspector>()
         .init_resource::<clipboard::Clipboard>()
         .add_message::<toast::Toast>()
         .init_resource::<layer_slice::LayerSlice>()
         .init_resource::<world_panels::WorldPanels>()
+        .init_resource::<transform_gizmo::TransformGizmo>()
+        .init_gizmo_group::<transform_gizmo::TransformGizmos>()
         .add_observer(tools::make_chunks_pickable)
-        .add_systems(Startup, (setup, axis_gizmo::spawn))
+        .add_systems(
+            Startup,
+            (setup, axis_gizmo::spawn, transform_gizmo::configure),
+        )
         .add_systems(
             Update,
             (ghost::show_placement, preview_volume::show_volumes).after(clipboard::use_clipboard),
@@ -134,6 +147,13 @@ fn main() {
                 .after(bevy_panorbit_camera::PanOrbitCameraSystemSet)
                 .before(bevy::ui::UiSystems::Layout),
         )
+        .add_systems(
+            Update,
+            hotkeys::hotkey_dialog
+                .after(clipboard::use_clipboard)
+                .after(block_inspector::controls)
+                .before(update_toolbar),
+        )
         .add_systems(Update, tooltip::register.after(neko_maid::NekoMaidSystems))
         .add_systems(
             PostUpdate,
@@ -157,7 +177,11 @@ fn main() {
                 schematic_doc::show_layer_palette,
                 palette::build_palette,
                 block_icons::render_icons,
-                tools::tool_events,
+                (
+                    transform_gizmo::update,
+                    tools::tool_events,
+                    bookmarks::controls,
+                ),
                 (tools::use_tools, chunk_tool::use_chunk_tool).chain(),
                 clipboard::use_clipboard,
                 save_indicator::track_saves,
@@ -402,6 +426,7 @@ mod tests {
                 vec![("unlisted-packs", Value::from("terrain"))],
             ),
             ("unsaved", vec![]),
+            ("hotkeys", vec![("hotkeys", hotkeys::hotkeys_value())]),
             (
                 "settings",
                 vec![("settings-error", Value::from("invalid size"))],
@@ -500,6 +525,50 @@ mod tests {
             ],
         );
         assert!(open > closed, "the tools and palette show");
+        let tip = |image: Value| {
+            Value::dict([
+                ("label", Value::from("Grass")),
+                ("image", image),
+                ("image-size", Value::from(Val::Px(160.0))),
+                ("max-width", Value::from(Val::Px(220.0))),
+                ("right", Value::from(Val::Px(8.0))),
+                ("bottom", Value::from(Val::Px(8.0))),
+            ])
+        };
+        let small = set(&mut app, vec![("palette-tooltip", tip(Value::Null))]);
+        assert!(small > open, "the palette tooltip shows");
+        let large = set(
+            &mut app,
+            vec![("palette-tooltip", tip(Value::from(icon.clone())))],
+        );
+        assert_eq!(large, small + 1, "the tooltip shows the enlarged icon");
+        // NekoMaid's pointer ignores the tooltip and what is in it, so a
+        // tooltip pushed over its icon does not end the hover.
+        app.update();
+        let tips: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<tooltip::EditorTooltip>>()
+            .iter(app.world())
+            .collect();
+        for tip in tips {
+            let mut inside = vec![tip];
+            let mut index = 0;
+            while index < inside.len() {
+                if let Some(children) = app.world().get::<Children>(inside[index]) {
+                    inside.extend(children.iter());
+                }
+                index += 1;
+            }
+            for entity in inside {
+                assert!(
+                    app.world()
+                        .get::<bevy::ui::RelativeCursorPosition>(entity)
+                        .is_none(),
+                    "a tooltip takes the pointer"
+                );
+            }
+        }
+        assert_eq!(set(&mut app, vec![("palette-tooltip", Value::Null)]), open);
         let warning = set(
             &mut app,
             vec![
@@ -544,13 +613,8 @@ mod tests {
         assert_eq!(shape, open, "region brushes share the fill settings");
         let select = set(&mut app, vec![("tool-mode", Value::from("select"))]);
         assert!(select < shape, "selection hides the fill settings");
-        let standalone = set(&mut app, vec![("tool", Value::from("composite"))]);
-        for tool in ["slab", "ramp", "edge", "corner", "stairs"] {
-            let shown = set(&mut app, vec![("tool", Value::from(tool))]);
-            assert!(shown > standalone, "the {tool} tool shows its settings");
-        }
         let combine = set(&mut app, vec![("tool", Value::from("composite"))]);
-        assert_eq!(combine, standalone, "the composite tool has no settings");
+        assert!(combine < shape, "the composite tool has no fill settings");
         set(
             &mut app,
             vec![

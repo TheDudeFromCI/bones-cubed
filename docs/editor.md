@@ -34,6 +34,10 @@ the left holds the tools. The status bar along the bottom shows the latest
 message on the left and the mouse and key controls for the current tool on
 the right.
 
+The keyboard button at the right of the top bar, or **F1**, opens
+**Shortcuts**, a list of every key and mouse control. **Close**, **F1** or
+**Escape** closes it.
+
 New worlds default to `untitled.b3world`. If you omit an extension, the
 editor adds `.b3world`. **Open** also accepts existing `.sqlite`, `.sqlite3`,
 `.db`, and `.world` files. It loads the world and every chunk it has. The
@@ -103,18 +107,36 @@ on the right. The palette lists the blocks and fixed actors of the
 loaded packs, grouped by pack. Blocks and fixed actors appear as 3D icons
 rendered from their models and textures, with their south side facing the
 icon camera. Hover over an icon to see its
-display name in a tooltip, or click it to select the entry. The search box
-filters by name or pack. Empty blocks, such as air, and dynamic actors are
+display name in a tooltip, or click it to select the entry. Rest the pointer
+on an icon for 1.5 seconds to enter hover mode: the tooltip also shows the
+icon enlarged, and other icons show enlarged as soon as you hover over them.
+Hover mode ends once the pointer has been off the icons for 1 second. The
+search box filters by name or pack. Empty blocks, such as air, and dynamic actors are
 not listed.
 
 The sample house pack lists Brick and five [shape variants](assets.md#generic-blocks).
 Each variant has its own icon and can be selected and placed like other blocks.
 
+### Bookmarks
+
+**Ctrl+D**, or the bookmark button beside the palette's title, bookmarks the
+selected entry with the state the tools place it with: a picked block's
+orientation and shape, a fixed actor's turn, or a picked composite.
+Bookmarks are listed first in the palette, under **Bookmarks**, with icons
+that show their state. Click one to select its entry and state again. A
+picked state switches to **Place**, as **Pick** does. While the selection
+matches a bookmark, the button is highlighted, and **Ctrl+D** removes the
+bookmark. Bookmarks are not shown in a schematic's markers layer.
+
+Bookmarks are kept in `bones-cubed-editor/bookmarks.txt`, beside the recent
+files list. Bookmarks of packs that are not loaded stay in the file.
+
 ### Modes and brushes
 
-Choose an action under **Mode** and a brush under **Shape**. Changing one
-keeps the other. For example, drag a **Sphere** in **Place** to fill it,
-then switch to **Erase** to clear a sphere with the same brush.
+The rail has three groups: **Mode**, **Shape** and **Tool**. Choose an
+action under **Mode** and a brush under **Shape**. Changing one keeps the
+other. For example, drag a **Sphere** in **Place** to fill it, then switch
+to **Erase** to clear a sphere with the same brush.
 
 | Mode | Key | What it does |
 | ---- | --- | ------------ |
@@ -122,17 +144,19 @@ then switch to **Erase** to clear a sphere with the same brush.
 | **Erase** | **E** | Clears the brush. A single click with a region brush can also remove a fixed actor. |
 | **Paint** | **P** | Replaces occupied cells with the selected block, preserving each cell's orientation when the replacement supports it. Air and fixed actors stay as they are. |
 | **Select** | **M** | Selects the box between the dragged endpoints. Select uses Cuboid and disables the other brushes. Your previous brush returns when you switch modes. |
+| **Composite** | | Adds the selected block to the hovered cell. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
 
 **Cuboid** edits one cell with a click or a box with a drag. **Sphere**,
 **Cylinder**, and **Cone** fit inside the dragged box. Cylinders and cones
-stand upright, with the cone's tip at the top. The fill options for these
-brushes are **Filled**, **Hollow** (a one-block-thick surface), and **Walls
-only** (one-block-thick sides, open at the top and bottom).
+stand upright, with the cone's tip at the top. Below a line under the
+brushes, the fill options for these brushes are **Filled**, **Hollow** (a
+one-block-thick surface), and **Walls only** (one-block-thick sides, open at
+the top and bottom).
 
 While dragging a region, scroll up to raise its top by one block per step.
 Scrolling down lowers the top back to the dragged area, then lowers the
 bottom. The camera zoom pauses during a drag, and the status bar shows the
-region's size.
+region's size as it changes.
 
 With **Line**, drag between two endpoints to draw. **[** and **]** change
 the thickness from 1 to 16 blocks. Scroll to raise or lower the far end, or
@@ -152,55 +176,52 @@ outline. For curved erase brushes, the box shows the bounds and the
 wireframe shows the brush's shape. Spheres have a horizontal ring at each
 block layer, sampled at regular intervals for tall spheres.
 
-Place and the standalone block shape tools show a translucent model at the
-cursor. It follows the orientation and state that the edit will use,
-including eyedropper copies, shape settings, and fixed actor rotation.
+Place and Composite show a translucent model at the cursor: Place in front
+of the hovered face, and Composite inside the hovered cell, where the block
+is added. It follows the orientation and state that the edit will use,
+including eyedropper copies and fixed actor rotation.
 During a brush drag, it follows the cursor cell. The ghost disappears
 during a paste or when the pointer is over the toolbar or palette.
 
 The bottom-left axis gizmo turns as you orbit the camera. Red **X** points
 east, green **Y** points up, and blue **Z** points north.
 
-### Standalone tools
+### Tools
 
 | Tool | Left click |
 | ---- | ---------- |
-| **Pick** | Copies the hovered block, including its orientation and shape settings. It also copies fixed actor orientation and every part of a composite. Picking switches to **Place** or the matching block shape tool. Selecting a palette entry by hand clears the copied state. |
+| **Pick** | Copies the hovered block, including its orientation and shape. It also copies fixed actor orientation and every part of a composite. Picking switches to **Place**. Selecting a palette entry by hand clears the copied state. |
+| **Edit block** | Click a placed block or fixed actor to inspect its state and edit it in place. |
 | **Flood fill** | Replaces the clicked block and matching blocks connected by a face. A selection bounds the fill. Outside a selection, it reaches at most 32 blocks from the click along each axis. It stops at fixed actors and leaves unloaded chunks alone. |
 | **Chunk** | Outlines the world’s chunks. Click a chunk face to add a neighbouring 16×16×16 chunk. Hold Shift to preview the hovered chunk in red and click to remove it. The preview is yellow when world settings block placement. Available for SQLite worlds. |
-| **Slab**, **Ramp**, **Edge**, **Corner**, **Stairs** | Places the selected block against the hovered face with the tool's settings. Select a matching [block model](assets.md#shapes). Ctrl+click an existing block of that shape to apply the settings in place. |
-| **Composite** | Adds the selected block, with the current shape sizes, to the hovered cell. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
-| **Rotate block** | Click a placed block or fixed actor to turn it in place. |
-| **Edit block** | Click a placed block or fixed actor to inspect its state and edit it in place. |
 
-With **Rotate block**, click to turn a quarter turn around Y, hold **Shift**
-for X or **Ctrl** for Z, hold **Alt** to reverse direction, or hold **H** for
-a half turn. Composite parts turn according to their own rotation modes.
-Fixed actors turn around Y. Their anchor stays at the same minimum corner.
-A quarter turn that expands their footprint needs free cells, and a half
-turn keeps the footprint. Each successful turn is one undoable edit.
+A **middle click** picks the hovered block like **Pick** without changing
+the tool or mode. A middle drag still orbits the camera.
+
+To place a shaped block, select its [shape variant](assets.md#shapes) in the
+palette, place it, then reshape and turn it with **Edit block**.
 
 **Edit block** shows the block's name, pack, facing and local up direction.
-Cycle its orientations with the turn buttons. Shape blocks offer the same
-size and profile controls as the placement tools. Select a composite part
+Cycle its orientations with the turn buttons. Shape blocks offer size and
+profile controls for their shape. Select a composite part
 to change it independently, or use **Remove** beside that part. The last
 remaining part becomes an ordinary block. Fixed actors show their facing
 direction and offer Y-axis turns. Edits apply immediately as separate undo
 entries. Press **Escape**, click empty space, or switch tools to close the
 panel.
 
-Each block shape tool shows a panel under the rail while chosen:
+While a block is inspected, rings around it turn it a quarter turn around X
+(red), Y (green) or Z (blue), and plates outside the rings mirror it along
+that axis. The arrowheads on each ring show which way a click turns. Hold
+**Alt** to turn the other way; the arrowheads flip while it is held. Only the
+turns and mirrors its rotation mode allows are shown, and a composite shows
+those of any of its parts. Composite parts turn according to their own
+rotation modes. A fixed actor shows the Y ring only. Its anchor stays at the
+same minimum corner, and a quarter turn that expands its footprint needs
+free cells. Each turn or mirror is one undoable edit.
 
-| Tool | Settings |
-| ---- | -------- |
-| **Slab** | Height in eighths of a block (1–8), and **Centered**, which centres the slab instead of resting it on the face. |
-| **Ramp** | Start height (0–7) and end height (1–8) in eighths, at the south and north faces. **Profile** picks whether **Size** (1–8 eighths) sets the ramp's thickness under the slope or its width. |
-| **Edge** | Thickness in sixteenths (1–16), **Face**, which moves it to the middle of a face, and **Center**, which moves it to the middle of the block. |
-| **Corner** | Thickness in sixteenths (1–16), and **Edge**, **Face** and **Center**, which move it to the middle of an edge, a face or the block. |
-| **Stairs** | Step count (2, 3, 4 or 6), and **Inner** or **Outer** for corner stairs. |
-
-The block shape tools orient palette selections away from the clicked face
-when the block's rotation mode allows it. Picked blocks keep their copied
+Composite orients a palette selection away from the clicked face when the
+block's rotation mode allows it. Picked blocks keep their copied
 orientation. With the placement tools, **R** turns the block under the pointer
 a quarter turn around Y,
 **Shift+R** around X and
@@ -208,8 +229,8 @@ a quarter turn around Y,
 composite block turns all its parts.
 
 Hold **Shift** when starting a Place or Paint gesture to use Erase with
-the same brush. Shift also erases with the standalone block shape tools and
-Composite, and fills with air with Flood fill. The outline shows what a click
+the same brush. Shift also erases with Composite, and fills with air with
+Flood fill. The outline shows what a click
 or drag changes. White marks placement and painting, red marks erasure,
 yellow marks picking, and blue marks selection. **Escape** cancels a drag.
 Changing tools, modes, or brushes also ends line continuation.
@@ -255,6 +276,29 @@ can nudge the preview along X, Y and Z, turn it a quarter turn around its
 center, or mirror it along X, Y or Z. Click another block to position it in
 front of that block.
 
+### Transform handles
+
+While a paste or move is positioned, and around the selection in Select
+mode, handles surround the box, one block clear of it: an arrow out of each
+face, a ring around each axis, and a mirror plate past each of the +X, +Y
+and +Z arrows. The handles of an inspected block keep the same gap. They are
+red for X, green for Y and blue for Z, draw over the blocks, and turn yellow
+under the pointer. Each ring is drawn as three arcs whose arrowheads show
+which way a click turns.
+
+| Handle | Does |
+| ------ | ---- |
+| Arrow | Drag to move the box along its axis, a block at a time. |
+| Ring | Click to turn the box a quarter turn around the ring's axis, the way its arrowheads point. Hold **Alt** to turn it the other way. A box with fixed actors only turns around Y. |
+| Plate | Click to mirror the box along that axis. |
+
+The selection's handles change the world at once: a ring or plate click
+moves the selected blocks as one undoable edit, and an arrow drag moves them
+as one edit when you let go, with a preview while dragging. The selection
+follows the blocks. Nothing is copied. On a paste or a move started with
+**G**, the handles only position the preview. While the pointer is on a
+handle, the tools and clicks that position the paste ignore it.
+
 **Paste Here**, **Move Here**, or **Enter** confirms the position as one
 undoable edit. A move clears the source and overwrites the destination,
 including the selection's air cells. Overlapping moves use the original
@@ -270,7 +314,7 @@ the preview cell is empty, so the world shows through. Every other cell
 shows the block the paste writes. The preview is worked out again each
 time the paste moves, turns or mirrors, and after an undo or redo. Turning a
 paste also turns its block models and fixed actors, including their
-footprints. Mirroring a paste mirrors its block models too, textures
+footprints. Fixed actors only turn around Y. Mirroring a paste mirrors its block models too, textures
 included; fixed actors only move with their footprints. See [Schematics](schematics.md#rotating-and-mirroring).
 
 On Linux the file chooser uses an XDG desktop portal, or Zenity without

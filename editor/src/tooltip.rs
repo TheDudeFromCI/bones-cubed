@@ -1,6 +1,11 @@
 use bevy::picking::Pickable;
 use bevy::prelude::*;
-use bevy::ui::{ComputedUiRenderTargetInfo, GlobalZIndex, UiGlobalTransform};
+use bevy::ui::{
+    ComputedUiRenderTargetInfo,
+    GlobalZIndex,
+    RelativeCursorPosition,
+    UiGlobalTransform,
+};
 use neko_maid::prelude::NekoElement;
 
 #[derive(Component)]
@@ -10,20 +15,41 @@ pub(crate) struct EditorTooltip;
 // an element's style classes to Rust.
 const TOOLTIP_LAYER: i32 = 100;
 
+/// Marks tooltips and keeps them, and everything in them, from taking the
+/// pointer from the element they belong to. NekoMaid finds the element
+/// under the pointer among those with a `RelativeCursorPosition`, ignoring
+/// `Pickable`, so both are needed. Content added later, such as the
+/// palette's enlarged icon, is covered too.
 pub(crate) fn register(
     mut commands: Commands,
-    nodes: Query<(Entity, &GlobalZIndex, &Children), (With<NekoElement>, Changed<GlobalZIndex>)>,
+    nodes: Query<(Entity, &GlobalZIndex), (With<NekoElement>, Changed<GlobalZIndex>)>,
+    tooltips: Query<Entity, With<EditorTooltip>>,
+    children: Query<&Children>,
+    tracked: Query<(), With<RelativeCursorPosition>>,
 ) {
-    for (entity, layer, children) in &nodes {
+    let mut release = |entity: Entity, tooltip: bool| {
+        let mut entity = commands.entity(entity);
+        entity
+            .insert(Pickable::IGNORE)
+            .remove::<RelativeCursorPosition>();
+        if tooltip {
+            entity.insert(EditorTooltip);
+        }
+    };
+    for (entity, layer) in &nodes {
         if layer.0 != TOOLTIP_LAYER {
             continue;
         }
-
-        commands
-            .entity(entity)
-            .insert((EditorTooltip, Pickable::IGNORE));
-        for child in children.iter() {
-            commands.entity(child).insert(Pickable::IGNORE);
+        release(entity, true);
+        for child in children.iter_descendants(entity) {
+            release(child, false);
+        }
+    }
+    for tooltip in &tooltips {
+        for child in children.iter_descendants(tooltip) {
+            if tracked.contains(child) {
+                release(child, false);
+            }
         }
     }
 }

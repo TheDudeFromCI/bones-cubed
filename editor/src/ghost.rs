@@ -16,11 +16,19 @@ use crate::block_icons::{actor_mesh, block_mesh};
 use crate::clipboard::Clipboard;
 
 const OPACITY: f32 = 0.46;
+/// The tint of a block shown inside another one, through its walls.
+const XRAY_COLOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.32);
+/// Large enough to draw the tint in front of the block around it. A
+/// constant bias, in the depth buffer's smallest steps.
+const XRAY_DEPTH_BIAS: f32 = 1.0e7;
 
 /// The geometry of one placement, in block coordinates.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GhostModel {
     Block(Handle<Block>, u16),
+    /// A block added to a cell that already holds one. A tint shows it
+    /// through the blocks around it.
+    Inside(Handle<Block>, u16),
     Composite(Composition),
     Actor(Handle<Block>, FixedActorRotation),
 }
@@ -55,6 +63,10 @@ impl GhostMeshes<'_> {
     pub fn spawn(&mut self, commands: &mut Commands, root: Entity, model: &GhostModel) -> bool {
         match model {
             GhostModel::Block(block, state) => self.block(commands, root, block, *state),
+            GhostModel::Inside(block, state) => {
+                self.xray(commands, root, block, *state);
+                self.block(commands, root, block, *state)
+            }
             GhostModel::Composite(parts) => {
                 let mut visible = false;
                 for (block, state) in parts {
@@ -100,6 +112,28 @@ impl GhostMeshes<'_> {
             NotShadowCaster,
             NotShadowReceiver,
         )
+    }
+
+    /// A flat tint of the block's shape, drawn over what is in front of it.
+    fn xray(&mut self, commands: &mut Commands, root: Entity, block: &Handle<Block>, state: u16) {
+        let Some((mesh, _)) = self
+            .blocks
+            .get(block)
+            .and_then(|asset| block_mesh(asset, state))
+        else {
+            return;
+        };
+        let material = self.materials.add(StandardMaterial {
+            base_color: XRAY_COLOR,
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            depth_bias: XRAY_DEPTH_BIAS,
+            ..default()
+        });
+        commands.spawn((
+            Self::part(root, self.meshes.add(mesh), Transform::IDENTITY),
+            MeshMaterial3d(material),
+        ));
     }
 
     fn block(
