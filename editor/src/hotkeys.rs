@@ -49,21 +49,14 @@ pub(crate) const HOTKEYS: &[(&str, &[(&str, &str)])] = &[
             ("R", "Turn the hovered block around Y"),
             ("Shift+R", "Turn the hovered block around X"),
             ("Ctrl+R", "Turn the hovered block around Z"),
-            ("Ctrl+click", "Apply the shape tool's settings to a block"),
+            (
+                "Middle-click",
+                "Pick the hovered block without changing the tool",
+            ),
             (
                 "Ctrl+D",
                 "Bookmark the selected block, or remove its bookmark",
             ),
-        ],
-    ),
-    (
-        "Rotate block tool",
-        &[
-            ("Click", "Quarter turn around Y"),
-            ("Shift+click", "Quarter turn around X"),
-            ("Ctrl+click", "Quarter turn around Z"),
-            ("Alt+click", "Turn the other way"),
-            ("H+click", "Half turn"),
         ],
     ),
     (

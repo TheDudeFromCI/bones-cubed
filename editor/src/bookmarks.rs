@@ -36,8 +36,9 @@ use crate::tools::Tools;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Bookmark {
     /// A block. `state` is a picked state, placed as it is. Without one,
-    /// the block is placed as the palette places it, and `shape` holds the
-    /// shape tools' settings, if a shape tool was chosen.
+    /// the block is placed as the palette places it. `shape` is only read
+    /// from files saved while the editor had shape tools: their settings,
+    /// restored as a picked state.
     Block {
         block: Handle<Block>,
         state: Option<u16>,
@@ -341,7 +342,7 @@ pub(crate) fn controls(
         }
     }
     if toggle {
-        let Some(bookmark) = tools.bookmark(&palette, &blocks) else {
+        let Some(bookmark) = tools.bookmark(&palette) else {
             editor.status = "Select a block in the palette to bookmark it".into();
             return;
         };

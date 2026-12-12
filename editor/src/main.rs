@@ -542,6 +542,32 @@ mod tests {
             vec![("palette-tooltip", tip(Value::from(icon.clone())))],
         );
         assert_eq!(large, small + 1, "the tooltip shows the enlarged icon");
+        // NekoMaid's pointer ignores the tooltip and what is in it, so a
+        // tooltip pushed over its icon does not end the hover.
+        app.update();
+        let tips: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<tooltip::EditorTooltip>>()
+            .iter(app.world())
+            .collect();
+        for tip in tips {
+            let mut inside = vec![tip];
+            let mut index = 0;
+            while index < inside.len() {
+                if let Some(children) = app.world().get::<Children>(inside[index]) {
+                    inside.extend(children.iter());
+                }
+                index += 1;
+            }
+            for entity in inside {
+                assert!(
+                    app.world()
+                        .get::<bevy::ui::RelativeCursorPosition>(entity)
+                        .is_none(),
+                    "a tooltip takes the pointer"
+                );
+            }
+        }
         assert_eq!(set(&mut app, vec![("palette-tooltip", Value::Null)]), open);
         let warning = set(
             &mut app,
@@ -587,13 +613,8 @@ mod tests {
         assert_eq!(shape, open, "region brushes share the fill settings");
         let select = set(&mut app, vec![("tool-mode", Value::from("select"))]);
         assert!(select < shape, "selection hides the fill settings");
-        let standalone = set(&mut app, vec![("tool", Value::from("composite"))]);
-        for tool in ["slab", "ramp", "edge", "corner", "stairs"] {
-            let shown = set(&mut app, vec![("tool", Value::from(tool))]);
-            assert!(shown > standalone, "the {tool} tool shows its settings");
-        }
         let combine = set(&mut app, vec![("tool", Value::from("composite"))]);
-        assert_eq!(combine, standalone, "the composite tool has no settings");
+        assert!(combine < shape, "the composite tool has no fill settings");
         set(
             &mut app,
             vec![

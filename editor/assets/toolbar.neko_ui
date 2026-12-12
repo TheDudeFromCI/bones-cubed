@@ -62,28 +62,6 @@ var brush = "cuboid";
 var shape-mode = "fill";
 var palette-fixed = false;
 
-// The shape block tools. Sizes count from 1: eighths of a block for slabs,
-// sixteenths for edges and corners. Ramp heights are eighths: the start from
-// 0 to 7, the end from 1 to 8. A ramp's profile sets its thickness or width,
-// also in eighths from 1.
-var shape-settings = {
-  "slab-height": 1,
-  "slab-centered": false,
-  "ramp-start": 0,
-  "ramp-end": 8,
-  "ramp-profile": "Thickness",
-  "ramp-size": 8,
-  "edge-thickness": 1,
-  "edge-face": false,
-  "edge-center": false,
-  "corner-thickness": 1,
-  "corner-edge": false,
-  "corner-face": false,
-  "corner-center": false,
-  "stairs-steps": "2",
-  "stairs-inner": false,
-  "stairs-outer": false,
-};
 var block-inspector = null;
 
 // The palette: `[{ name, items: [{ index, label, fixed, icon, swatch }] }]`.
@@ -792,6 +770,14 @@ layout div {
         active: $tool == "brush" && $tool-mode == "select";
         on click { emit { name: "tool-mode", value: "select" }; }
       }
+      with icon-button {
+        compact: true;
+        icon: "composite";
+        tip: "Composite: add a block to the clicked cell";
+        tip-right: true;
+        active: $tool == "composite";
+        on click { emit { name: "tool", value: "composite" }; }
+      }
     }
     with div {
       class tool-segments;
@@ -840,124 +826,72 @@ layout div {
         off: $tool-mode == "select";
         on click { emit { name: "brush", value: "line" }; }
       }
+      // Fill, hollow or walls: part of the shape, under a line.
+      with div if $tool == "brush" && $tool-mode != "select" && $brush != "line" && !($tool-mode == "place" && $palette-fixed) {
+        flex-direction: column;
+        align-items: center;
+        with div { class rail-divider; }
+        with icon-button {
+          compact: true;
+          icon: "fill";
+          tip: "Filled";
+          tip-right: true;
+          active: $shape-mode == "fill";
+          on click { emit { name: "shape-mode", value: "fill" }; }
+        }
+        with icon-button {
+          compact: true;
+          icon: "hollow";
+          tip: "Hollow";
+          tip-right: true;
+          active: $shape-mode == "hollow";
+          on click { emit { name: "shape-mode", value: "hollow" }; }
+        }
+        with icon-button {
+          compact: true;
+          icon: "walls";
+          tip: "Walls only";
+          tip-right: true;
+          active: $shape-mode == "walls";
+          on click { emit { name: "shape-mode", value: "walls" }; }
+        }
+      }
     }
-    with div if $tool == "brush" && $tool-mode != "select" && $brush != "line" && !($tool-mode == "place" && $palette-fixed) {
-      flex-direction: column;
-      row-gap: 2px;
-      with div { class rail-divider; }
+    with div {
+      class tool-segments;
+      with p { class tool-segment-label; text: "Tool"; }
       with icon-button {
         compact: true;
-        icon: "fill";
-        tip: "Filled";
+        icon: "pick";
+        tip: "Pick a block (or middle-click with any tool)";
         tip-right: true;
-        active: $shape-mode == "fill";
-        on click { emit { name: "shape-mode", value: "fill" }; }
+        active: $tool == "pick";
+        on click { emit { name: "tool", value: "pick" }; }
+      }
+      with icon-button if $layer != "markers" {
+        compact: true;
+        icon: "edit-block";
+        tip: "Edit block: turn, mirror and reshape a block";
+        tip-right: true;
+        active: $tool == "edit-block";
+        on click { emit { name: "tool", value: "edit-block" }; }
       }
       with icon-button {
         compact: true;
-        icon: "hollow";
-        tip: "Hollow";
+        icon: "flood-fill";
+        tip: "Flood fill";
         tip-right: true;
-        active: $shape-mode == "hollow";
-        on click { emit { name: "shape-mode", value: "hollow" }; }
+        active: $tool == "flood-fill";
+        on click { emit { name: "tool", value: "flood-fill" }; }
       }
-      with icon-button {
+      with icon-button if !$schematic-open {
         compact: true;
-        icon: "walls";
-        tip: "Walls only";
+        icon: "chunk";
+        tip: "Add a chunk (Shift+click to remove)";
         tip-right: true;
-        active: $shape-mode == "walls";
-        on click { emit { name: "shape-mode", value: "walls" }; }
+        active: $tool == "chunk";
+        on click { emit { name: "tool", value: "chunk" }; }
       }
-    }
-    with icon-button {
-      compact: true;
-      icon: "pick";
-      tip: "Pick a block";
-      tip-right: true;
-      active: $tool == "pick";
-      on click { emit { name: "tool", value: "pick" }; }
-    }
-    with icon-button if $layer != "markers" {
-      compact: true;
-      icon: "rotate";
-      tip: "Rotate block: Y, Shift for X, Ctrl for Z, Alt to reverse, H for a half turn";
-      tip-right: true;
-      active: $tool == "rotate-block";
-      on click { emit { name: "tool", value: "rotate-block" }; }
-    }
-    with icon-button if $layer != "markers" {
-      compact: true;
-      icon: "edit-block";
-      tip: "Edit block properties";
-      tip-right: true;
-      active: $tool == "edit-block";
-      on click { emit { name: "tool", value: "edit-block" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "flood-fill";
-      tip: "Flood fill";
-      tip-right: true;
-      active: $tool == "flood-fill";
-      on click { emit { name: "tool", value: "flood-fill" }; }
-    }
-    with icon-button if !$schematic-open {
-      compact: true;
-      icon: "chunk";
-      tip: "Add a chunk (Shift+click to remove)";
-      tip-right: true;
-      active: $tool == "chunk";
-      on click { emit { name: "tool", value: "chunk" }; }
-    }
-    with div { class rail-divider; }
-    with icon-button {
-      compact: true;
-      icon: "slab";
-      tip: "Slab";
-      tip-right: true;
-      active: $tool == "slab";
-      on click { emit { name: "tool", value: "slab" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "ramp";
-      tip: "Ramp";
-      tip-right: true;
-      active: $tool == "ramp";
-      on click { emit { name: "tool", value: "ramp" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "edge";
-      tip: "Edge";
-      tip-right: true;
-      active: $tool == "edge";
-      on click { emit { name: "tool", value: "edge" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "corner";
-      tip: "Corner";
-      tip-right: true;
-      active: $tool == "corner";
-      on click { emit { name: "tool", value: "corner" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "stairs";
-      tip: "Stairs";
-      tip-right: true;
-      active: $tool == "stairs";
-      on click { emit { name: "tool", value: "stairs" }; }
-    }
-    with icon-button {
-      compact: true;
-      icon: "composite";
-      tip: "Composite: add a block to the clicked cell";
-      tip-right: true;
-      active: $tool == "composite";
-      on click { emit { name: "tool", value: "composite" }; }
     }
     with div if $tool == "brush" && $tool-mode == "place" && $palette-fixed && !$pasting {
       flex-direction: column;
@@ -982,15 +916,7 @@ layout div {
 
   }
 
-  // The settings of the shape block tool or the currently inspected part.
-  with div if $world-open && $dialog == "" &&
-    ($tool == "slab" || $tool == "ramp" || $tool == "edge" || $tool == "corner" || $tool == "stairs") {
-    class shape-panel;
-    with shape-fields {
-      kind: $tool;
-      values: $shape-settings;
-    }
-  }
+  // The settings of the inspected block part.
   with div if $world-open && $dialog == "" && $tool == "edit-block" && $block-inspector != null {
     class shape-panel;
     class inspector-panel;
@@ -1054,8 +980,6 @@ layout div {
       class keys;
       text: if $world-open && $tool == "chunk"
         then "Click: add a chunk  |  Shift+click: remove a chunk  |  Right drag: pan  |  Middle drag: orbit"
-        else if $world-open && $tool == "rotate-block"
-        then "Click: Y  |  Shift: X  |  Ctrl: Z  |  Alt: reverse  |  H: half turn"
         else if $world-open && $tool == "edit-block"
         then "Click a block to inspect it  |  Click a ring: turn  |  Click a plate: mirror  |  Esc: close inspector"
         else if $world-open && $tool == "flood-fill"
@@ -1070,8 +994,6 @@ layout div {
         then "Click or drag to paint occupied cells  |  Scroll while dragging: height  |  Shift: erase"
         else if $world-open && $tool == "brush"
         then "Click or drag: edit  |  Scroll in drag: height  |  Shift: erase  |  WASD: fly  |  Right drag: pan  |  Middle drag: orbit"
-        else if $world-open && ($tool == "slab" || $tool == "ramp" || $tool == "edge" || $tool == "corner" || $tool == "stairs")
-        then "Click: place on the face  |  Ctrl+click: resize  |  R / Shift+R / Ctrl+R: turn around Y / X / Z  |  Shift: erase"
         else if $world-open && $tool == "composite"
         then "Click: add the block to the cell  |  R / Shift+R / Ctrl+R: turn around Y / X / Z  |  Shift: erase"
         else if $world-open && $layer == "markers" && $schematic-open

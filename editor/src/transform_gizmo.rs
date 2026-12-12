@@ -25,8 +25,12 @@ const PICK_DISTANCE: f32 = 8.0;
 const SCREEN_SCALE: f32 = 0.045;
 /// The gap, in blocks, between the box and its handles.
 const BUFFER: f32 = 1.0;
-/// Points in each ring.
-const RING_SEGMENTS: usize = 48;
+/// Arcs in each ring, with gaps between them.
+const RING_ARCS: usize = 3;
+/// The part of each arc's share of the ring that the arc covers.
+const ARC_FILL: f32 = 0.8;
+/// Points in each arc.
+const ARC_SEGMENTS: usize = 14;
 
 const AXIS_COLORS: [Color; 3] = [
     Color::srgb(1.0, 0.40, 0.34),
@@ -63,11 +67,11 @@ impl GizmoKind {
         !matches!(self, Self::Block { .. })
     }
 
-    /// Whether it has a ring around `axis`. Schematics turn around Y.
+    /// Whether it has a ring around `axis`.
     fn turns(self, axis: usize) -> bool {
         match self {
             Self::Block { turn, .. } => turn[axis],
-            _ => axis == 1,
+            _ => true,
         }
     }
 
@@ -92,8 +96,9 @@ pub(crate) struct GizmoTarget {
 pub(crate) enum GizmoAction {
     /// Move by these blocks.
     Move(IVec3),
-    /// Turn by quarter turns around an axis: `1` for a click, `-1` for
-    /// Alt+click.
+    /// Turn by quarter turns around an axis, counterclockwise seen from the
+    /// axis' positive end (like `Block::rotate_around`): `1` for a click,
+    /// `-1` for Alt+click.
     Turn(RotationAxis, i32),
     /// Mirror along an axis.
     Mirror(Axis),
@@ -145,6 +150,17 @@ impl TransformGizmo {
     /// ignore it.
     pub(crate) fn captures_pointer(&self) -> bool {
         self.hovered.is_some() || self.drag.is_some()
+    }
+
+    /// Whether an arrow is being dragged.
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// Queues an action as if a handle of `kind` was used.
+    #[cfg(test)]
+    pub(crate) fn push_for_test(&mut self, kind: GizmoKind, action: GizmoAction) {
+        self.actions.push((kind, action));
     }
 
     /// Takes the actions of the handles of targets of these kinds.
@@ -229,16 +245,37 @@ impl Layout {
         self.half[u].hypot(self.half[v]) + BUFFER
     }
 
-    /// A ring's points, closed.
-    fn ring(&self, axis: usize) -> Vec<Vec3> {
+    /// A ring's arcs, each from its first point to its last in the
+    /// direction of a positive turn.
+    fn ring(&self, axis: usize) -> Vec<Vec<Vec3>> {
         let (u, v) = across(axis);
         let radius = self.ring_radius(axis);
-        (0 ..= RING_SEGMENTS)
-            .map(|i| {
-                let angle = TAU * i as f32 / RING_SEGMENTS as f32;
-                self.center + (unit(u) * angle.cos() + unit(v) * angle.sin()) * radius
+        let share = TAU / RING_ARCS as f32;
+        (0 .. RING_ARCS)
+            .map(|arc| {
+                // Centered on the share, so the gaps are even.
+                let start = share * (arc as f32 + (1.0 - ARC_FILL) / 2.0);
+                (0 ..= ARC_SEGMENTS)
+                    .map(|i| {
+                        let angle = start + share * ARC_FILL * i as f32 / ARC_SEGMENTS as f32;
+                        self.center + (unit(u) * angle.cos() + unit(v) * angle.sin()) * radius
+                    })
+                    .collect()
             })
             .collect()
+    }
+
+    /// The two lines of an arrowhead at the end of `arc`, or at its start
+    /// when `reverse`, pointing the way the arc turns.
+    fn arc_tip(&self, arc: &[Vec3], reverse: bool) -> [(Vec3, Vec3); 2] {
+        let (tip, before) = if reverse {
+            (arc[0], arc[1])
+        } else {
+            (arc[arc.len() - 1], arc[arc.len() - 2])
+        };
+        let back = (before - tip).normalize_or_zero() * 0.4 * self.size;
+        let out = (tip - self.center).normalize_or_zero() * 0.25 * self.size;
+        [(tip, tip + back + out), (tip, tip + back - out)]
     }
 
     /// A mirror plate's center and corners, closed.
@@ -358,13 +395,14 @@ pub(crate) fn update(
             ray.and_then(|ray| line_parameter(drag.origin, drag.direction, ray))
         {
             let blocks = (along / drag.block_length - drag.start).round() as i32;
-            let Grip::Arrow(axis, sign) = drag.grip else {
+            let Grip::Arrow(axis, _) = drag.grip else {
                 unreachable!("only arrows drag");
             };
+            // `along` is measured on the positive axis for either arrow.
             let step = blocks - drag.moved;
             if step != 0 {
                 drag.moved = blocks;
-                let action = GizmoAction::Move(unit(axis).as_ivec3() * sign * step);
+                let action = GizmoAction::Move(unit(axis).as_ivec3() * step);
                 gizmo.actions.push((target.kind, action));
             }
         }
@@ -382,15 +420,16 @@ pub(crate) fn update(
                         Some(segment_distance(cursor, project(start)?, project(end)?))
                     }
                     Grip::Ring(axis) => {
-                        let points = layout
-                            .ring(axis)
-                            .into_iter()
-                            .map(project)
-                            .collect::<Option<Vec<_>>>()?;
-                        points
-                            .windows(2)
-                            .map(|pair| segment_distance(cursor, pair[0], pair[1]))
-                            .reduce(f32::min)
+                        let mut nearest = None::<f32>;
+                        for arc in layout.ring(axis) {
+                            let points =
+                                arc.into_iter().map(project).collect::<Option<Vec<_>>>()?;
+                            for pair in points.windows(2) {
+                                let distance = segment_distance(cursor, pair[0], pair[1]);
+                                nearest = Some(nearest.map_or(distance, |n| n.min(distance)));
+                            }
+                        }
+                        nearest
                     }
                     Grip::Plate(axis) => {
                         let (center, corners) = layout.plate(axis);
@@ -411,18 +450,23 @@ pub(crate) fn update(
                 .into_iter()
                 .filter_map(|grip| Some((grip, distance(grip)?)))
                 .filter(|(_, distance)| *distance <= PICK_DISTANCE)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
+                // Rings cross the arrows, so where they meet the smaller
+                // handle wins.
+                .min_by(|a, b| {
+                    let ring = |grip: &Grip| matches!(grip, Grip::Ring(_));
+                    ring(&a.0).cmp(&ring(&b.0)).then(a.1.total_cmp(&b.1))
+                })
                 .map(|(grip, _)| grip)
         }
         _ => None,
     };
 
     // Clicks.
+    let reverse = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     if gizmo.drag.is_none()
         && mouse.just_pressed(MouseButton::Left)
         && let Some(grip) = gizmo.hovered
     {
-        let reverse = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         match grip {
             Grip::Arrow(axis, sign) => {
                 let (start, _) = layout.arrow(axis, sign);
@@ -469,7 +513,13 @@ pub(crate) fn update(
                     .with_tip_length(0.45 * layout.size * block_length);
             }
             Grip::Ring(axis) => {
-                draw.linestrip(layout.ring(axis).into_iter().map(to_world), color);
+                // The tips show which way a click turns.
+                for arc in layout.ring(axis) {
+                    for (from, to) in layout.arc_tip(&arc, reverse) {
+                        draw.line(to_world(from), to_world(to), color);
+                    }
+                    draw.linestrip(arc.into_iter().map(to_world), color);
+                }
             }
             Grip::Plate(axis) => {
                 let (center, corners) = layout.plate(axis);
@@ -493,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn selections_and_pastes_move_turn_around_y_and_mirror() {
+    fn selections_and_pastes_move_turn_and_mirror_on_every_axis() {
         for kind in [GizmoKind::Selection, GizmoKind::Paste] {
             let grips = Layout::new(kind, cube(), 1.0).grips();
             assert_eq!(
@@ -508,7 +558,7 @@ mod tests {
                     .iter()
                     .filter(|grip| matches!(grip, Grip::Ring(..)))
                     .collect::<Vec<_>>(),
-                [&Grip::Ring(1)]
+                [&Grip::Ring(0), &Grip::Ring(1), &Grip::Ring(2)]
             );
             assert_eq!(
                 grips
@@ -542,13 +592,36 @@ mod tests {
         assert!(center.y > end.y.max(2.0));
         assert_eq!(corners.first(), corners.last());
         let ring = layout.ring(1);
-        assert_eq!(ring.len(), RING_SEGMENTS + 1);
-        let radius = ring[0].distance(layout.center);
+        assert_eq!(ring.len(), RING_ARCS);
+        let radius = ring[0][0].distance(layout.center);
         assert!(radius >= layout.half.x.hypot(layout.half.z) + BUFFER - 1e-5);
         assert!(
             ring.iter()
+                .flatten()
                 .all(|point| (point.y - layout.center.y).abs() < 1e-5)
         );
+    }
+
+    #[test]
+    fn arcs_turn_counterclockwise_from_the_axis_and_tips_follow_them() {
+        let layout = Layout::new(GizmoKind::Paste, BlockBox::single(BlockPos::default()), 1.0);
+        for axis in 0 .. 3 {
+            for arc in layout.ring(axis) {
+                // Each step turns positively around the axis.
+                let (a, b) = (arc[0] - layout.center, arc[1] - layout.center);
+                assert!(a.cross(b).dot(unit(axis)) > 0.0);
+                // The tip's lines lead back along the arc.
+                let end = arc[arc.len() - 1];
+                for (tip, back) in layout.arc_tip(&arc, false) {
+                    assert_eq!(tip, end);
+                    assert!((back - tip).dot(arc[arc.len() - 2] - end) > 0.0);
+                }
+                for (tip, back) in layout.arc_tip(&arc, true) {
+                    assert_eq!(tip, arc[0]);
+                    assert!((back - tip).dot(arc[1] - arc[0]) > 0.0);
+                }
+            }
+        }
     }
 
     #[test]

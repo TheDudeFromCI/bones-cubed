@@ -271,7 +271,7 @@ pub(crate) fn build_palette(
 
 /// How long the pointer rests on an icon before the tooltip shows it
 /// enlarged and hover mode starts.
-pub(crate) const ENLARGE_AFTER: Duration = Duration::from_secs(3);
+pub(crate) const ENLARGE_AFTER: Duration = Duration::from_millis(1500);
 /// How long the pointer can stay off the icons before hover mode ends.
 pub(crate) const HOVER_MODE_GRACE: Duration = Duration::from_secs(1);
 
@@ -421,18 +421,18 @@ mod tests {
     fn hover_mode_starts_after_a_rest_and_ends_after_a_grace() {
         let secs = Duration::from_secs_f32;
         let mut mode = HoverMode::default();
-        assert!(!mode.update(Some(secs(0.0)), secs(2.9)));
-        assert!(mode.update(Some(secs(0.0)), secs(3.0)));
+        assert!(!mode.update(Some(secs(0.0)), secs(1.4)));
+        assert!(mode.update(Some(secs(0.0)), secs(1.5)));
         // Another icon shows enlarged at once.
-        assert!(mode.update(Some(secs(3.5)), secs(3.5)));
+        assert!(mode.update(Some(secs(2.0)), secs(2.0)));
         // A short gap between icons keeps the mode.
-        assert!(mode.update(None, secs(4.0)));
-        assert!(mode.update(None, secs(4.9)));
-        assert!(mode.update(Some(secs(4.95)), secs(4.95)));
-        assert!(mode.update(None, secs(5.0)));
-        assert!(!mode.update(None, secs(6.0)));
+        assert!(mode.update(None, secs(2.5)));
+        assert!(mode.update(None, secs(3.4)));
+        assert!(mode.update(Some(secs(3.45)), secs(3.45)));
+        assert!(mode.update(None, secs(3.5)));
+        assert!(!mode.update(None, secs(4.5)));
         // A new icon waits for the full rest again.
-        assert!(!mode.update(Some(secs(6.5)), secs(7.0)));
+        assert!(!mode.update(Some(secs(5.0)), secs(6.0)));
     }
 
     fn entry(label: &str, pack: &str) -> PaletteEntry {

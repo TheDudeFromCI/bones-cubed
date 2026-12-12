@@ -308,9 +308,7 @@ pub(crate) fn controls(
     };
     let Some((world, pick, mut queue)) =
         root.and_then(|root| worlds.get_mut(root).ok()).filter(|_| {
-            matches!(tools.tool, Tool::Rotate | Tool::EditBlock)
-                && !clipboard.is_pasting()
-                && root == editor.idle_world()
+            tools.tool == Tool::EditBlock && !clipboard.is_pasting() && root == editor.idle_world()
         })
     else {
         inspector.close();
@@ -328,41 +326,7 @@ pub(crate) fn controls(
         && !gizmo.captures_pointer()
     {
         let hit = pick.hovered.filter(|hit| !outside_slice(hit.pos.y));
-        if tools.tool == Tool::Rotate && queue.is_idle() {
-            if let Some(hit) = hit {
-                let axis = if keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
-                    RotationAxis::X
-                } else if keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]) {
-                    RotationAxis::Z
-                } else {
-                    RotationAxis::Y
-                };
-                let turns = if keys.pressed(KeyCode::KeyH) {
-                    2
-                } else if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
-                    -1
-                } else {
-                    1
-                };
-                match cells.at(world, hit.pos) {
-                    Some(Cell::Block(_)) => {
-                        inspector.rotate(&mut queue, Turn::Block(hit.pos, axis, turns))
-                    }
-                    Some(Cell::Actor(actor)) if axis == RotationAxis::Y => {
-                        rotate_actor(
-                            &mut inspector,
-                            &mut queue,
-                            &mut editor,
-                            actor,
-                            -turns,
-                            outside_slice,
-                        );
-                    }
-                    Some(Cell::Actor(_)) => editor.status = "Fixed actors turn around Y".into(),
-                    None => {}
-                }
-            }
-        } else if tools.tool == Tool::EditBlock {
+        if tools.tool == Tool::EditBlock {
             inspector.part = 0;
             inspector.pos = hit.and_then(|hit| match cells.at(world, hit.pos)? {
                 Cell::Block(_) => Some(hit.pos),
