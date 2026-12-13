@@ -41,7 +41,7 @@ use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
 #[cfg(feature = "render")]
 use bones_cubed::world::logical_pos::LogicalPos;
 #[cfg(feature = "render")]
-use bones_cubed::world::movement::{ActorMovement, MoveActorTo};
+use bones_cubed::world::movement::{ActorArrived, ActorMovement, MoveActorTo};
 use bones_cubed::world::pack::{ContentRegistry, Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::LocalPos;
@@ -792,7 +792,7 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
 
 #[cfg(feature = "render")]
 #[test]
-fn animated_moves_last_one_play_of_the_animation_then_resume() {
+fn animated_moves_last_one_play_of_the_animation() {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -837,7 +837,10 @@ fn animated_moves_last_one_play_of_the_animation_then_resume() {
 
     // Proto's walk animation is one second long.
     app.world_mut().write_message(
-        MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0)).with_animation("walk"),
+        MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0))
+            .with_animation("walk")
+            .then_animation("idle")
+            .transition_time(Duration::from_millis(200)),
     );
     app.update();
     let world = app.world();
@@ -866,6 +869,27 @@ fn animated_moves_last_one_play_of_the_animation_then_resume() {
     assert_eq!(
         world.get::<ActorAnimation>(actor).unwrap().playing(),
         "idle"
+    );
+    let arrived: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<ActorArrived>>()
+        .drain()
+        .map(|arrived| arrived.actor)
+        .collect();
+    assert_eq!(arrived, [actor]);
+
+    // Without an arrival animation, the movement animation keeps playing.
+    app.world_mut().write_message(
+        MoveActorTo::logical(actor, LogicalPos::new(0, 0, 0)).with_animation("walk"),
+    );
+    for _ in 0 .. 6 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(world.get::<ActorMovement>(actor).is_none());
+    assert_eq!(
+        world.get::<ActorAnimation>(actor).unwrap().playing(),
+        "walk"
     );
 }
 

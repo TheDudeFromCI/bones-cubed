@@ -53,7 +53,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders, and the plugin registers the pack shader material and updates its time uniform. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers, fixed actor synchronization, the observer that gives actors a `LogicalPos`, and the `MoveActorTo` message with its systems. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers, fixed actor synchronization, the observer that gives actors a `LogicalPos`, and the `MoveActorTo` and `ActorArrived` messages with their systems. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing and the wide outline group. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |

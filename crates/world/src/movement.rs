@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use bevy::curve::{Curve, EaseFunction};
 use bevy::prelude::*;
 #[cfg(feature = "render")]
 use bones_cubed_actor::anim::ActorAnimation;
@@ -19,9 +20,10 @@ use crate::logical_pos::LogicalPos;
 ///
 /// The actor's logical position changes as soon as the message is read. Its
 /// transform moves from where it is to the target, interpolating
-/// translation, rotation and scale linearly, over the duration from
-/// [`over`](Self::over). Without a duration or an animation, the move is
-/// instant.
+/// translation, rotation and scale, over the duration from
+/// [`over`](Self::over). Without a duration or a movement animation, the
+/// move is instant. An [`ActorArrived`] message is written when the actor
+/// arrives.
 ///
 /// With only a transform, the logical position becomes the block that
 /// contains the target translation. With only a logical position, the
@@ -34,15 +36,20 @@ use crate::logical_pos::LogicalPos;
 ///
 /// While the actor moves it carries an [`ActorMovement`]. A new move for the
 /// same actor replaces the one in progress, starting from the current
-/// transform.
+/// transform. The replaced move never arrives.
 #[derive(Debug, Clone, Message)]
 pub struct MoveActorTo {
     actor: Entity,
     transform: Option<Transform>,
     logical: Option<LogicalPos>,
     duration: Option<Duration>,
+    easing: EaseFunction,
     #[cfg(feature = "render")]
     animation: Option<String>,
+    #[cfg(feature = "render")]
+    arrival_animation: Option<String>,
+    #[cfg(feature = "render")]
+    transition: Duration,
 }
 
 impl MoveActorTo {
@@ -69,8 +76,13 @@ impl MoveActorTo {
             transform,
             logical,
             duration: None,
+            easing: EaseFunction::Linear,
             #[cfg(feature = "render")]
             animation: None,
+            #[cfg(feature = "render")]
+            arrival_animation: None,
+            #[cfg(feature = "render")]
+            transition: Duration::ZERO,
         }
     }
 
@@ -81,9 +93,18 @@ impl MoveActorTo {
         self
     }
 
-    /// Loops the named animation while the actor moves, then returns to the
-    /// animation that was playing before the move. Without
+    /// Shapes the move with an easing curve. The default is
+    /// [`EaseFunction::Linear`].
+    #[must_use]
+    pub fn with_easing(mut self, easing: EaseFunction) -> Self {
+        self.easing = easing;
+        self
+    }
+
+    /// Loops the named animation while the actor moves. Without
     /// [`over`](Self::over), the move lasts one play of the animation.
+    /// Without [`then_animation`](Self::then_animation), it keeps playing
+    /// after the actor arrives.
     #[cfg(feature = "render")]
     #[must_use]
     pub fn with_animation(mut self, animation: impl Into<String>) -> Self {
@@ -91,10 +112,36 @@ impl MoveActorTo {
         self
     }
 
+    /// Loops the named animation once the actor arrives.
+    #[cfg(feature = "render")]
+    #[must_use]
+    pub fn then_animation(mut self, animation: impl Into<String>) -> Self {
+        self.arrival_animation = Some(animation.into());
+        self
+    }
+
+    /// Crossfades into the movement and arrival animations over `duration`,
+    /// for example from `idle` into `walk`. The default is zero, an
+    /// immediate switch.
+    #[cfg(feature = "render")]
+    #[must_use]
+    pub fn transition_time(mut self, duration: Duration) -> Self {
+        self.transition = duration;
+        self
+    }
+
     /// The actor to move.
     pub fn actor(&self) -> Entity {
         self.actor
     }
+}
+
+/// Written when an actor moved by [`MoveActorTo`] reaches its target,
+/// including after an instant move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Message)]
+pub struct ActorArrived {
+    /// The actor that arrived.
+    pub actor: Entity,
 }
 
 /// A move in progress, added by [`MoveActorTo`] and removed when the actor
@@ -106,11 +153,13 @@ pub struct ActorMovement {
     /// `None` until the length of the animation is known.
     duration: Option<f32>,
     elapsed: f32,
+    easing: EaseFunction,
     #[cfg(feature = "render")]
     animation: Option<String>,
-    /// The animation to loop again on arrival.
     #[cfg(feature = "render")]
-    resume: Option<String>,
+    arrival: Option<String>,
+    #[cfg(feature = "render")]
+    transition: Duration,
 }
 
 impl ActorMovement {
@@ -119,8 +168,9 @@ impl ActorMovement {
         &self.to
     }
 
-    /// How far along the move is, from 0 to 1. Zero while the duration
-    /// waits for the animation to load.
+    /// The fraction of the move's duration that has passed, from 0 to 1,
+    /// before easing. Zero while the duration waits for the animation to
+    /// load.
     pub fn progress(&self) -> f32 {
         match self.duration {
             Some(duration) if duration > 0.0 => (self.elapsed / duration).min(1.0),
@@ -130,7 +180,7 @@ impl ActorMovement {
     }
 
     fn sample(&self) -> Transform {
-        let t = self.progress();
+        let t = self.easing.sample_clamped(self.progress());
         Transform {
             translation: self.from.translation.lerp(self.to.translation, t),
             rotation: self.from.rotation.slerp(self.to.rotation, t),
@@ -149,7 +199,6 @@ type MovedActor<'a> = (
     Option<&'a ChildOf>,
     Option<&'a mut LogicalPos>,
     Has<FixedActor>,
-    Option<&'a ActorMovement>,
     Animation<'a>,
 );
 
@@ -161,15 +210,26 @@ fn chunk_offset(parent: Option<&ChildOf>, chunks: &Query<&BChunk>) -> Vec3 {
         .map_or(Vec3::ZERO, |chunk| chunk.pos().as_vec3() * 16.0)
 }
 
+/// Loops an animation, unless it is already the one playing.
+#[cfg(feature = "render")]
+fn loop_animation(animation: &mut ActorAnimation, name: &str, transition: Duration) {
+    if animation.playing() != name {
+        animation
+            .play(name.to_owned())
+            .repeat()
+            .transition_time(transition);
+    }
+}
+
 pub(super) fn start_actor_moves(
     mut messages: MessageReader<MoveActorTo>,
     mut actors: Query<MovedActor, With<ActorInstance>>,
     chunks: Query<&BChunk>,
+    mut arrived: MessageWriter<ActorArrived>,
     mut commands: Commands,
 ) {
     for message in messages.read() {
-        let Ok((mut transform, parent, logical, fixed, moving, animation)) =
-            actors.get_mut(message.actor)
+        let Ok((mut transform, parent, logical, fixed, animation)) = actors.get_mut(message.actor)
         else {
             warn!("Cannot move {}: it is not an actor", message.actor);
             continue;
@@ -207,16 +267,8 @@ pub(super) fn start_actor_moves(
 
         #[cfg(feature = "render")]
         let mut animation = animation;
-        // A move that interrupts an animated move keeps what to resume.
-        #[cfg(feature = "render")]
-        let resume = moving.and_then(|moving| moving.resume.clone()).or_else(|| {
-            animation
-                .as_ref()
-                .map(|animation| animation.playing().to_owned())
-                .filter(|playing| !playing.is_empty())
-        });
         #[cfg(not(feature = "render"))]
-        let _ = (animation, moving);
+        let () = animation;
 
         #[cfg(feature = "render")]
         let duration = match (message.duration, &message.animation) {
@@ -230,51 +282,42 @@ pub(super) fn start_actor_moves(
             .map(|duration| Some(duration.as_secs_f32()));
 
         let Some(duration) = duration.filter(|duration| *duration != Some(0.0)) else {
-            // Instant: arrive now, and stop any animation of an earlier move.
             transform.set_if_neq(target);
             commands.entity(message.actor).remove::<ActorMovement>();
             #[cfg(feature = "render")]
-            if let (Some(animation), Some(resume)) = (&mut animation, moving.and(resume)) {
-                resume_animation(animation, resume);
+            if let Some(animation) = &mut animation {
+                if let Some(name) = message
+                    .arrival_animation
+                    .as_ref()
+                    .or(message.animation.as_ref())
+                {
+                    loop_animation(animation, name, message.transition);
+                }
             }
+            arrived.write(ActorArrived {
+                actor: message.actor,
+            });
             continue;
         };
 
         #[cfg(feature = "render")]
-        let resume = match (&mut animation, &message.animation) {
-            (Some(animation), Some(name)) => {
-                if animation.playing() != name {
-                    animation.play(name.clone()).repeat();
-                }
-                resume
-            }
-            // A move without an animation stops the one of an earlier move.
-            (Some(animation), None) => {
-                if let Some(resume) = moving.and(resume) {
-                    resume_animation(animation, resume);
-                }
-                None
-            }
-            (None, _) => None,
-        };
+        if let (Some(animation), Some(name)) = (&mut animation, &message.animation) {
+            loop_animation(animation, name, message.transition);
+        }
 
         commands.entity(message.actor).insert(ActorMovement {
             from: *transform,
             to: target,
             duration,
             elapsed: 0.0,
+            easing: message.easing,
             #[cfg(feature = "render")]
             animation: message.animation.clone(),
             #[cfg(feature = "render")]
-            resume,
+            arrival: message.arrival_animation.clone(),
+            #[cfg(feature = "render")]
+            transition: message.transition,
         });
-    }
-}
-
-#[cfg(feature = "render")]
-fn resume_animation(animation: &mut ActorAnimation, resume: String) {
-    if animation.playing() != resume {
-        animation.play(resume).repeat();
     }
 }
 
@@ -295,6 +338,7 @@ pub(super) fn move_actors(
     mut actors: Query<ArrivingActor>,
     #[cfg(feature = "render")] definitions: Option<Res<Assets<Actor>>>,
     #[cfg(feature = "render")] models: Option<Res<Assets<BlockbenchModel>>>,
+    mut arrived: MessageWriter<ActorArrived>,
     mut commands: Commands,
 ) {
     let Some(time) = time else {
@@ -330,9 +374,10 @@ pub(super) fn move_actors(
         }
         commands.entity(entity).remove::<ActorMovement>();
         #[cfg(feature = "render")]
-        if let (Some(mut animation), Some(resume)) = (animation, movement.resume.take()) {
-            resume_animation(&mut animation, resume);
+        if let (Some(mut animation), Some(name)) = (animation, &movement.arrival) {
+            loop_animation(&mut animation, name, movement.transition);
         }
+        arrived.write(ActorArrived { actor: entity });
     }
 }
 
@@ -347,6 +392,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Time>()
             .add_message::<MoveActorTo>()
+            .add_message::<ActorArrived>()
             .add_systems(Update, (move_actors, start_actor_moves).chain());
         #[cfg(feature = "render")]
         app.init_resource::<Assets<Actor>>()
@@ -373,6 +419,43 @@ mod tests {
                 bundle,
             ))
             .id()
+    }
+
+    fn arrivals(app: &mut App) -> Vec<Entity> {
+        app.world_mut()
+            .resource_mut::<Messages<ActorArrived>>()
+            .drain()
+            .map(|arrived| arrived.actor)
+            .collect()
+    }
+
+    #[test]
+    fn easing_shapes_the_move_and_arrival_is_reported() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0))
+                .over(Duration::from_secs(1))
+                .with_easing(EaseFunction::QuadraticIn),
+        );
+        step(&mut app, 0.5);
+        assert!(arrivals(&mut app).is_empty());
+        step(&mut app, 0.5);
+        // A quarter of the way, not half, at the midpoint.
+        let x = app.world().get::<Transform>(actor).unwrap().translation.x;
+        assert!((x - 1.5).abs() < 1e-5, "{x}");
+        assert!(arrivals(&mut app).is_empty());
+        step(&mut app, 0.5);
+        assert_eq!(arrivals(&mut app), [actor]);
+        assert!(app.world().get::<ActorMovement>(actor).is_none());
+
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(0, 0, 0)),
+        );
+        step(&mut app, 0.1);
+        assert_eq!(arrivals(&mut app), [actor]);
     }
 
     #[test]

@@ -120,16 +120,26 @@ to a new transform, logical position, or both:
 The transform targets are relative to the actor's parent, like `Transform`
 itself. The logical position changes as soon as the message is read. The
 transform moves from where it is to the target, interpolating translation,
-rotation and scale linearly.
+rotation and scale.
 
 | Builder method | Effect |
 | -------------- | ------ |
 | `.over(duration)` | Moves the transform over `duration`. Zero is instant. |
-| `.with_animation(name)` | Loops `name` while the actor moves, then loops again the animation that was playing before the move. Without `.over`, the move lasts one play of the animation. Requires `render`. |
+| `.with_easing(easing)` | Shapes the move with a Bevy `EaseFunction`, such as `EaseFunction::QuadraticInOut`. The default is `EaseFunction::Linear`. |
+| `.with_animation(name)` | Loops `name` while the actor moves. Without `.over`, the move lasts one play of the animation. Without `.then_animation`, it keeps playing after the actor arrives. Requires `render`. |
+| `.then_animation(name)` | Loops `name` once the actor arrives. Requires `render`. |
+| `.transition_time(duration)` | Crossfades into the movement and arrival animations over `duration`, for example from `idle` into `walk`. The default is zero, an immediate switch. Requires `render`. |
 
-Without a duration or an animation, the move is instant.
+Without a duration or a movement animation, the move is instant. An instant
+move starts its arrival animation, or else its movement animation, at once.
+
+When an actor arrives, a `bones_cubed::world::movement::ActorArrived`
+message is written with the actor's entity in `actor`. Instant moves write it
+in the frame they are read.
 
 ```rust
+use std::time::Duration;
+
 use bevy::prelude::*;
 use bones_cubed::world::logical_pos::LogicalPos;
 use bones_cubed::world::movement::MoveActorTo;
@@ -141,23 +151,30 @@ fn step_east(
 ) {
     for (actor, pos) in &actors {
         let next = LogicalPos(pos.0.shift(BlockFace::East));
-        moves.write(MoveActorTo::logical(actor, next).with_animation("walk"));
+        moves.write(
+            MoveActorTo::logical(actor, next)
+                .with_animation("walk")
+                .then_animation("idle")
+                .transition_time(Duration::from_millis(150)),
+        );
     }
 }
 ```
 
 While an actor moves, it carries a `bones_cubed::world::movement::ActorMovement`
 component. `ActorMovement::target()` returns the target transform and
-`ActorMovement::progress()` how far along the move is, from 0 to 1. The
-component is removed when the actor arrives. A new move for the same actor
-replaces the one in progress and starts from the current transform. If both
-moves play the same animation, it keeps playing without restarting.
+`ActorMovement::progress()` the fraction of its duration that has passed,
+from 0 to 1, before easing. The component is removed when the actor arrives.
+A new move for the same actor replaces the one in progress and starts from
+the current transform. The replaced move never arrives, so it writes no
+`ActorArrived` and does not start its arrival animation. If both moves play
+the same animation, it keeps playing without restarting.
 
 When the length comes from the animation, the move waits for the actor's
 model to load before it starts. If the model has no animation with that
-name, a warning is logged and the actor arrives on the next frame. A fixed actor keeps its logical position: a move only
-changes its transform, and a message that names a logical position for it
-logs a warning.
+name, a warning is logged and the actor arrives on the next frame. A fixed
+actor keeps its logical position: a move only changes its transform, and a
+message that names a logical position for it logs a warning.
 
 ## Animation
 

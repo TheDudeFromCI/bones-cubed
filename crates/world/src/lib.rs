@@ -43,6 +43,7 @@ impl Plugin for WorldPlugin {
             .register_type::<chunk::BChunk>()
             .register_type::<logical_pos::LogicalPos>()
             .add_message::<movement::MoveActorTo>()
+            .add_message::<movement::ActorArrived>()
             .add_systems(
                 Update,
                 (
