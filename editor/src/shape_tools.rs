@@ -1,5 +1,5 @@
-//! Settings of the shape tools (slab, ramp, edge, corner and stairs), and the
-//! block states they place.
+//! Shape settings (slab, ramp, edge, corner and stairs) that the Edit block
+//! inspector shows and changes, and the block states they make.
 
 use bevy::math::IVec3;
 use bones_cubed::block::asset::Block;
@@ -15,14 +15,14 @@ use bones_cubed::block::shape::{
 };
 use neko_maid::prelude::*;
 
-/// The step counts the stairs tool offers, by [`Stairs::steps`].
+/// The step counts the stairs controls offer, by [`Stairs::steps`].
 const STAIR_STEPS: [&str; 4] = ["2", "3", "4", "6"];
 
-/// The ramp profiles the ramp tool offers: which of the ramp's thickness or
+/// The ramp profiles the ramp controls offer: which of the ramp's thickness or
 /// width is set, while the other fills the block.
 const RAMP_PROFILES: [&str; 2] = ["Thickness", "Width"];
 
-/// The properties each shape tool places with.
+/// Properties for each shape.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ShapeSettings {
     pub slab: Slab,
@@ -33,7 +33,7 @@ pub(crate) struct ShapeSettings {
 }
 
 impl ShapeSettings {
-    /// The properties the tool for `kind` places with.
+    /// The properties for `kind`.
     pub fn properties(&self, kind: ShapeKind) -> ShapeProperties {
         match kind {
             ShapeKind::Slab => ShapeProperties::Slab(self.slab),
@@ -44,7 +44,7 @@ impl ShapeSettings {
         }
     }
 
-    /// Makes picked properties the tool's settings.
+    /// Makes `properties` the settings for their shape.
     pub fn set(&mut self, properties: ShapeProperties) {
         match properties {
             ShapeProperties::Slab(slab) => self.slab = slab,

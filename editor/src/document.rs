@@ -52,6 +52,8 @@ pub(crate) enum Dialog {
     Stats,
     /// The recently opened files.
     Recent,
+    /// The keyboard and mouse shortcuts.
+    Hotkeys,
 }
 
 impl Dialog {
@@ -64,6 +66,7 @@ impl Dialog {
             Dialog::Settings => "settings",
             Dialog::Stats => "stats",
             Dialog::Recent => "recent",
+            Dialog::Hotkeys => "hotkeys",
         }
     }
 }
@@ -915,6 +918,10 @@ mod tests {
         .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
         .init_resource::<RayMap>()
         .init_resource::<LayerSlice>()
+        .init_resource::<crate::tools::Tools>()
+        .init_resource::<crate::bookmarks::Bookmarks>()
+        .init_resource::<crate::transform_gizmo::TransformGizmo>()
+        .init_gizmo_group::<crate::transform_gizmo::TransformGizmos>()
         .add_message::<PointerHits>()
         .add_observer(crate::tools::make_chunks_pickable)
         .add_systems(Update, update_document);
@@ -1136,10 +1143,36 @@ mod tests {
         app.world_mut().run_system(system).unwrap();
     }
 
+    /// Inspects `pos` with the Edit block tool and clicks its ring around
+    /// `axis`, `turns` times reversed when negative.
+    fn inspect_turn(
+        app: &mut App,
+        system: bevy::ecs::system::SystemId,
+        root: Entity,
+        pos: BlockPos,
+        axis: bones_cubed::block::rotation::RotationAxis,
+        turns: i32,
+    ) {
+        use crate::transform_gizmo::{GizmoAction, GizmoKind, TransformGizmo};
+
+        inspect_click(app, system, root, pos);
+        let kind = GizmoKind::Block {
+            turn: [true; 3],
+            mirror: [true; 3],
+        };
+        app.world_mut()
+            .resource_mut::<TransformGizmo>()
+            .push_for_test(kind, GizmoAction::Turn(axis, turns));
+        app.world_mut().run_system(system).unwrap();
+        finish_edits(app, root);
+        app.world_mut().run_system(system).unwrap();
+    }
+
     #[test]
-    fn rotate_tool_keeps_fixed_actor_identity_and_checks_the_new_footprint() {
+    fn turning_keeps_fixed_actor_identity_and_checks_the_new_footprint() {
         use bones_cubed::actor::ActorUuid;
         use bones_cubed::actor::asset::Actor;
+        use bones_cubed::block::rotation::RotationAxis;
         use bones_cubed::edit::edit::{PlaceFixedActor, RegionModify};
         use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 
@@ -1148,7 +1181,7 @@ mod tests {
 
         let (mut app, dir, root) = tool_test_world();
         app.init_resource::<Inspector>();
-        app.world_mut().resource_mut::<Tools>().tool = Tool::Rotate;
+        app.world_mut().resource_mut::<Tools>().tool = Tool::EditBlock;
         let system = app.world_mut().register_system(controls);
         let one = BlockPos::new(1, 1, 1);
         let tall = BlockPos::new(3, 1, 1);
@@ -1190,7 +1223,7 @@ mod tests {
             let entity = actor_at(&app, anchor).unwrap();
             let uuid = *app.world().get::<ActorUuid>(entity).unwrap();
             let before = *app.world().get::<Transform>(entity).unwrap();
-            inspect_click(&mut app, system, root, clicked);
+            inspect_turn(&mut app, system, root, clicked, RotationAxis::Y, 1);
             assert_eq!(actor_at(&app, clicked), Some(entity));
             assert_eq!(app.world().get::<ActorUuid>(entity), Some(&uuid));
             assert_eq!(
@@ -1204,7 +1237,7 @@ mod tests {
 
         let entity = actor_at(&app, wide).unwrap();
         let history = app.world().get::<EditQueue>(root).unwrap().history_state();
-        inspect_click(&mut app, system, root, original_edge);
+        inspect_turn(&mut app, system, root, original_edge, RotationAxis::Y, 1);
         assert_eq!(
             app.world().resource::<Editor>().status,
             "Not enough room to rotate"
@@ -1216,13 +1249,7 @@ mod tests {
         assert_eq!(actor_at(&app, original_edge), Some(entity));
         assert_eq!(block_at(&app, root, blocker), grass);
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyH);
-        inspect_click(&mut app, system, root, original_edge);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
+        inspect_turn(&mut app, system, root, original_edge, RotationAxis::Y, 2);
         assert_eq!(actor_at(&app, original_edge), Some(entity));
         assert_eq!(
             app.world().get::<FixedActor>(entity).unwrap().rotation(),
@@ -1234,7 +1261,7 @@ mod tests {
             .unwrap()
             .push(RegionModify::single(blocker, air.clone()));
         finish_edits(&mut app, root);
-        inspect_click(&mut app, system, root, original_edge);
+        inspect_turn(&mut app, system, root, original_edge, RotationAxis::Y, 1);
         assert_eq!(actor_at(&app, wide), Some(entity));
         assert_eq!(actor_at(&app, blocker), Some(entity));
         assert_eq!(block_at(&app, root, original_edge), air);
@@ -1259,7 +1286,7 @@ mod tests {
     }
 
     #[test]
-    fn rotate_tool_turns_composite_parts_and_reports_an_unsupported_turn() {
+    fn turning_turns_composite_parts_and_reports_an_unsupported_turn() {
         use bones_cubed::block::rotation::RotationAxis;
         use bones_cubed::edit::edit::AddToComposite;
 
@@ -1290,17 +1317,9 @@ mod tests {
             });
         }
         finish_edits(&mut app, root);
-        app.world_mut().resource_mut::<Tools>().tool = Tool::Rotate;
+        app.world_mut().resource_mut::<Tools>().tool = Tool::EditBlock;
         let system = app.world_mut().register_system(controls);
-        {
-            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            input.press(KeyCode::ControlLeft);
-            input.press(KeyCode::AltLeft);
-        }
-        inspect_click(&mut app, system, root, pos);
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .reset_all();
+        inspect_turn(&mut app, system, root, pos, RotationAxis::Z, -1);
         let history = app.world().get::<EditQueue>(root).unwrap().history_state();
         let parts = |app: &App| {
             chunk_at(app, root, pos)
@@ -1323,7 +1342,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_ne!(expected, source);
         assert_eq!(parts(&app), expected);
-        inspect_click(&mut app, system, root, BlockPos::default());
+        inspect_turn(
+            &mut app,
+            system,
+            root,
+            BlockPos::default(),
+            RotationAxis::Y,
+            1,
+        );
         assert_eq!(
             app.world().resource::<Editor>().status,
             "This block cannot turn around that axis"
@@ -1340,7 +1366,8 @@ mod tests {
     }
 
     #[test]
-    fn edit_block_changes_composite_parts_individually_and_undoes_each_action() {
+    fn edit_block_changes_composite_parts_and_undoes_each_action() {
+        use bones_cubed::block::rotation::RotationAxis;
         use bones_cubed::block::shape::{ShapeProperties, Slab};
         use bones_cubed::edit::edit::AddToComposite;
 
@@ -1391,18 +1418,25 @@ mod tests {
             centered: false,
         })
         .apply(1);
+        // A new inspection edits the whole stack, which has no shape fields.
+        inspect_action(&mut app, system, "inspect-slab-height", Value::from(5.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), initial), (grass.clone(), 0)]);
+
+        inspect_action(&mut app, system, "inspect-part", Value::from(0.0));
         inspect_action(&mut app, system, "inspect-slab-height", Value::from(5.0));
         finish_edits(&mut app, root);
         assert_eq!(parts(&app), [(slab.clone(), changed), (grass.clone(), 0)]);
 
-        inspect_action(&mut app, system, "inspect-turn", Value::from("right"));
-        finish_edits(&mut app, root);
+        // The ring turns every part, and grass doesn't turn.
+        inspect_turn(&mut app, system, root, pos, RotationAxis::Y, 1);
         let turned = app
             .world()
             .resource::<Assets<Block>>()
             .get(&slab)
             .unwrap()
-            .rotate(changed);
+            .rotate_around(changed, RotationAxis::Y);
+        assert_ne!(turned, changed);
         assert_eq!(parts(&app), [(slab.clone(), turned), (grass, 0)]);
 
         inspect_action(&mut app, system, "inspect-remove", Value::from(1.0));
@@ -1418,6 +1452,113 @@ mod tests {
         inspect_action(&mut app, system, "inspect-slab-height", Value::from(8.0));
         finish_edits(&mut app, root);
         assert_eq!(parts(&app)[0], (slab, initial));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_block_turns_and_reorders_one_composite_part() {
+        use bones_cubed::block::rotation::RotationAxis;
+        use bones_cubed::block::shape::{ShapeProperties, Slab};
+        use bones_cubed::edit::edit::AddToComposite;
+
+        use crate::block_inspector::{Inspector, controls};
+        use crate::tools::{Tool, Tools};
+        use crate::transform_gizmo::{GizmoAction, GizmoKind, TransformGizmo};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.init_resource::<Inspector>();
+        let slab = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:dirt_slab>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let pos = BlockPos::new(1, 1, 1);
+        let low = ShapeProperties::Slab(Slab {
+            height: 4,
+            centered: false,
+        })
+        .apply(0);
+        let thin = ShapeProperties::Slab(Slab {
+            height: 2,
+            centered: false,
+        })
+        .apply(0);
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        for state in [low, thin] {
+            queue.push(AddToComposite {
+                pos,
+                block: slab.clone(),
+                state,
+            });
+        }
+        finish_edits(&mut app, root);
+        let parts = |app: &App| {
+            let index = block_state_at(app, root, pos).1;
+            chunk_at(app, root, pos)
+                .composition(index)
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab.clone(), thin)]);
+
+        app.world_mut().resource_mut::<Tools>().tool = Tool::EditBlock;
+        let system = app.world_mut().register_system(controls);
+        inspect_click(&mut app, system, root, pos);
+        let outline = |app: &App| app.world().resource::<TransformGizmo>().outline().len();
+        // <ALL> outlines nothing; a selected part is outlined.
+        assert_eq!(outline(&app), 0);
+        inspect_action(&mut app, system, "inspect-part", Value::from(1.0));
+        assert!(outline(&app) >= 12, "{}", outline(&app));
+        let turn = |app: &mut App, axis| {
+            let kind = GizmoKind::Block {
+                turn: [true; 3],
+                mirror: [true; 3],
+            };
+            app.world_mut()
+                .resource_mut::<TransformGizmo>()
+                .push_for_test(kind, GizmoAction::Turn(axis, 1));
+            app.world_mut().run_system(system).unwrap();
+            finish_edits(app, root);
+        };
+        // Only the selected part turns.
+        turn(&mut app, RotationAxis::X);
+        let blocks = app.world().resource::<Assets<Block>>();
+        let turned = blocks
+            .get(&slab)
+            .unwrap()
+            .rotate_around(thin, RotationAxis::X);
+        assert_ne!(turned, thin);
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab.clone(), turned)]);
+
+        // Moving it up draws it first, and it stays selected.
+        inspect_action(&mut app, system, "inspect-up", Value::from(1.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), turned), (slab.clone(), low)]);
+        turn(&mut app, RotationAxis::X);
+        let twice = app
+            .world()
+            .resource::<Assets<Block>>()
+            .get(&slab)
+            .unwrap()
+            .rotate_around(turned, RotationAxis::X);
+        assert_eq!(parts(&app), [(slab.clone(), twice), (slab.clone(), low)]);
+
+        // The first part can't move up, and the last can't move down.
+        let undo_len = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        inspect_action(&mut app, system, "inspect-up", Value::from(0.0));
+        inspect_action(&mut app, system, "inspect-down", Value::from(1.0));
+        finish_edits(&mut app, root);
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().undo_len(),
+            undo_len
+        );
+
+        inspect_action(&mut app, system, "inspect-down", Value::from(0.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab, twice)]);
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1599,6 +1740,204 @@ mod tests {
     }
 
     #[test]
+    fn the_composite_tool_shows_the_block_it_adds_inside_the_hovered_cell() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        use crate::ghost::{GhostModel, GhostTarget};
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let mut palette = app.world_mut().resource_mut::<Palette>();
+        let index = palette
+            .entries
+            .iter()
+            .position(|entry| entry.label == "Dirt Slab")
+            .unwrap();
+        palette.selected = Some(index);
+        let slab = palette.entries[index].block.clone();
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Composite;
+        let system = app.world_mut().register_system(use_tools);
+        let cell = BlockPos::new(1, 0, 1);
+        tool_frame(&mut app, system, root, cell, None);
+        let ghost = app
+            .world_mut()
+            .query::<&GhostTarget>()
+            .single(app.world())
+            .unwrap();
+        // Inside the hovered cell, not in front of it.
+        assert_eq!((ghost.world, ghost.pos), (root, cell));
+        assert!(matches!(&ghost.model, GhostModel::Inside(parts) if parts[0].0 == slab));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_composite_tool_stacks_a_picked_composite_onto_the_cell() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::block::shape::{ShapeProperties, Slab};
+
+        use crate::bookmarks::Bookmark;
+        use crate::ghost::{GhostModel, GhostTarget};
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let slab = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:dirt_slab>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let slab_state = |height| {
+            ShapeProperties::Slab(Slab {
+                height,
+                centered: false,
+            })
+            .apply(0)
+        };
+        let picked = vec![(slab.clone(), slab_state(4)), (slab.clone(), slab_state(2))];
+        app.world_mut()
+            .resource_scope(|world, mut tools: Mut<Tools>| {
+                world.resource_scope(|world, mut palette: Mut<Palette>| {
+                    tools
+                        .restore(
+                            &Bookmark::Composite(picked.clone()),
+                            &mut palette,
+                            world.resource::<Assets<Block>>(),
+                        )
+                        .unwrap();
+                });
+            });
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Composite;
+        let system = app.world_mut().register_system(use_tools);
+        let cell = BlockPos::new(1, 0, 1);
+        let grass = block_state_at(&app, root, cell);
+
+        tool_frame(&mut app, system, root, cell, None);
+        let ghost = app
+            .world_mut()
+            .query::<&GhostTarget>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(ghost.model, GhostModel::Inside(picked.clone()));
+
+        let undo_len = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        tool_frame(&mut app, system, root, cell, Some(true));
+        tool_frame(&mut app, system, root, cell, Some(false));
+        finish_edits(&mut app, root);
+        let index = block_state_at(&app, root, cell).1;
+        let mut expected = vec![grass.clone()];
+        expected.extend(picked);
+        assert_eq!(
+            chunk_at(&app, root, cell).composition(index).unwrap(),
+            expected.as_slice()
+        );
+        // One undo step takes the whole stack back off.
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().undo_len(),
+            undo_len + 1
+        );
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        finish_edits(&mut app, root);
+        assert_eq!(block_state_at(&app, root, cell), grass);
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_status_bar_shows_the_size_while_dragging() {
+        use crate::tools::{Tool, ToolMode, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        {
+            let mut tools = app.world_mut().resource_mut::<Tools>();
+            tools.tool = Tool::Brush;
+            tools.mode = ToolMode::Select;
+        }
+        let system = app.world_mut().register_system(use_tools);
+        tool_frame(&mut app, system, root, BlockPos::new(0, 0, 0), Some(true));
+        tool_frame(&mut app, system, root, BlockPos::new(2, 0, 0), None);
+        assert_eq!(app.world().resource::<Editor>().status, "3 x 1 x 1 blocks");
+        tool_frame(&mut app, system, root, BlockPos::new(2, 0, 1), None);
+        assert_eq!(app.world().resource::<Editor>().status, "3 x 1 x 2 blocks");
+        tool_frame(&mut app, system, root, BlockPos::new(2, 0, 1), Some(false));
+        assert_eq!(
+            app.world().resource::<Editor>().status,
+            "Selected 3 x 1 x 2 blocks"
+        );
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_middle_click_picks_the_hovered_block_and_keeps_the_tool() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::window::PrimaryWindow;
+        use bones_cubed::world::picking::HoveredBlock;
+        use bones_cubed::world::pos::BlockFace;
+
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, ToolMode, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let system = app.world_mut().register_system(use_tools);
+        let grass = BlockPos::new(1, 0, 1);
+        {
+            let mut tools = app.world_mut().resource_mut::<Tools>();
+            tools.tool = Tool::Brush;
+            tools.mode = ToolMode::Erase;
+        }
+        let middle = |app: &mut App, from: Vec2, to: Vec2| {
+            let ecs = app.world_mut();
+            ecs.get_mut::<PickableWorld>(root).unwrap().hovered = Some(HoveredBlock {
+                pos: grass,
+                face: BlockFace::Top,
+            });
+            for (at, down) in [(from, true), (to, false)] {
+                ecs.get_mut::<Window>(window)
+                    .unwrap()
+                    .set_cursor_position(Some(at));
+                let mut mouse = ecs.resource_mut::<ButtonInput<MouseButton>>();
+                if down {
+                    mouse.press(MouseButton::Middle);
+                } else {
+                    mouse.release(MouseButton::Middle);
+                }
+                ecs.run_system(system).unwrap();
+                ecs.resource_mut::<ButtonInput<MouseButton>>().clear();
+            }
+        };
+        let selected = |app: &App| {
+            app.world()
+                .resource::<Palette>()
+                .selected()
+                .map(|entry| entry.label.clone())
+        };
+        app.world_mut().resource_mut::<Palette>().selected = None;
+
+        // A drag orbits the camera and picks nothing.
+        middle(&mut app, Vec2::new(100.0, 100.0), Vec2::new(140.0, 100.0));
+        assert_eq!(selected(&app), None);
+
+        middle(&mut app, Vec2::new(100.0, 100.0), Vec2::new(101.0, 100.0));
+        assert_eq!(selected(&app).as_deref(), Some("Grass"));
+        let tools = app.world().resource::<Tools>();
+        assert_eq!((tools.tool, tools.mode), (Tool::Brush, ToolMode::Erase));
+        assert_eq!(app.world().resource::<Editor>().status, "Picked Grass");
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn picking_rotated_blocks_preserves_state_until_a_manual_palette_selection() {
         use bevy::ecs::system::RunSystemOnce;
         use bones_cubed::block::rotation::MIRRORED;
@@ -1645,7 +1984,8 @@ mod tests {
         let above = |x| BlockPos::new(x, 1, 1);
         app.world_mut().resource_mut::<Tools>().tool = Tool::Pick;
         click(&mut app, source);
-        assert_eq!(app.world().resource::<Tools>().tool, Tool::Stairs);
+        // Picking a shaped block places it with Place, keeping its shape.
+        assert_eq!(app.world().resource::<Tools>().tool, Tool::Brush);
         tool_frame(&mut app, system, root, floor(2), None);
         let ghost = app
             .world_mut()
@@ -1666,7 +2006,6 @@ mod tests {
             block_state_at(&app, root, above(6)),
             (stairs.clone(), state)
         );
-        app.world_mut().resource_mut::<Tools>().tool = Tool::Stairs;
 
         emit_toolbar(
             &mut app,
@@ -1892,6 +2231,66 @@ mod tests {
         clipboard_key(app, system, &[KeyCode::Enter]);
         finish_edits(app, world);
         app.world_mut().run_system(system).unwrap();
+    }
+
+    #[test]
+    fn selection_handles_move_and_turn_the_blocks_at_once() {
+        use bones_cubed::block::rotation::RotationAxis;
+        use bones_cubed::edit::edit::RegionModify;
+        use bones_cubed::edit::shape::BlockBox;
+
+        use crate::clipboard::{Clipboard, use_clipboard};
+        use crate::transform_gizmo::{GizmoAction, GizmoKind, TransformGizmo};
+
+        let (mut app, dir, root) = tool_test_world();
+        let clipboard = app.world_mut().register_system(use_clipboard);
+        app.world_mut().run_system(clipboard).unwrap();
+        let pos = |x, z| BlockPos::new(x, 1, z);
+        let air = block_at(&app, root, pos(2, 1));
+        let grass = block_at(&app, root, BlockPos::new(1, 0, 1));
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        queue.push(RegionModify::single(pos(1, 1), grass.clone()));
+        finish_edits(&mut app, root);
+        let undo_before = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        let selection = BlockBox::from_corners(pos(1, 1), pos(2, 1));
+        app.world_mut().resource_mut::<Clipboard>().selection = Some(selection);
+
+        let handle = |app: &mut App, action| {
+            app.world_mut()
+                .resource_mut::<TransformGizmo>()
+                .push_for_test(GizmoKind::Selection, action);
+            app.world_mut().run_system(clipboard).unwrap();
+            // Nothing is left to confirm.
+            assert!(
+                !app.world().resource::<Clipboard>().is_pasting() || {
+                    finish_edits(app, root);
+                    app.world_mut().run_system(clipboard).unwrap();
+                    !app.world().resource::<Clipboard>().is_pasting()
+                }
+            );
+        };
+
+        // An arrow step moves the blocks, and the selection follows.
+        handle(&mut app, GizmoAction::Move(IVec3::X));
+        assert_eq!(block_at(&app, root, pos(1, 1)), air);
+        assert_eq!(block_at(&app, root, pos(2, 1)), grass);
+        let moved = BlockBox::from_corners(pos(2, 1), pos(3, 1));
+        assert_eq!(app.world().resource::<Clipboard>().selection, Some(moved));
+
+        // A negative quarter turn around Y takes east to north and stands the
+        // row north to south, around its center.
+        handle(&mut app, GizmoAction::Turn(RotationAxis::Y, -1));
+        let selection = app.world().resource::<Clipboard>().selection.unwrap();
+        assert_eq!(selection, BlockBox::from_corners(pos(2, 0), pos(2, 1)));
+        assert_eq!(block_at(&app, root, pos(2, 0)), grass);
+        assert_eq!(block_at(&app, root, pos(2, 1)), air);
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().undo_len(),
+            undo_before + 2
+        );
+
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

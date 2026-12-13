@@ -52,6 +52,7 @@ fn pillar(stone: &Handle<Block>, air: Handle<Block>) -> Schematic {
 | `compositions`, `composition`, `add_composition` | The schematic's own list of [compositions](worlds-and-chunks.md#composite-blocks). A cell holding `<block:bones3:composite>` shows the composition its state points to. `add_composition` reuses an equal entry and returns `None` when the list has 65536 entries. |
 | `actors`, `push_actor`, `remove_actor` | The actor constructors. `push_actor` refuses a footprint that is empty or not inside the box. |
 | `rotated(quarter_turns, &blocks)` | A turned copy. See [Rotating and mirroring](#rotating-and-mirroring). |
+| `turned(axis, quarter_turns, &blocks)` | A copy turned around any axis, or `None`. See [Rotating and mirroring](#rotating-and-mirroring). |
 | `mirrored(axis, &blocks)` | A mirrored copy along an `Axis` from `bones_cubed::edit::shape`. See [Rotating and mirroring](#rotating-and-mirroring). |
 | `register_fixed_actors` | Registers the constructors' actors in `FixedActorTypes`. See [Fixed actors](#fixed-actors). |
 | `to_file`, `from_file` | Convert to and from `SchematicFile`. See [Files](#files). |
@@ -196,6 +197,16 @@ its state, and the parts of its composition turn instead.
 
 A fixed actor turns by the same amount and its anchor moves to the
 minimum corner of the rotated footprint.
+
+`turned(axis, quarter_turns, &blocks)` turns the schematic around a
+`RotationAxis` from `bones_cubed::block::rotation`, the same way
+`Block::rotate_around` turns a block: a positive turn is counterclockwise
+seen from the axis' positive end, so a positive turn around Y takes east
+(+X) to south (−Z), the opposite of `rotated`. The box's dimensions swap to
+match. Blocks and composition parts turn according to their rotation modes;
+a block that cannot turn that way keeps its state. Around Y it is
+`rotated(-quarter_turns, &blocks)`. Around X or Z it returns `None` when the
+schematic has fixed actors, because they only turn around Y.
 
 `mirrored(axis, &blocks)` moves the cell at `x` to `size.x - 1 - x` for
 `Axis::X`, and likewise for Y and Z. Each block's state is mirrored across

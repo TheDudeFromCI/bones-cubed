@@ -340,6 +340,58 @@ impl Schematic {
         out
     }
 
+    /// The schematic turned by quarter turns around a chunk axis, the same
+    /// way [`Block::rotate_around`] turns a block: a positive turn around
+    /// [`RotationAxis::Y`] takes east (+X) to south (−Z), the opposite of
+    /// [`Self::rotated`].
+    ///
+    /// Blocks turn according to their rotation modes, and so do the parts of
+    /// compositions; a block that cannot turn that way keeps its state.
+    /// Returns `None` for a turn around X or Z when the schematic has fixed
+    /// actors, which only turn around Y.
+    #[must_use]
+    pub fn turned(
+        &self,
+        axis: RotationAxis,
+        quarter_turns: i32,
+        blocks: &Assets<Block>,
+    ) -> Option<Self> {
+        let turns = quarter_turns.rem_euclid(4);
+        if axis == RotationAxis::Y {
+            return Some(self.rotated(-turns, blocks));
+        }
+        if !self.actors.is_empty() {
+            return None;
+        }
+        if turns == 0 {
+            return Some(self.clone());
+        }
+        let direction = match axis {
+            RotationAxis::X => IVec3::X,
+            RotationAxis::Y => IVec3::Y,
+            RotationAxis::Z => IVec3::Z,
+        };
+        let turn = move |vector: IVec3| {
+            (0 .. turns).fold(vector, |vector, _| {
+                direction.cross(vector) + direction * direction.dot(vector)
+            })
+        };
+        let old = self.size.as_ivec3();
+        let corner = turn(old - IVec3::ONE);
+        // Moves the turned cells back to start at zero.
+        let offset = -corner.min(IVec3::ZERO);
+        let size = turn(old).abs().as_uvec3();
+        let mut out = self.remap(
+            size,
+            |pos| (turn(pos.as_ivec3()) + offset).as_uvec3(),
+            |_| unreachable!("checked for actors above"),
+        );
+        out.restate(blocks, |block, state| {
+            block.rotate_around_by(state, axis, turns)
+        });
+        Some(out)
+    }
+
     /// Changes the state of every palette entry and composition part whose
     /// block asset is loaded, and rebuilds the palette lookup. Composite
     /// blocks keep their states, which index the compositions.
@@ -613,6 +665,36 @@ mod tests {
         assert_eq!(order, (1 ..= 12).collect::<Vec<_>>());
         assert!(schematic.block(UVec3::new(3, 0, 0)).is_none());
         assert!(!schematic.clone().set_block(UVec3::new(0, 2, 0), &block(1)));
+    }
+
+    #[test]
+    fn turning_works_around_every_axis() {
+        let blocks = Assets::default();
+        let schematic = numbered();
+        // Around Y, it is `rotated` the other way.
+        for turns in -2 ..= 5 {
+            let turned = schematic.turned(RotationAxis::Y, turns, &blocks).unwrap();
+            assert_eq!(turned.cells, schematic.rotated(-turns, &blocks).cells);
+        }
+        // A positive turn around X takes up (+Y) to north (+Z).
+        let turned = schematic.turned(RotationAxis::X, 1, &blocks).unwrap();
+        assert_eq!(turned.size(), UVec3::new(3, 2, 2));
+        assert_eq!(number(&turned, UVec3::new(0, 0, 0)), 4);
+        assert_eq!(number(&turned, UVec3::new(0, 0, 1)), 10);
+        // A positive turn around Z takes east (+X) to up (+Y).
+        let turned = schematic.turned(RotationAxis::Z, 1, &blocks).unwrap();
+        assert_eq!(turned.size(), UVec3::new(2, 3, 2));
+        assert_eq!(number(&turned, UVec3::new(1, 2, 0)), 3);
+        for axis in [RotationAxis::X, RotationAxis::Z] {
+            let back = schematic
+                .turned(axis, 1, &blocks)
+                .and_then(|turned| turned.turned(axis, -1, &blocks))
+                .unwrap();
+            assert_eq!(back.cells, schematic.cells);
+            assert_eq!(back.size(), schematic.size());
+            let full = schematic.turned(axis, 4, &blocks).unwrap();
+            assert_eq!(full.cells, schematic.cells);
+        }
     }
 
     #[test]

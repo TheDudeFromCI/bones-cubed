@@ -34,7 +34,8 @@ use crate::document::Editor;
 use crate::ghost::GhostWorld;
 use crate::preview_volume::{PreviewVolume, SELECT_COLOR};
 use crate::toast::Toast;
-use crate::tools::{UiNodes, pointer_over_ui};
+use crate::tools::{Tool, ToolMode, Tools, UiNodes, pointer_over_ui};
+use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo};
 
 const PASTE_COLOR: Color = Color::srgb(0.45, 1.0, 0.55);
 const SOURCE_COLOR: Color = Color::srgb(1.0, 0.66, 0.28);
@@ -65,6 +66,11 @@ pub(crate) struct Paste {
     rebuild: bool,
     /// Where the preview's marked cells were last worked out for.
     resolved: Option<BlockPos>,
+    /// A move the selection's handles started. It is confirmed as soon as no
+    /// arrow is being dragged.
+    immediate: bool,
+    /// Whether it was turned or mirrored.
+    transformed: bool,
 }
 
 impl Paste {
@@ -79,6 +85,8 @@ impl Paste {
             outline: None,
             rebuild: true,
             resolved: None,
+            immediate: false,
+            transformed: false,
         }
     }
 
@@ -98,6 +106,25 @@ impl Paste {
         self.schematic = Arc::new(schematic);
         self.rebuild = true;
         self.resolved = None;
+        self.transformed = true;
+    }
+
+    /// Like [`Self::transform`] for a change that may not be possible.
+    /// Returns whether it was.
+    fn try_transform(&mut self, change: impl FnOnce(&Schematic) -> Option<Schematic>) -> bool {
+        let Some(schematic) = change(&self.schematic) else {
+            return false;
+        };
+        self.transform(|_| schematic);
+        true
+    }
+
+    /// Whether a move would leave the blocks where they are.
+    fn unmoved(&self) -> bool {
+        match self.phase {
+            Phase::Move { source, .. } => !self.transformed && self.origin == source.min(),
+            _ => false,
+        }
     }
 
     /// Applies a button of the paste panel. Returns `false` for an unknown
@@ -213,7 +240,7 @@ impl Clipboard {
             "paste-panel",
             self.paste
                 .as_ref()
-                .is_some_and(|paste| paste.phase != Phase::Following),
+                .is_some_and(|paste| paste.phase != Phase::Following && !paste.immediate),
         );
         tree.set_var(
             "moving",
@@ -281,7 +308,10 @@ pub(crate) fn use_clipboard(
     world_cells: WorldCells,
     (registry, builtin): (Res<ContentRegistry>, Res<BuiltinContent>),
     mut toasts: MessageWriter<Toast>,
+    (mut gizmo, tools): (ResMut<TransformGizmo>, Res<Tools>),
 ) {
+    // Set again below while there is a selection or paste to show them on.
+    gizmo.set_target(None);
     let root = editor.idle_world().filter(|_| !editor.is_busy());
     if clipboard.world != root {
         clipboard.world = root;
@@ -342,7 +372,7 @@ pub(crate) fn use_clipboard(
         clipboard.pending_move = None;
     }
 
-    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes);
+    let over_ui = pointer_over_ui(hover_map.as_deref(), &nodes) || gizmo.captures_pointer();
     let hovered = picking.hovered.filter(|_| !over_ui);
     let air = builtin.air();
     let cursor = hovered.map(|hit| hit.pos.shift(hit.face));
@@ -412,6 +442,13 @@ pub(crate) fn use_clipboard(
             );
         }
     }
+    // The selection's handles move it at once: they start a move that is
+    // confirmed below, after a drag ends.
+    let gizmo_actions =
+        gizmo.take_actions(|kind| matches!(kind, GizmoKind::Selection | GizmoKind::Paste));
+    if !gizmo_actions.is_empty() && clipboard.paste.is_none() && clipboard.selection.is_some() {
+        actions.push("gizmo-move".into());
+    }
     if let Some(schematic) = loaded {
         let origin = start(&clipboard, BlockPos::default());
         clipboard.start_paste(schematic, origin, Phase::Paste, &mut commands);
@@ -419,7 +456,7 @@ pub(crate) fn use_clipboard(
 
     for action in actions {
         match action.as_str() {
-            "copy" | "move-selection" | "save-schematic"
+            "copy" | "move-selection" | "gizmo-move" | "save-schematic"
                 if clipboard
                     .paste
                     .as_ref()
@@ -429,7 +466,8 @@ pub(crate) fn use_clipboard(
                     editor.status = "Select a box in Select mode first".into();
                     continue;
                 };
-                if action == "move-selection" && !queue.is_idle() {
+                let moving = matches!(action.as_str(), "move-selection" | "gizmo-move");
+                if moving && !queue.is_idle() {
                     editor.status = "Wait for the current edit before moving the selection".into();
                     continue;
                 }
@@ -450,7 +488,7 @@ pub(crate) fn use_clipboard(
                     }
                     continue;
                 }
-                if action == "move-selection" {
+                if moving {
                     if schematic.cells().any(|(_, _, marker)| marker.is_some()) {
                         editor.status =
                             "Load all selected chunks before moving the selection".into();
@@ -482,6 +520,9 @@ pub(crate) fn use_clipboard(
                         },
                         &mut commands,
                     );
+                    if let Some(paste) = &mut clipboard.paste {
+                        paste.immediate = action == "gizmo-move";
+                    }
                 } else {
                     let schematic = Arc::new(schematic);
                     let origin = start(&clipboard, selection.min());
@@ -513,42 +554,7 @@ pub(crate) fn use_clipboard(
             "deselect" => clipboard.selection = None,
             "paste-cancel" => clipboard.cancel_paste(&mut commands),
             "paste-apply" => {
-                let Some(paste) = &clipboard.paste else {
-                    continue;
-                };
-                let edit = PasteSchematic {
-                    schematic: paste.schematic.clone(),
-                    origin: paste.origin,
-                };
-                match paste.phase {
-                    Phase::Following => continue,
-                    Phase::Move { source, history } => {
-                        if !queue.is_idle() || queue.history_state() != history {
-                            editor.status =
-                                "The world changed during the move. Cancel and start again.".into();
-                            continue;
-                        }
-                        let destination = paste.bounds();
-                        let result = Arc::new(OnceLock::new());
-                        queue.push(MoveSelection {
-                            source,
-                            destination: edit,
-                            air: air.clone(),
-                            result: result.clone(),
-                        });
-                        clipboard.pending_move = Some(PendingMove {
-                            destination,
-                            result,
-                        });
-                    }
-                    Phase::Paste => {
-                        let size = paste.schematic.size();
-                        editor.status =
-                            format!("Pasted {} x {} x {} blocks", size.x, size.y, size.z);
-                        queue.push(edit);
-                    }
-                }
-                clipboard.cancel_paste(&mut commands);
+                apply_paste(&mut clipboard, &mut queue, air, &mut editor, &mut commands);
             }
             action => {
                 if let Some(action) = action.strip_prefix("paste-")
@@ -556,6 +562,41 @@ pub(crate) fn use_clipboard(
                 {
                     paste.apply(action, &world_cells.blocks);
                 }
+            }
+        }
+    }
+
+    if let Some(paste) = &mut clipboard.paste
+        && paste.phase != Phase::Following
+    {
+        let blocks = &world_cells.blocks;
+        for action in gizmo_actions {
+            match action {
+                GizmoAction::Move(step) => paste.origin = BlockPos(*paste.origin + step),
+                GizmoAction::Turn(axis, turns) => {
+                    if !paste.try_transform(|schematic| schematic.turned(axis, turns, blocks)) {
+                        editor.status = "Fixed actors only turn around Y".into();
+                    }
+                }
+                GizmoAction::Mirror(axis) => {
+                    paste.transform(|schematic| schematic.mirrored(axis, blocks));
+                }
+            }
+        }
+    }
+    // A move started by the selection's handles is confirmed at once, or
+    // when its arrow is let go.
+    if let Some(paste) = &clipboard.paste
+        && paste.immediate
+        && !gizmo.dragging()
+    {
+        if paste.unmoved() {
+            clipboard.cancel_paste(&mut commands);
+        } else {
+            apply_paste(&mut clipboard, &mut queue, air, &mut editor, &mut commands);
+            // A move that cannot be confirmed is left to cancel.
+            if let Some(paste) = &mut clipboard.paste {
+                paste.immediate = false;
             }
         }
     }
@@ -602,6 +643,67 @@ pub(crate) fn use_clipboard(
         &mut previews,
         &mut commands,
     );
+
+    // Handles on the paste being positioned, or on the selection in Select
+    // mode.
+    let selecting = tools.tool == Tool::Brush && tools.mode == ToolMode::Select;
+    let target = match &clipboard.paste {
+        Some(paste) if paste.phase != Phase::Following => Some((paste.bounds(), GizmoKind::Paste)),
+        Some(_) => None,
+        None if selecting && clipboard.pending_move.is_none() => clipboard
+            .selection
+            .map(|selection| (selection, GizmoKind::Selection)),
+        None => None,
+    };
+    gizmo.set_target(target.map(|(bounds, kind)| GizmoTarget {
+        world: root,
+        bounds,
+        kind,
+    }));
+}
+
+/// Confirms the paste or move being positioned.
+fn apply_paste(
+    clipboard: &mut Clipboard,
+    queue: &mut EditQueue,
+    air: &Handle<Block>,
+    editor: &mut Editor,
+    commands: &mut Commands,
+) {
+    let Some(paste) = &clipboard.paste else {
+        return;
+    };
+    let edit = PasteSchematic {
+        schematic: paste.schematic.clone(),
+        origin: paste.origin,
+    };
+    match paste.phase {
+        Phase::Following => return,
+        Phase::Move { source, history } => {
+            if !queue.is_idle() || queue.history_state() != history {
+                editor.status = "The world changed during the move. Cancel and start again.".into();
+                return;
+            }
+            let destination = paste.bounds();
+            let result = Arc::new(OnceLock::new());
+            queue.push(MoveSelection {
+                source,
+                destination: edit,
+                air: air.clone(),
+                result: result.clone(),
+            });
+            clipboard.pending_move = Some(PendingMove {
+                destination,
+                result,
+            });
+        }
+        Phase::Paste => {
+            let size = paste.schematic.size();
+            editor.status = format!("Pasted {} x {} x {} blocks", size.x, size.y, size.z);
+            queue.push(edit);
+        }
+    }
+    clipboard.cancel_paste(commands);
 }
 
 struct PendingMove {
