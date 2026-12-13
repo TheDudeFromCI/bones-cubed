@@ -1,0 +1,519 @@
+//! Move actors to a new visual and logical position over time.
+
+use std::time::Duration;
+
+use bevy::prelude::*;
+#[cfg(feature = "render")]
+use bones_cubed_actor::anim::ActorAnimation;
+#[cfg(feature = "render")]
+use bones_cubed_actor::asset::Actor;
+#[cfg(feature = "render")]
+use bones_cubed_actor::blockbench::BlockbenchModel;
+use bones_cubed_actor::scene::ActorInstance;
+
+use crate::chunk::BChunk;
+use crate::fixed_actor::FixedActor;
+use crate::logical_pos::LogicalPos;
+
+/// Moves an actor to a new [`Transform`], [`LogicalPos`], or both.
+///
+/// The actor's logical position changes as soon as the message is read. Its
+/// transform moves from where it is to the target, interpolating
+/// translation, rotation and scale linearly, over the duration from
+/// [`over`](Self::over). Without a duration or an animation, the move is
+/// instant.
+///
+/// With only a transform, the logical position becomes the block that
+/// contains the target translation. With only a logical position, the
+/// transform keeps its rotation and scale and moves to the bottom centre of
+/// that block. Give both to place the actor off the centre of its block, for
+/// example on top of a half slab.
+///
+/// A [`FixedActor`] keeps its logical position: a move only changes its
+/// transform.
+///
+/// While the actor moves it carries an [`ActorMovement`]. A new move for the
+/// same actor replaces the one in progress, starting from the current
+/// transform.
+#[derive(Debug, Clone, Message)]
+pub struct MoveActorTo {
+    actor: Entity,
+    transform: Option<Transform>,
+    logical: Option<LogicalPos>,
+    duration: Option<Duration>,
+    #[cfg(feature = "render")]
+    animation: Option<String>,
+}
+
+impl MoveActorTo {
+    /// Moves an actor's transform, and its logical position to the block
+    /// that contains the target translation.
+    pub fn transform(actor: Entity, transform: Transform) -> Self {
+        Self::new(actor, Some(transform), None)
+    }
+
+    /// Moves an actor's logical position, and its transform to the bottom
+    /// centre of that block.
+    pub fn logical(actor: Entity, logical: LogicalPos) -> Self {
+        Self::new(actor, None, Some(logical))
+    }
+
+    /// Moves an actor's transform and logical position to separate targets.
+    pub fn both(actor: Entity, transform: Transform, logical: LogicalPos) -> Self {
+        Self::new(actor, Some(transform), Some(logical))
+    }
+
+    fn new(actor: Entity, transform: Option<Transform>, logical: Option<LogicalPos>) -> Self {
+        Self {
+            actor,
+            transform,
+            logical,
+            duration: None,
+            #[cfg(feature = "render")]
+            animation: None,
+        }
+    }
+
+    /// Moves the transform over `duration`. Zero is instant.
+    #[must_use]
+    pub fn over(mut self, duration: Duration) -> Self {
+        self.duration = Some(duration);
+        self
+    }
+
+    /// Loops the named animation while the actor moves, then returns to the
+    /// animation that was playing before the move. Without
+    /// [`over`](Self::over), the move lasts one play of the animation.
+    #[cfg(feature = "render")]
+    #[must_use]
+    pub fn with_animation(mut self, animation: impl Into<String>) -> Self {
+        self.animation = Some(animation.into());
+        self
+    }
+
+    /// The actor to move.
+    pub fn actor(&self) -> Entity {
+        self.actor
+    }
+}
+
+/// A move in progress, added by [`MoveActorTo`] and removed when the actor
+/// arrives.
+#[derive(Debug, Component)]
+pub struct ActorMovement {
+    from: Transform,
+    to: Transform,
+    /// `None` until the length of the animation is known.
+    duration: Option<f32>,
+    elapsed: f32,
+    #[cfg(feature = "render")]
+    animation: Option<String>,
+    /// The animation to loop again on arrival.
+    #[cfg(feature = "render")]
+    resume: Option<String>,
+}
+
+impl ActorMovement {
+    /// The transform the actor arrives at.
+    pub fn target(&self) -> &Transform {
+        &self.to
+    }
+
+    /// How far along the move is, from 0 to 1. Zero while the duration
+    /// waits for the animation to load.
+    pub fn progress(&self) -> f32 {
+        match self.duration {
+            Some(duration) if duration > 0.0 => (self.elapsed / duration).min(1.0),
+            Some(_) => 1.0,
+            None => 0.0,
+        }
+    }
+
+    fn sample(&self) -> Transform {
+        let t = self.progress();
+        Transform {
+            translation: self.from.translation.lerp(self.to.translation, t),
+            rotation: self.from.rotation.slerp(self.to.rotation, t),
+            scale: self.from.scale.lerp(self.to.scale, t),
+        }
+    }
+}
+
+#[cfg(feature = "render")]
+type Animation<'a> = Option<Mut<'a, ActorAnimation>>;
+#[cfg(not(feature = "render"))]
+type Animation<'a> = ();
+
+type MovedActor<'a> = (
+    &'a mut Transform,
+    Option<&'a ChildOf>,
+    Option<&'a mut LogicalPos>,
+    Has<FixedActor>,
+    Option<&'a ActorMovement>,
+    Animation<'a>,
+);
+
+/// The world-space offset of an actor's local translation: its parent
+/// chunk's position, if it is a child of a chunk.
+fn chunk_offset(parent: Option<&ChildOf>, chunks: &Query<&BChunk>) -> Vec3 {
+    parent
+        .and_then(|parent| chunks.get(parent.parent()).ok())
+        .map_or(Vec3::ZERO, |chunk| chunk.pos().as_vec3() * 16.0)
+}
+
+pub(super) fn start_actor_moves(
+    mut messages: MessageReader<MoveActorTo>,
+    mut actors: Query<MovedActor, With<ActorInstance>>,
+    chunks: Query<&BChunk>,
+    mut commands: Commands,
+) {
+    for message in messages.read() {
+        let Ok((mut transform, parent, logical, fixed, moving, animation)) =
+            actors.get_mut(message.actor)
+        else {
+            warn!("Cannot move {}: it is not an actor", message.actor);
+            continue;
+        };
+        let offset = chunk_offset(parent, &chunks);
+        let target = match (message.transform, message.logical) {
+            (Some(target), _) => target,
+            (None, Some(logical)) => Transform {
+                translation: logical.bottom_center() - offset,
+                ..*transform
+            },
+            (None, None) => *transform,
+        };
+
+        if fixed {
+            if message.logical.is_some() {
+                warn!(
+                    "Cannot change the logical position of fixed actor {}",
+                    message.actor
+                );
+            }
+        } else {
+            let new_logical = message
+                .logical
+                .unwrap_or_else(|| LogicalPos::containing(target.translation + offset));
+            match logical {
+                Some(mut logical) => {
+                    logical.set_if_neq(new_logical);
+                }
+                None => {
+                    commands.entity(message.actor).insert(new_logical);
+                }
+            }
+        }
+
+        #[cfg(feature = "render")]
+        let mut animation = animation;
+        // A move that interrupts an animated move keeps what to resume.
+        #[cfg(feature = "render")]
+        let resume = moving.and_then(|moving| moving.resume.clone()).or_else(|| {
+            animation
+                .as_ref()
+                .map(|animation| animation.playing().to_owned())
+                .filter(|playing| !playing.is_empty())
+        });
+        #[cfg(not(feature = "render"))]
+        let _ = (animation, moving);
+
+        #[cfg(feature = "render")]
+        let duration = match (message.duration, &message.animation) {
+            (Some(duration), _) => Some(Some(duration.as_secs_f32())),
+            (None, Some(_)) => Some(None),
+            (None, None) => None,
+        };
+        #[cfg(not(feature = "render"))]
+        let duration = message
+            .duration
+            .map(|duration| Some(duration.as_secs_f32()));
+
+        let Some(duration) = duration.filter(|duration| *duration != Some(0.0)) else {
+            // Instant: arrive now, and stop any animation of an earlier move.
+            transform.set_if_neq(target);
+            commands.entity(message.actor).remove::<ActorMovement>();
+            #[cfg(feature = "render")]
+            if let (Some(animation), Some(resume)) = (&mut animation, moving.and(resume)) {
+                resume_animation(animation, resume);
+            }
+            continue;
+        };
+
+        #[cfg(feature = "render")]
+        let resume = match (&mut animation, &message.animation) {
+            (Some(animation), Some(name)) => {
+                if animation.playing() != name {
+                    animation.play(name.clone()).repeat();
+                }
+                resume
+            }
+            // A move without an animation stops the one of an earlier move.
+            (Some(animation), None) => {
+                if let Some(resume) = moving.and(resume) {
+                    resume_animation(animation, resume);
+                }
+                None
+            }
+            (None, _) => None,
+        };
+
+        commands.entity(message.actor).insert(ActorMovement {
+            from: *transform,
+            to: target,
+            duration,
+            elapsed: 0.0,
+            #[cfg(feature = "render")]
+            animation: message.animation.clone(),
+            #[cfg(feature = "render")]
+            resume,
+        });
+    }
+}
+
+#[cfg(feature = "render")]
+fn resume_animation(animation: &mut ActorAnimation, resume: String) {
+    if animation.playing() != resume {
+        animation.play(resume).repeat();
+    }
+}
+
+#[cfg(feature = "render")]
+type ArrivingActor<'a> = (
+    Entity,
+    &'a mut ActorMovement,
+    &'a mut Transform,
+    &'a ActorInstance,
+    Option<&'a mut ActorAnimation>,
+);
+#[cfg(not(feature = "render"))]
+type ArrivingActor<'a> = (Entity, &'a mut ActorMovement, &'a mut Transform);
+
+pub(super) fn move_actors(
+    // Apps without a clock, such as some tests, never advance moves.
+    time: Option<Res<Time>>,
+    mut actors: Query<ArrivingActor>,
+    #[cfg(feature = "render")] definitions: Option<Res<Assets<Actor>>>,
+    #[cfg(feature = "render")] models: Option<Res<Assets<BlockbenchModel>>>,
+    mut commands: Commands,
+) {
+    let Some(time) = time else {
+        return;
+    };
+    #[cfg(feature = "render")]
+    let length = |instance: &ActorInstance, name: &str| -> Option<f32> {
+        let definition = definitions.as_ref()?.get(&instance.0)?;
+        let model = models.as_ref()?.get(definition.model())?;
+        Some(model.clip(name).map_or(0.0, |clip| clip.duration()))
+    };
+
+    for item in &mut actors {
+        #[cfg(feature = "render")]
+        let (entity, mut movement, mut transform, instance, animation) = item;
+        #[cfg(not(feature = "render"))]
+        let (entity, mut movement, mut transform) = item;
+
+        #[cfg(feature = "render")]
+        if movement.duration.is_none() {
+            let name = movement.animation.as_deref().unwrap_or_default();
+            // Wait until the model loads to learn the animation's length.
+            let Some(length) = length(instance, name) else {
+                continue;
+            };
+            movement.duration = Some(length);
+        }
+
+        movement.elapsed += time.delta_secs();
+        transform.set_if_neq(movement.sample());
+        if movement.progress() < 1.0 {
+            continue;
+        }
+        commands.entity(entity).remove::<ActorMovement>();
+        #[cfg(feature = "render")]
+        if let (Some(mut animation), Some(resume)) = (animation, movement.resume.take()) {
+            resume_animation(&mut animation, resume);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bones_cubed_block::asset::Block;
+
+    use super::*;
+    use crate::pos::{ChunkPos, LocalPos};
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_message::<MoveActorTo>()
+            .add_systems(Update, (move_actors, start_actor_moves).chain());
+        #[cfg(feature = "render")]
+        app.init_resource::<Assets<Actor>>()
+            .init_resource::<Assets<BlockbenchModel>>();
+        app
+    }
+
+    fn step(app: &mut App, seconds: f32) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(seconds));
+        app.update();
+    }
+
+    fn send(app: &mut App, message: MoveActorTo) {
+        app.world_mut().write_message(message);
+    }
+
+    fn actor(app: &mut App, bundle: impl Bundle) -> Entity {
+        app.world_mut()
+            .spawn((
+                ActorInstance(Handle::default()),
+                LogicalPos::default(),
+                bundle,
+            ))
+            .id()
+    }
+
+    #[test]
+    fn moves_without_a_duration_are_instant() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        let target = Transform::from_xyz(3.5, 1.5, -0.5).with_scale(Vec3::splat(2.0));
+        send(&mut app, MoveActorTo::transform(actor, target));
+        step(&mut app, 0.1);
+        let world = app.world();
+        assert_eq!(world.get::<Transform>(actor), Some(&target));
+        assert_eq!(
+            world.get::<LogicalPos>(actor),
+            Some(&LogicalPos::new(3, 1, -1))
+        );
+        assert!(world.get::<ActorMovement>(actor).is_none());
+    }
+
+    #[test]
+    fn timed_moves_snap_the_logical_position_and_lerp_the_transform() {
+        let mut app = app();
+        let start = Transform::from_xyz(0.5, 0.0, 0.5);
+        let actor = actor(&mut app, start);
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0)).over(Duration::from_secs(1)),
+        );
+        step(&mut app, 0.25);
+        let world = app.world();
+        assert_eq!(
+            world.get::<LogicalPos>(actor),
+            Some(&LogicalPos::new(4, 0, 0))
+        );
+        assert_eq!(world.get::<Transform>(actor), Some(&start));
+        assert_eq!(world.get::<ActorMovement>(actor).unwrap().progress(), 0.0);
+
+        step(&mut app, 0.25);
+        let x = |app: &App| app.world().get::<Transform>(actor).unwrap().translation.x;
+        assert!((x(&app) - 1.5).abs() < 1e-5);
+        step(&mut app, 0.5);
+        assert!((x(&app) - 3.5).abs() < 1e-5);
+        step(&mut app, 0.5);
+        assert_eq!(
+            app.world().get::<Transform>(actor).unwrap().translation,
+            Vec3::new(4.5, 0.0, 0.5)
+        );
+        assert!(app.world().get::<ActorMovement>(actor).is_none());
+    }
+
+    #[test]
+    fn both_targets_can_differ_and_chunk_children_move_in_world_blocks() {
+        let mut app = app();
+        let chunk = app
+            .world_mut()
+            .spawn(BChunk::new(
+                ChunkPos::new(1, 0, 0),
+                Handle::<Block>::default(),
+            ))
+            .id();
+        let actor = actor(
+            &mut app,
+            (ChildOf(chunk), Transform::from_xyz(0.5, 0.0, 0.5)),
+        );
+
+        // Standing on a half slab in block (17, 0, 2).
+        let on_slab = Transform::from_xyz(1.5, 0.5, 2.5);
+        let cell = LogicalPos::new(17, 0, 2);
+        send(&mut app, MoveActorTo::both(actor, on_slab, cell));
+        step(&mut app, 0.1);
+        assert_eq!(app.world().get::<Transform>(actor), Some(&on_slab));
+        assert_eq!(app.world().get::<LogicalPos>(actor), Some(&cell));
+
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(20, 3, 4)),
+        );
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(actor).unwrap().translation,
+            Vec3::new(4.5, 3.0, 4.5)
+        );
+
+        send(
+            &mut app,
+            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 0.0, 0.5)),
+        );
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<LogicalPos>(actor),
+            Some(&LogicalPos::new(18, 0, 0))
+        );
+    }
+
+    #[test]
+    fn a_new_move_replaces_the_one_in_progress() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(8, 0, 0)).over(Duration::from_secs(1)),
+        );
+        step(&mut app, 0.5);
+        step(&mut app, 0.5);
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(0, 0, 2)),
+        );
+        step(&mut app, 0.1);
+        assert_eq!(
+            app.world().get::<Transform>(actor).unwrap().translation,
+            Vec3::new(0.5, 0.0, 2.5)
+        );
+        assert!(app.world().get::<ActorMovement>(actor).is_none());
+        step(&mut app, 1.0);
+        assert_eq!(
+            app.world().get::<Transform>(actor).unwrap().translation,
+            Vec3::new(0.5, 0.0, 2.5)
+        );
+    }
+
+    #[test]
+    fn fixed_actors_keep_their_logical_position() {
+        let mut app = app();
+        let anchor = LogicalPos::new(1, 2, 3);
+        let actor = app
+            .world_mut()
+            .spawn((
+                ActorInstance(Handle::default()),
+                anchor,
+                FixedActor::new_for_test(LocalPos::new(1, 2, 3)),
+                Transform::from_xyz(1.5, 2.0, 3.5),
+            ))
+            .id();
+        let target = Transform::from_xyz(1.5, 2.25, 3.5);
+        send(&mut app, MoveActorTo::transform(actor, target));
+        send(
+            &mut app,
+            MoveActorTo::both(actor, target, LogicalPos::new(9, 9, 9)),
+        );
+        step(&mut app, 0.1);
+        assert_eq!(app.world().get::<Transform>(actor), Some(&target));
+        assert_eq!(app.world().get::<LogicalPos>(actor), Some(&anchor));
+    }
+}

@@ -82,6 +82,16 @@ pub struct FixedActor {
 }
 
 impl FixedActor {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(pos: LocalPos) -> Self {
+        Self {
+            pos,
+            size: UVec3::ONE,
+            rotation: FixedActorRotation::None,
+            footprint: None,
+        }
+    }
+
     /// Gets the anchor position in the parent chunk.
     pub fn pos(&self) -> LocalPos {
         self.pos

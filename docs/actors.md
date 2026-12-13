@@ -106,6 +106,59 @@ An open [SQLite world](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)
 saves a dynamic actor in the chunk of its logical position, not of its
 transform, and restores both.
 
+## Moving actors
+
+Write a `bones_cubed::world::movement::MoveActorTo` message to move an actor
+to a new transform, logical position, or both:
+
+| Constructor | Target |
+| ----------- | ------ |
+| `MoveActorTo::transform(actor, transform)` | The transform. The logical position becomes the block that contains the target translation. |
+| `MoveActorTo::logical(actor, pos)` | The logical position. The transform keeps its rotation and scale and moves to `pos.bottom_center()`. |
+| `MoveActorTo::both(actor, transform, pos)` | Both, separately. Use this for an actor that stands off the centre of its block. |
+
+The transform targets are relative to the actor's parent, like `Transform`
+itself. The logical position changes as soon as the message is read. The
+transform moves from where it is to the target, interpolating translation,
+rotation and scale linearly.
+
+| Builder method | Effect |
+| -------------- | ------ |
+| `.over(duration)` | Moves the transform over `duration`. Zero is instant. |
+| `.with_animation(name)` | Loops `name` while the actor moves, then loops again the animation that was playing before the move. Without `.over`, the move lasts one play of the animation. Requires `render`. |
+
+Without a duration or an animation, the move is instant.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::world::logical_pos::LogicalPos;
+use bones_cubed::world::movement::MoveActorTo;
+use bones_cubed::world::pos::BlockFace;
+
+fn step_east(
+    actors: Query<(Entity, &LogicalPos)>,
+    mut moves: MessageWriter<MoveActorTo>,
+) {
+    for (actor, pos) in &actors {
+        let next = LogicalPos(pos.0.shift(BlockFace::East));
+        moves.write(MoveActorTo::logical(actor, next).with_animation("walk"));
+    }
+}
+```
+
+While an actor moves, it carries a `bones_cubed::world::movement::ActorMovement`
+component. `ActorMovement::target()` returns the target transform and
+`ActorMovement::progress()` how far along the move is, from 0 to 1. The
+component is removed when the actor arrives. A new move for the same actor
+replaces the one in progress and starts from the current transform. If both
+moves play the same animation, it keeps playing without restarting.
+
+When the length comes from the animation, the move waits for the actor's
+model to load before it starts. If the model has no animation with that
+name, a warning is logged and the actor arrives on the next frame. A fixed actor keeps its logical position: a move only
+changes its transform, and a message that names a logical position for it
+logs a warning.
+
 ## Animation
 
 `ActorAnimation` controls playback. By default the actor loops its
@@ -195,6 +248,10 @@ Variety components are installed in `PreUpdate` after Bevy's
 `AssetTrackingSystems` and in `PostUpdate` for actors spawned during
 `Update`. SQLite restores apply variety components as part of restoring
 the actor.
+
+`WorldSystemSets::MoveActors` runs in `Update` before
+`ActorSystemSets::PlayAnimation`, so an animation a move starts plays in the
+same frame.
 
 `ActorSystemSets` runs in `Update` in this order: `BuildActorModel` →
 `PrepareAnimPlayers` → `PlayAnimation`. `PrepareAnimPlayers` has no systems of
