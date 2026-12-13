@@ -202,21 +202,28 @@ To place a shaped block, select its [shape variant](assets.md#shapes) in the
 palette, place it, then reshape and turn it with **Edit block**.
 
 **Edit block** shows the block's name, pack, facing and local up direction.
-Shape blocks offer size and profile controls for their shape. Select a
-composite part to reshape it independently, or use **Remove** beside that
-part. The last remaining part becomes an ordinary block. Fixed actors show
-their facing direction. Edits apply immediately as separate undo entries.
-Press **Escape**, click empty space, or switch tools to close the panel.
+Shape blocks offer size and profile controls for their shape. Fixed actors
+show their facing direction. Edits apply immediately as separate undo
+entries. Press **Escape**, click empty space, or switch tools to close the
+panel.
+
+A composite lists `<ALL>` and then its parts in drawing order. Later parts
+draw over earlier ones. `<ALL>` is selected when you inspect a composite:
+the handles then turn and mirror the whole stack, and no shape controls are
+shown. Select a part to edit only that part: the panel shows its facing and
+shape controls, and the handles turn and mirror only it. Beside each part,
+**Up** and **Down** move it one place earlier or later in the drawing order,
+and **Remove** removes it. The last remaining part becomes an ordinary block.
 
 While a block is inspected, rings around it turn it a quarter turn around X
 (red), Y (green) or Z (blue), and plates outside the rings mirror it along
 that axis. The arrowheads on each ring show which way a click turns. Hold
 **Alt** to turn the other way; the arrowheads flip while it is held. Only the
-turns and mirrors its rotation mode allows are shown, and a composite shows
-those of any of its parts. Composite parts turn according to their own
-rotation modes. A fixed actor shows the Y ring only. Its anchor stays at the
-same minimum corner, and a quarter turn that expands its footprint needs
-free cells. Each turn or mirror is one undoable edit.
+turns and mirrors its rotation mode allows are shown. With `<ALL>`
+selected, a composite shows those of any of its parts, and each part turns
+according to its own rotation mode. A fixed actor shows the Y ring only. Its
+anchor stays at the same minimum corner, and a quarter turn that expands its
+footprint needs free cells. Each turn or mirror is one undoable edit.
 
 Composite orients a palette selection away from the clicked face when the
 block's rotation mode allows it. Picked blocks keep their copied

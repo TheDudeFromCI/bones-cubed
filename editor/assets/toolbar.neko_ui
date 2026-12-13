@@ -925,14 +925,33 @@ layout div {
     with div if len($block-inspector["parts"]) > 0 {
       class shape-fields;
       with p { class hint; text: "Composite parts"; }
+      with button {
+        class tool;
+        class primary if $block-inspector["all"];
+        on click { emit { name: "inspect-part", value: "all" }; }
+        with p { text: "<ALL>"; }
+      }
       with div for local part of $block-inspector["parts"] {
         class row;
         column-gap: 4px;
         with button {
           class tool;
           class primary if $part["selected"];
+          flex-grow: 1;
           on click { emit { name: "inspect-part", value: $part["index"] }; }
           with p { text: $part["name"]; }
+        }
+        with button {
+          class tool;
+          on click { emit { name: "inspect-up", value: $part["index"] }; }
+          with p { text: "Up"; }
+          with tooltip { class neko-tooltip-below; text: "Draw earlier, under the parts after it"; }
+        }
+        with button {
+          class tool;
+          on click { emit { name: "inspect-down", value: $part["index"] }; }
+          with p { text: "Down"; }
+          with tooltip { class neko-tooltip-below; text: "Draw later, over the parts before it"; }
         }
         with button {
           class tool;
@@ -941,7 +960,7 @@ layout div {
         }
       }
     }
-    with p { text: $block-inspector["basis"]; }
+    with p if $block-inspector["basis"] != "" { text: $block-inspector["basis"]; }
     with shape-fields if $block-inspector["shape"] != "" {
       kind: $block-inspector["shape"];
       values: $block-inspector["settings"];

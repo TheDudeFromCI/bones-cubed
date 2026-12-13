@@ -1418,6 +1418,12 @@ mod tests {
             centered: false,
         })
         .apply(1);
+        // A new inspection edits the whole stack, which has no shape fields.
+        inspect_action(&mut app, system, "inspect-slab-height", Value::from(5.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), initial), (grass.clone(), 0)]);
+
+        inspect_action(&mut app, system, "inspect-part", Value::from(0.0));
         inspect_action(&mut app, system, "inspect-slab-height", Value::from(5.0));
         finish_edits(&mut app, root);
         assert_eq!(parts(&app), [(slab.clone(), changed), (grass.clone(), 0)]);
@@ -1446,6 +1452,109 @@ mod tests {
         inspect_action(&mut app, system, "inspect-slab-height", Value::from(8.0));
         finish_edits(&mut app, root);
         assert_eq!(parts(&app)[0], (slab, initial));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_block_turns_and_reorders_one_composite_part() {
+        use bones_cubed::block::rotation::RotationAxis;
+        use bones_cubed::block::shape::{ShapeProperties, Slab};
+        use bones_cubed::edit::edit::AddToComposite;
+
+        use crate::block_inspector::{Inspector, controls};
+        use crate::tools::{Tool, Tools};
+        use crate::transform_gizmo::{GizmoAction, GizmoKind, TransformGizmo};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.init_resource::<Inspector>();
+        let slab = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:dirt_slab>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let pos = BlockPos::new(1, 1, 1);
+        let low = ShapeProperties::Slab(Slab {
+            height: 4,
+            centered: false,
+        })
+        .apply(0);
+        let thin = ShapeProperties::Slab(Slab {
+            height: 2,
+            centered: false,
+        })
+        .apply(0);
+        let mut queue = app.world_mut().get_mut::<EditQueue>(root).unwrap();
+        for state in [low, thin] {
+            queue.push(AddToComposite {
+                pos,
+                block: slab.clone(),
+                state,
+            });
+        }
+        finish_edits(&mut app, root);
+        let parts = |app: &App| {
+            let index = block_state_at(app, root, pos).1;
+            chunk_at(app, root, pos)
+                .composition(index)
+                .unwrap()
+                .to_vec()
+        };
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab.clone(), thin)]);
+
+        app.world_mut().resource_mut::<Tools>().tool = Tool::EditBlock;
+        let system = app.world_mut().register_system(controls);
+        inspect_click(&mut app, system, root, pos);
+        inspect_action(&mut app, system, "inspect-part", Value::from(1.0));
+        let turn = |app: &mut App, axis| {
+            let kind = GizmoKind::Block {
+                turn: [true; 3],
+                mirror: [true; 3],
+            };
+            app.world_mut()
+                .resource_mut::<TransformGizmo>()
+                .push_for_test(kind, GizmoAction::Turn(axis, 1));
+            app.world_mut().run_system(system).unwrap();
+            finish_edits(app, root);
+        };
+        // Only the selected part turns.
+        turn(&mut app, RotationAxis::X);
+        let blocks = app.world().resource::<Assets<Block>>();
+        let turned = blocks
+            .get(&slab)
+            .unwrap()
+            .rotate_around(thin, RotationAxis::X);
+        assert_ne!(turned, thin);
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab.clone(), turned)]);
+
+        // Moving it up draws it first, and it stays selected.
+        inspect_action(&mut app, system, "inspect-up", Value::from(1.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), turned), (slab.clone(), low)]);
+        turn(&mut app, RotationAxis::X);
+        let twice = app
+            .world()
+            .resource::<Assets<Block>>()
+            .get(&slab)
+            .unwrap()
+            .rotate_around(turned, RotationAxis::X);
+        assert_eq!(parts(&app), [(slab.clone(), twice), (slab.clone(), low)]);
+
+        // The first part can't move up, and the last can't move down.
+        let undo_len = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        inspect_action(&mut app, system, "inspect-up", Value::from(0.0));
+        inspect_action(&mut app, system, "inspect-down", Value::from(1.0));
+        finish_edits(&mut app, root);
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().undo_len(),
+            undo_len
+        );
+
+        inspect_action(&mut app, system, "inspect-down", Value::from(0.0));
+        finish_edits(&mut app, root);
+        assert_eq!(parts(&app), [(slab.clone(), low), (slab, twice)]);
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }

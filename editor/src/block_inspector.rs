@@ -33,7 +33,8 @@ use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo
 pub(crate) struct Inspector {
     world: Option<Entity>,
     pos: Option<BlockPos>,
-    part: usize,
+    /// The composite part being edited, or `None` to edit the whole cell.
+    part: Option<usize>,
     rotation: Option<Arc<OnceLock<&'static str>>>,
 }
 
@@ -96,9 +97,33 @@ impl InspectorCells<'_, '_> {
         self.blocks.get(handle).map_or("Loading block", Block::name)
     }
 
-    fn view(&self, pos: BlockPos, cell: &Cell, index: usize) -> Value {
+    fn view(&self, pos: BlockPos, cell: &Cell, inspector: &Inspector) -> Value {
         let (name, pack, basis, parts, shape) = match cell {
             Cell::Block(parts) => {
+                let shown = inspector.shown_part(parts);
+                let list = Value::list(parts.iter().enumerate().map(|(i, (handle, _))| {
+                    Value::dict([
+                        ("name", Value::from(self.name(handle))),
+                        ("index", Value::from(i as f64)),
+                        ("selected", Value::from(shown == Some(i))),
+                    ])
+                }));
+                let Some(index) = shown else {
+                    // The whole composite: no part's settings.
+                    return Value::dict([
+                        ("name", Value::from("Composite block")),
+                        ("pack", Value::from(format!("{} parts", parts.len()))),
+                        (
+                            "pos",
+                            Value::from(format!("{}, {}, {}", pos.x, pos.y, pos.z)),
+                        ),
+                        ("basis", Value::from("")),
+                        ("all", Value::from(true)),
+                        ("parts", list),
+                        ("shape", Value::from("")),
+                        ("settings", ShapeSettings::default().values()),
+                    ]);
+                };
                 let Some((handle, state)) = parts.get(index) else {
                     return Value::Null;
                 };
@@ -112,13 +137,7 @@ impl InspectorCells<'_, '_> {
                     .id(handle)
                     .map_or("Unregistered", |id| id.pack());
                 let parts = if parts.len() > 1 {
-                    Value::list(parts.iter().enumerate().map(|(i, (handle, _))| {
-                        Value::dict([
-                            ("name", Value::from(self.name(handle))),
-                            ("index", Value::from(i as f64)),
-                            ("selected", Value::from(i == index)),
-                        ])
-                    }))
+                    list
                 } else {
                     Value::list::<Value>([])
                 };
@@ -158,6 +177,7 @@ impl InspectorCells<'_, '_> {
                 Value::from(format!("{}, {}, {}", pos.x, pos.y, pos.z)),
             ),
             ("basis", Value::from(basis)),
+            ("all", Value::from(false)),
             ("parts", parts),
             (
                 "shape",
@@ -260,7 +280,18 @@ impl Inspector {
 
     fn close(&mut self) {
         self.pos = None;
-        self.part = 0;
+        self.part = None;
+    }
+
+    /// The part the panel and handles edit: the selected part of a
+    /// composite, the only part of an ordinary block, or `None` for a whole
+    /// composite.
+    fn shown_part(&self, parts: &[(Handle<Block>, u16)]) -> Option<usize> {
+        if parts.len() == 1 {
+            Some(0)
+        } else {
+            self.part.filter(|part| *part < parts.len())
+        }
     }
 }
 
@@ -321,7 +352,7 @@ pub(crate) fn controls(
     {
         let hit = pick.hovered.filter(|hit| !outside_slice(hit.pos.y));
         if tools.tool == Tool::EditBlock {
-            inspector.part = 0;
+            inspector.part = None;
             inspector.pos = hit.and_then(|hit| match cells.at(world, hit.pos)? {
                 Cell::Block(_) => Some(hit.pos),
                 Cell::Actor(actor) => Some(actor.anchor),
@@ -335,7 +366,7 @@ pub(crate) fn controls(
         && let Some(cell) = cells.at(world, pos)
     {
         if let Cell::Block(parts) = &cell {
-            inspector.part = inspector.part.min(parts.len().saturating_sub(1));
+            inspector.part = inspector.part.filter(|part| *part < parts.len());
         }
         for event in events.read() {
             let Some(name) = event.value.get("name").and_then(Value::as_str) else {
@@ -349,10 +380,12 @@ pub(crate) fn controls(
                 .filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0)
                 .map(|n| n as usize);
             if name == "inspect-part" {
-                if let Cell::Block(parts) = &cell
-                    && let Some(index) = index.filter(|i| *i < parts.len())
-                {
-                    inspector.part = index;
+                if let Cell::Block(parts) = &cell {
+                    if value.as_str() == Some("all") {
+                        inspector.part = None;
+                    } else if let Some(index) = index.filter(|i| *i < parts.len()) {
+                        inspector.part = Some(index);
+                    }
                 }
                 continue;
             }
@@ -361,9 +394,27 @@ pub(crate) fn controls(
             }
             match &cell {
                 Cell::Block(parts) => {
+                    let shown = inspector.shown_part(parts);
                     if let Some(after) =
-                        change_parts(&cells.blocks, parts, inspector.part, name, value, index)
+                        change_parts(&cells.blocks, parts, shown, name, value, index)
                     {
+                        // Keep the same part selected after a removal or move.
+                        if name == "inspect-remove"
+                            && let (Some(part), Some(removed)) = (inspector.part, index)
+                        {
+                            inspector.part = match part.cmp(&removed) {
+                                std::cmp::Ordering::Less => Some(part),
+                                std::cmp::Ordering::Equal => None,
+                                std::cmp::Ordering::Greater => Some(part - 1),
+                            };
+                        }
+                        if let Some((index, other)) = moved(name, index, parts.len()) {
+                            inspector.part = inspector.part.map(|part| match part {
+                                part if part == index => other,
+                                part if part == other => index,
+                                part => part,
+                            });
+                        }
                         queue.push(ChangeParts {
                             pos,
                             before: parts.clone(),
@@ -381,8 +432,25 @@ pub(crate) fn controls(
                 continue;
             }
             match (action, &cell) {
-                (GizmoAction::Turn(axis, turns), Cell::Block(_)) => {
-                    inspector.rotate(&mut queue, Turn::Block(pos, axis, turns));
+                (GizmoAction::Turn(axis, turns), Cell::Block(parts)) => {
+                    match inspector.part.filter(|_| parts.len() > 1) {
+                        Some(part) => {
+                            let after = change_part(parts, part, |handle, state| {
+                                cells.blocks.get(handle).map_or(state, |block| {
+                                    block.rotate_around_by(state, axis, turns)
+                                })
+                            });
+                            push_or(
+                                &mut queue,
+                                &mut editor,
+                                pos,
+                                parts,
+                                after,
+                                || "This part cannot turn around that axis",
+                            );
+                        }
+                        None => inspector.rotate(&mut queue, Turn::Block(pos, axis, turns)),
+                    }
                 }
                 (GizmoAction::Turn(RotationAxis::Y, turns), Cell::Actor(_)) => {
                     if let Some(Cell::Actor(actor)) = cells.at(world, pos) {
@@ -402,38 +470,40 @@ pub(crate) fn controls(
                         Axis::Y => RotationAxis::Y,
                         Axis::Z => RotationAxis::Z,
                     };
-                    let after: Composition = parts
-                        .iter()
-                        .map(|(handle, state)| {
-                            let state = cells
-                                .blocks
-                                .get(handle)
-                                .map_or(*state, |block| block.mirror(*state, normal));
-                            (handle.clone(), state)
-                        })
-                        .collect();
-                    if after == *parts {
-                        editor.status = "This block cannot be mirrored that way".into();
-                    } else {
-                        queue.push(ChangeParts {
-                            pos,
-                            before: parts.clone(),
-                            after,
-                        });
-                    }
+                    let mirror = |handle: &Handle<Block>, state| {
+                        cells
+                            .blocks
+                            .get(handle)
+                            .map_or(state, |block| block.mirror(state, normal))
+                    };
+                    let after = match inspector.part.filter(|_| parts.len() > 1) {
+                        Some(part) => change_part(parts, part, mirror),
+                        None => parts
+                            .iter()
+                            .map(|(handle, state)| (handle.clone(), mirror(handle, *state)))
+                            .collect(),
+                    };
+                    push_or(
+                        &mut queue,
+                        &mut editor,
+                        pos,
+                        parts,
+                        after,
+                        || "This block cannot be mirrored that way",
+                    );
                 }
                 _ => {}
             }
         }
         if let Some(root) = root {
-            let (bounds, kind) = gizmo_target(&cells.blocks, pos, &cell);
+            let (bounds, kind) = gizmo_target(&cells.blocks, pos, &cell, inspector.part);
             gizmo.set_target(Some(GizmoTarget {
                 world: root,
                 bounds,
                 kind,
             }));
         }
-        show(cells.view(pos, &cell, inspector.part));
+        show(cells.view(pos, &cell, &inspector));
     } else {
         inspector.close();
         events.clear();
@@ -444,10 +514,20 @@ pub(crate) fn controls(
 /// The box and handles of the inspected cell: rings for the axes a block
 /// turns around and plates for the axes it mirrors along. Fixed actors turn
 /// around Y and do not mirror.
-fn gizmo_target(blocks: &Assets<Block>, pos: BlockPos, cell: &Cell) -> (BlockBox, GizmoKind) {
+fn gizmo_target(
+    blocks: &Assets<Block>,
+    pos: BlockPos,
+    cell: &Cell,
+    part: Option<usize>,
+) -> (BlockBox, GizmoKind) {
     const AXES: [RotationAxis; 3] = [RotationAxis::X, RotationAxis::Y, RotationAxis::Z];
     match cell {
         Cell::Block(parts) => {
+            // A selected part shows only its own handles.
+            let parts = match part.and_then(|part| parts.get(part)) {
+                Some(part) => std::slice::from_ref(part),
+                None => parts.as_slice(),
+            };
             let any = |changes: &dyn Fn(&Block, u16, RotationAxis) -> bool| {
                 AXES.map(|axis| {
                     parts.iter().any(|(handle, state)| {
@@ -499,7 +579,7 @@ fn rotate_actor(
 fn change_parts(
     blocks: &Assets<Block>,
     parts: &[(Handle<Block>, u16)],
-    selected: usize,
+    selected: Option<usize>,
     name: &str,
     value: &Value,
     index: Option<usize>,
@@ -510,6 +590,12 @@ fn change_parts(
         after.remove(index);
         return Some(after);
     }
+    if let Some((index, other)) = moved(name, index, parts.len()) {
+        let mut after = parts.to_vec();
+        after.swap(index, other);
+        return Some(after);
+    }
+    let selected = selected?;
     let (handle, state) = parts.get(selected)?;
     let block = blocks.get(handle)?;
     let setting = name.strip_prefix("inspect-")?;
@@ -529,4 +615,50 @@ fn change_parts(
     let mut after = parts.to_vec();
     after[selected].1 = changed;
     Some(after)
+}
+
+/// The part `index` moves to and from, for the buttons that move a part
+/// earlier or later in the composite. Later parts draw over earlier ones.
+fn moved(name: &str, index: Option<usize>, len: usize) -> Option<(usize, usize)> {
+    let index = index.filter(|index| *index < len)?;
+    let other = match name {
+        "inspect-up" => index.checked_sub(1)?,
+        "inspect-down" => Some(index + 1).filter(|other| *other < len)?,
+        _ => return None,
+    };
+    Some((index, other))
+}
+
+/// `parts` with the state of one part changed.
+fn change_part(
+    parts: &[(Handle<Block>, u16)],
+    part: usize,
+    change: impl Fn(&Handle<Block>, u16) -> u16,
+) -> Composition {
+    let mut after = parts.to_vec();
+    if let Some((handle, state)) = after.get_mut(part) {
+        *state = change(handle, *state);
+    }
+    after
+}
+
+/// Queues the change from `parts` to `after`, or shows `unchanged` if
+/// there is none.
+fn push_or(
+    queue: &mut EditQueue,
+    editor: &mut Editor,
+    pos: BlockPos,
+    parts: &Composition,
+    after: Composition,
+    unchanged: impl FnOnce() -> &'static str,
+) {
+    if after == *parts {
+        editor.status = unchanged().into();
+    } else {
+        queue.push(ChangeParts {
+            pos,
+            before: parts.clone(),
+            after,
+        });
+    }
 }
