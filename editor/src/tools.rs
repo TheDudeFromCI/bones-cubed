@@ -1254,7 +1254,7 @@ pub(crate) fn use_tools(
                     queue.push(RegionModify::single(pos, air.clone()));
                 }
             }
-            Tool::Composite => match composite_edit(&tools, palette.selected(), &blocks, hovered) {
+            Tool::Composite => match composite_edit(&tools, &palette, &blocks, hovered) {
                 Ok(edit) => {
                     queue.push_boxed(edit);
                 }
@@ -1458,26 +1458,55 @@ fn brush_edit(
 /// on the clicked face.
 fn composite_edit(
     tools: &Tools,
-    selected: Option<&PaletteEntry>,
+    palette: &Palette,
     blocks: &Assets<Block>,
     hovered: Hover,
 ) -> Result<Box<dyn Edit>, String> {
-    let (entry, state) = composite_placement(tools, selected, blocks, hovered)?;
-    Ok(Box::new(AddToComposite {
-        pos: target(hovered, true),
-        block: entry.block.clone(),
-        state,
-    }))
+    let pos = target(hovered, true);
+    let mut parts = composite_placement(tools, palette, blocks, hovered)?;
+    if parts.len() == 1 {
+        let (block, state) = parts.pop().unwrap();
+        return Ok(Box::new(AddToComposite { pos, block, state }));
+    }
+    Ok(Box::new(StackParts { pos, parts }))
 }
 
-/// The block and state the composite tool adds.
-fn composite_placement<'a>(
+/// Adds a picked composite's parts on top of a cell's, as one edit.
+struct StackParts {
+    pos: BlockPos,
+    parts: Composition,
+}
+
+impl Edit for StackParts {
+    fn chunks(&self, _: &EditContext) -> Vec<ChunkPos> {
+        vec![self.pos.chunk_pos()]
+    }
+
+    fn apply(&self, writer: &mut EditWriter) {
+        let Some(mut parts) = writer.parts_at(self.pos) else {
+            return;
+        };
+        parts.extend(self.parts.iter().cloned());
+        writer.set_composite(self.pos, parts);
+    }
+}
+
+/// The parts the composite tool adds: a picked composite's parts, or the
+/// selected block in the state it is placed with.
+fn composite_placement(
     tools: &Tools,
-    selected: Option<&'a PaletteEntry>,
+    palette: &Palette,
     blocks: &Assets<Block>,
     hovered: Hover,
-) -> Result<(&'a PaletteEntry, u16), String> {
-    let entry = selected.ok_or("Select a block in the palette first")?;
+) -> Result<Composition, String> {
+    if !palette.is_swapped()
+        && let Some(Picked::Composite(parts)) = &tools.picked
+    {
+        return Ok(parts.clone());
+    }
+    let entry = palette
+        .selected()
+        .ok_or("Select a block in the palette first")?;
     if entry.fixed {
         return Err("Fixed actors cannot be combined".into());
     }
@@ -1488,7 +1517,7 @@ fn composite_placement<'a>(
     let state = tools
         .picked_state(entry)
         .unwrap_or_else(|| ShapeSettings::default().placement_state(asset, normal));
-    Ok((entry, state))
+    Ok(vec![(entry.block.clone(), state)])
 }
 
 fn placement_ghost(
@@ -1502,10 +1531,9 @@ fn placement_ghost(
 ) -> Option<(BlockPos, GhostModel)> {
     // The composite tool shows the block it would add inside the cell.
     if tools.tool == Tool::Composite && !shift {
-        let (entry, state) =
-            composite_placement(tools, palette.selected(), blocks, hovered).ok()?;
+        let parts = composite_placement(tools, palette, blocks, hovered).ok()?;
         let pos = target(hovered, true);
-        return Some((pos, GhostModel::Inside(entry.block.clone(), state)));
+        return Some((pos, GhostModel::Inside(parts)));
     }
     let pos = target(hovered, false);
     if tools.tool != Tool::Brush || drag.map_or(mode, |drag| drag.mode) != ToolMode::Place {

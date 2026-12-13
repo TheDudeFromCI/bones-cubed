@@ -38,6 +38,8 @@ const AXIS_COLORS: [Color; 3] = [
     Color::srgb(0.37, 0.65, 1.0),
 ];
 const HOVER_COLOR: Color = Color::srgb(1.0, 0.92, 0.45);
+/// The edges of the composite part being edited.
+const OUTLINE_COLOR: Color = Color::srgb(1.0, 0.55, 0.15);
 
 /// Draws the handles over the world.
 #[derive(Default, Reflect, GizmoConfigGroup)]
@@ -138,12 +140,26 @@ pub(crate) struct TransformGizmo {
     hovered: Option<Grip>,
     drag: Option<ArrowDrag>,
     actions: Vec<(GizmoKind, GizmoAction)>,
+    /// Edges to draw over the world in the next frame, in the target
+    /// world's block coordinates.
+    outline: Vec<[Vec3; 2]>,
 }
 
 impl TransformGizmo {
     /// Sets what the handles surround from the next frame on.
     pub(crate) fn set_target(&mut self, target: Option<GizmoTarget>) {
         self.target = target;
+    }
+
+    /// Draws these edges in the target's world in the next frame only, as
+    /// the outline of a composite part.
+    pub(crate) fn set_outline(&mut self, edges: Vec<[Vec3; 2]>) {
+        self.outline = edges;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn outline(&self) -> &[[Vec3; 2]] {
+        &self.outline
     }
 
     /// Whether the pointer is on a handle, or dragging one, so the tools
@@ -304,6 +320,38 @@ impl Layout {
 }
 
 /// The distance from `point` to the segment from `a` to `b`.
+/// The edges of a mesh's shape: every triangle edge except those between
+/// two triangles in the same plane, such as the diagonals of its quads.
+pub(crate) fn mesh_edges(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[Vec3; 2]> {
+    // Vertices are repeated per face, so edges are matched by position.
+    let key = |point: Vec3| (point * 1024.0).round().as_ivec3().to_array();
+    // Each edge's key, its ends, and the normals of the triangles beside it.
+    type Edge = ([[i32; 3]; 2], [Vec3; 2], Vec<Vec3>);
+    let mut edges: Vec<Edge> = Vec::new();
+    for triangle in indices.as_chunks::<3>().0 {
+        let points = triangle.map(|index| Vec3::from(positions[index as usize]));
+        let normal = (points[1] - points[0])
+            .cross(points[2] - points[0])
+            .normalize_or_zero();
+        for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+            let (mut from, mut to) = (points[a], points[b]);
+            if key(from) > key(to) {
+                (from, to) = (to, from);
+            }
+            let id = [key(from), key(to)];
+            match edges.iter_mut().find(|(other, ..)| *other == id) {
+                Some((_, _, normals)) => normals.push(normal),
+                None => edges.push((id, [from, to], vec![normal])),
+            }
+        }
+    }
+    edges
+        .into_iter()
+        .filter(|(_, _, normals)| !(normals.len() == 2 && normals[0].dot(normals[1]) > 0.999))
+        .map(|(_, edge, _)| edge)
+        .collect()
+}
+
 fn segment_distance(point: Vec2, a: Vec2, b: Vec2) -> f32 {
     let along = b - a;
     let t = if along == Vec2::ZERO {
@@ -359,6 +407,7 @@ pub(crate) fn update(
     mut draw: Gizmos<TransformGizmos>,
 ) {
     gizmo.actions.clear();
+    let outline = std::mem::take(&mut gizmo.outline);
     let view = gizmo
         .target
         .filter(|_| !editor.is_busy())
@@ -379,6 +428,9 @@ pub(crate) fn update(
     let size = (distance * SCREEN_SCALE).clamp(0.2, 8.0) / block_length;
     let layout = Layout::new(target.kind, target.bounds, size);
     let to_world = |point: Vec3| world.transform_point(point);
+    for [from, to] in outline {
+        draw.line(to_world(from), to_world(to), OUTLINE_COLOR);
+    }
     let project = |point: Vec3| {
         camera
             .world_to_viewport(camera_transform, to_world(point))
@@ -537,6 +589,41 @@ mod tests {
     use bones_cubed::world::pos::BlockPos;
 
     use super::*;
+
+    #[test]
+    fn mesh_edges_skip_the_diagonals_of_flat_faces() {
+        use bones_cubed::block::asset::Block;
+        use bones_cubed::block::models::BlockModel;
+        use bones_cubed::block::models::cube::CubeProperties;
+        use bones_cubed::block::models::culling::Culling;
+        use bones_cubed::block::models::face::FaceProperties;
+        use bones_cubed::common::mesh::TerrainMesh;
+
+        let face = FaceProperties {
+            texture_layer: 0,
+            rotation: default(),
+        };
+        let cube = Block::new(
+            "Cube",
+            BlockModel::Cube(CubeProperties {
+                tileset: Handle::default(),
+                top_face: face,
+                bottom_face: face,
+                north_face: face,
+                south_face: face,
+                east_face: face,
+                west_face: face,
+            }),
+        );
+        let mut mesh = TerrainMesh::new();
+        cube.append_mesh(0, Culling::empty(), Vec3::ZERO, &mut mesh);
+        let edges = mesh_edges(mesh.positions(), mesh.indices());
+        // A cube's 12 edges, each one block long.
+        assert_eq!(edges.len(), 12);
+        for [from, to] in edges {
+            assert!((from.distance(to) - 1.0).abs() < 1e-5, "{from} {to}");
+        }
+    }
 
     fn cube() -> BlockBox {
         BlockBox::from_corners(BlockPos(IVec3::ZERO), BlockPos(IVec3::new(3, 1, 1)))

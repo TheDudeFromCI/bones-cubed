@@ -144,7 +144,7 @@ to **Erase** to clear a sphere with the same brush.
 | **Erase** | **E** | Clears the brush. A single click with a region brush can also remove a fixed actor. |
 | **Paint** | **P** | Replaces occupied cells with the selected block, preserving each cell's orientation when the replacement supports it. Air and fixed actors stay as they are. |
 | **Select** | **M** | Selects the box between the dragged endpoints. Select uses Cuboid and disables the other brushes. Your previous brush returns when you switch modes. |
-| **Composite** | | Adds the selected block to the hovered cell. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
+| **Composite** | | Adds the selected block to the hovered cell. With a picked composite, adds all its parts after the cell's own. Parts that share a face plane draw in placement order, so add a glass pane before the frame that crosses it. Erasing a composite removes all its parts. |
 
 **Cuboid** edits one cell with a click or a box with a drag. **Sphere**,
 **Cylinder**, and **Cone** fit inside the dragged box. Cylinders and cones
@@ -211,9 +211,10 @@ A composite lists `<ALL>` and then its parts in drawing order. Later parts
 draw over earlier ones. `<ALL>` is selected when you inspect a composite:
 the handles then turn and mirror the whole stack, and no shape controls are
 shown. Select a part to edit only that part: the panel shows its facing and
-shape controls, and the handles turn and mirror only it. Beside each part,
-**Up** and **Down** move it one place earlier or later in the drawing order,
-and **Remove** removes it. The last remaining part becomes an ordinary block.
+shape controls, an orange outline marks its edges in the viewport, and the
+handles turn and mirror only it. Beside each part, **Up** and **Down** move
+it one place earlier or later in the drawing order, and **Remove** removes
+it. The last remaining part becomes an ordinary block.
 
 While a block is inspected, rings around it turn it a quarter turn around X
 (red), Y (green) or Z (blue), and plates outside the rings mirror it along
@@ -227,7 +228,10 @@ footprint needs free cells. Each turn or mirror is one undoable edit.
 
 Composite orients a palette selection away from the clicked face when the
 block's rotation mode allows it. Picked blocks keep their copied
-orientation. With the placement tools, **R** turns the block under the pointer
+orientation. A picked composite, from **Pick**, a middle click or a
+bookmark, is added as a stack: its parts go after the cell's parts in one
+undoable edit, and a part already in the cell with the same state is not
+added again. With the placement tools, **R** turns the block under the pointer
 a quarter turn around Y,
 **Shift+R** around X and
 **Ctrl+R** around Z. Blocks that cannot turn that way are left alone, and a

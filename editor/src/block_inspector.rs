@@ -7,7 +7,9 @@ use bevy::math::I64Vec3;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
+use bones_cubed::block::models::culling::Culling;
 use bones_cubed::block::rotation::{RotationAxis, is_mirrored};
+use bones_cubed::common::mesh::TerrainMesh;
 use bones_cubed::edit::edit::{Edit, EditContext};
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::edit::shape::{Axis, BlockBox};
@@ -27,7 +29,7 @@ use crate::document::Editor;
 use crate::layer_slice::LayerSlice;
 use crate::shape_tools::ShapeSettings;
 use crate::tools::{Tool, Tools, UiNodes, pointer_over_ui};
-use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo};
+use crate::transform_gizmo::{GizmoAction, GizmoKind, GizmoTarget, TransformGizmo, mesh_edges};
 
 #[derive(Resource, Default)]
 pub(crate) struct Inspector {
@@ -502,6 +504,16 @@ pub(crate) fn controls(
                 bounds,
                 kind,
             }));
+            // Outline the composite part being edited.
+            if let Cell::Block(parts) = &cell
+                && parts.len() > 1
+                && let Some((handle, state)) = inspector.part.and_then(|part| parts.get(part))
+                && let Some(block) = cells.blocks.get(handle)
+            {
+                let mut mesh = TerrainMesh::new();
+                block.append_mesh(*state, Culling::empty(), pos.as_vec3(), &mut mesh);
+                gizmo.set_outline(mesh_edges(mesh.positions(), mesh.indices()));
+            }
         }
         show(cells.view(pos, &cell, &inspector));
     } else {

@@ -26,9 +26,9 @@ const XRAY_DEPTH_BIAS: f32 = 1.0e7;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GhostModel {
     Block(Handle<Block>, u16),
-    /// A block added to a cell that already holds one. A tint shows it
-    /// through the blocks around it.
-    Inside(Handle<Block>, u16),
+    /// Blocks added to a cell that already holds one. A tint shows them
+    /// through the blocks around them.
+    Inside(Composition),
     Composite(Composition),
     Actor(Handle<Block>, FixedActorRotation),
 }
@@ -63,9 +63,13 @@ impl GhostMeshes<'_> {
     pub fn spawn(&mut self, commands: &mut Commands, root: Entity, model: &GhostModel) -> bool {
         match model {
             GhostModel::Block(block, state) => self.block(commands, root, block, *state),
-            GhostModel::Inside(block, state) => {
-                self.xray(commands, root, block, *state);
-                self.block(commands, root, block, *state)
+            GhostModel::Inside(parts) => {
+                let mut visible = false;
+                for (block, state) in parts {
+                    self.xray(commands, root, block, *state);
+                    visible |= self.block(commands, root, block, *state);
+                }
+                visible
             }
             GhostModel::Composite(parts) => {
                 let mut visible = false;

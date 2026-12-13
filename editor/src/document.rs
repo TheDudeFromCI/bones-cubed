@@ -1507,7 +1507,11 @@ mod tests {
         app.world_mut().resource_mut::<Tools>().tool = Tool::EditBlock;
         let system = app.world_mut().register_system(controls);
         inspect_click(&mut app, system, root, pos);
+        let outline = |app: &App| app.world().resource::<TransformGizmo>().outline().len();
+        // <ALL> outlines nothing; a selected part is outlined.
+        assert_eq!(outline(&app), 0);
         inspect_action(&mut app, system, "inspect-part", Value::from(1.0));
+        assert!(outline(&app) >= 12, "{}", outline(&app));
         let turn = |app: &mut App, axis| {
             let kind = GizmoKind::Block {
                 turn: [true; 3],
@@ -1764,7 +1768,82 @@ mod tests {
             .unwrap();
         // Inside the hovered cell, not in front of it.
         assert_eq!((ghost.world, ghost.pos), (root, cell));
-        assert!(matches!(&ghost.model, GhostModel::Inside(block, _) if *block == slab));
+        assert!(matches!(&ghost.model, GhostModel::Inside(parts) if parts[0].0 == slab));
+        drop(app);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_composite_tool_stacks_a_picked_composite_onto_the_cell() {
+        use bevy::ecs::system::RunSystemOnce;
+        use bones_cubed::block::shape::{ShapeProperties, Slab};
+
+        use crate::bookmarks::Bookmark;
+        use crate::ghost::{GhostModel, GhostTarget};
+        use crate::palette::{Palette, build_palette};
+        use crate::tools::{Tool, Tools, use_tools};
+
+        let (mut app, dir, root) = tool_test_world();
+        app.world_mut().run_system_once(build_palette).unwrap();
+        let slab = app
+            .world()
+            .resource::<ContentRegistry>()
+            .handle(&"<block:terrain:dirt_slab>".parse().unwrap())
+            .unwrap()
+            .clone()
+            .typed::<Block>();
+        let slab_state = |height| {
+            ShapeProperties::Slab(Slab {
+                height,
+                centered: false,
+            })
+            .apply(0)
+        };
+        let picked = vec![(slab.clone(), slab_state(4)), (slab.clone(), slab_state(2))];
+        app.world_mut()
+            .resource_scope(|world, mut tools: Mut<Tools>| {
+                world.resource_scope(|world, mut palette: Mut<Palette>| {
+                    tools
+                        .restore(
+                            &Bookmark::Composite(picked.clone()),
+                            &mut palette,
+                            world.resource::<Assets<Block>>(),
+                        )
+                        .unwrap();
+                });
+            });
+        app.world_mut().resource_mut::<Tools>().tool = Tool::Composite;
+        let system = app.world_mut().register_system(use_tools);
+        let cell = BlockPos::new(1, 0, 1);
+        let grass = block_state_at(&app, root, cell);
+
+        tool_frame(&mut app, system, root, cell, None);
+        let ghost = app
+            .world_mut()
+            .query::<&GhostTarget>()
+            .single(app.world())
+            .unwrap();
+        assert_eq!(ghost.model, GhostModel::Inside(picked.clone()));
+
+        let undo_len = app.world().get::<EditQueue>(root).unwrap().undo_len();
+        tool_frame(&mut app, system, root, cell, Some(true));
+        tool_frame(&mut app, system, root, cell, Some(false));
+        finish_edits(&mut app, root);
+        let index = block_state_at(&app, root, cell).1;
+        let mut expected = vec![grass.clone()];
+        expected.extend(picked);
+        assert_eq!(
+            chunk_at(&app, root, cell).composition(index).unwrap(),
+            expected.as_slice()
+        );
+        // One undo step takes the whole stack back off.
+        assert_eq!(
+            app.world().get::<EditQueue>(root).unwrap().undo_len(),
+            undo_len + 1
+        );
+        app.world_mut().get_mut::<EditQueue>(root).unwrap().undo();
+        finish_edits(&mut app, root);
+        assert_eq!(block_state_at(&app, root, cell), grass);
         drop(app);
         std::fs::remove_dir_all(dir).unwrap();
     }
