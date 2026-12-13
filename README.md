@@ -131,6 +131,7 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 - [ ] **Mid:** More premade shapes (arch, grass and more), so common shapes
       do not each need a `.bbmodel`.
+- [ ] **Mid:** Tall grass block shapes.
 - [ ] **Mid:** Partial culling for non-cube shapes. Custom geometry is never
       culled, and faces only hide faces they cover fully, so two slabs side
       by side still draw their shared faces.
