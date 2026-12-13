@@ -53,7 +53,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders, and the plugin registers the pack shader material and updates its time uniform. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers and fixed actor synchronization. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers, fixed actor synchronization and the observer that gives actors a `LogicalPos`. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing and the wide outline group. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
@@ -149,6 +149,9 @@ With `render` enabled, a block edit follows this path.
   `ActorUuid`. Gameplay state is discarded with the removed instance.
 - World generators run on the main thread, in `Last`, when
   `SqliteWorld::request_chunk` creates a chunk.
+- Changing a fixed actor's `LogicalPos` does not move the actor or its
+  footprint, and is not saved. Bones³ never moves a `Transform` to follow a
+  `LogicalPos`, or the other way round.
 - In an open SQLite world, despawning a chunk directly discards its unsaved
   changes, and a fixed actor crossing into it stays unloaded until its anchor
   chunk loads again. `SqliteWorld::unload` avoids both.
@@ -188,13 +191,13 @@ chunk index and otherwise creates it on the main thread.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 6. The version also appears in `PRAGMA user_version`. Versions 1 through 5 migrate when they open. |
+| `meta` | Single row with format version 7. The version also appears in `PRAGMA user_version`. Versions 1 through 6 migrate when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
 | `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 6) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
-| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, and a JSON object of registered gameplay state. |
+| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, a JSON object of registered gameplay state, and a dynamic actor's logical position (`logical_x`, `logical_y`, `logical_z`, added in version 7, `NULL` for fixed actors). A dynamic actor's chunk is the chunk of its logical position. |
 
 The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load
 query uses equality on all three columns. Fixed actor markers are rebuilt

@@ -12,6 +12,7 @@ pub mod fixed_actor;
 pub mod generator;
 #[cfg(feature = "gizmos")]
 pub mod gizmos;
+pub mod logical_pos;
 pub mod pack;
 pub mod param;
 #[cfg(feature = "render")]
@@ -39,12 +40,14 @@ impl Plugin for WorldPlugin {
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()
+            .register_type::<logical_pos::LogicalPos>()
             .add_systems(
                 Update,
                 fixed_actor::sync_fixed_actors.in_set(WorldSystemSets::SyncFixedActors),
             )
             .add_observer(fixed_actor::discard_fixed_actors)
             .add_observer(fixed_actor::clear_fixed_actor_footprint)
+            .add_observer(logical_pos::init_logical_pos)
             .add_observer(world::chunk_spawned)
             .add_observer(world::chunk_despawned)
             .add_observer(chunk::update_chunk_transform);

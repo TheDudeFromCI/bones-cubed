@@ -60,6 +60,52 @@ To inspect a loaded model, use `Actor::model()` to get the
 - `joints()`, `mesh()`, `atlas()`, `inverse_bindposes()`: the prepared base
   render data.
 
+## Logical and visual positions
+
+An actor has two positions:
+
+- Its **logical position**, `bones_cubed::world::logical_pos::LogicalPos`, is
+  the block it is meant to occupy. It is always a whole block position, in
+  the coordinates of its `BWorld`, even when the actor is a child of a chunk.
+- Its **visual position** is its `Transform`, where it is drawn.
+
+The two are usually aligned, but they can differ. An actor in the same cell
+as a half slab is logically inside the slab, while its transform is raised by
+half a block so it appears to stand on top. A walking actor can move its
+logical position to the next block at once while its transform moves there
+over several frames. Bones³ never changes one when the other moves, so your
+game decides how the transform follows the logical position.
+
+With the `WorldPlugin` (part of `BonesCubedPlugin`), every `ActorInstance`
+gets a `LogicalPos`:
+
+- A [fixed actor](worlds-and-chunks.md#fixed-actors) gets its anchor, the
+  minimum corner of its footprint. Changing it does not move the actor or
+  its footprint.
+- A dynamic actor spawned without one gets the block that contains its
+  transform's translation, offset by its parent chunk if it has one.
+
+Spawn a dynamic actor with a `LogicalPos` to choose its block yourself.
+`LogicalPos::bottom_center()` returns the world-space point where a one-block
+actor stands when it is aligned with its cell.
+
+```rust
+use bones_cubed::actor::scene::ActorInstance;
+use bones_cubed::world::logical_pos::LogicalPos;
+
+// Stands in the cell of a half slab at (4, 0, 2), drawn on top of the slab.
+let cell = LogicalPos::new(4, 0, 2);
+commands.spawn((
+    ActorInstance(asset_server.load("placement/actors/proto.actor")),
+    cell,
+    Transform::from_translation(cell.bottom_center() + Vec3::Y * 0.5),
+));
+```
+
+An open [SQLite world](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)
+saves a dynamic actor in the chunk of its logical position, not of its
+transform, and restores both.
+
 ## Animation
 
 `ActorAnimation` controls playback. By default the actor loops its

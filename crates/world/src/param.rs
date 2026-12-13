@@ -312,7 +312,7 @@ impl<'w, 's> BChunkWriter<'w, 's> {
         let entity = spawn_fixed_actor(
             &mut self.commands,
             anchor_chunk,
-            pos.local_pos(),
+            pos,
             actor,
             (size, rotation),
             Some(footprint),
@@ -527,10 +527,16 @@ impl<'w, 'a> BChunkWriterInner<'w, 'a> {
                 return false;
             };
             let cells = footprint.cells.clone();
+            let anchor = self
+                .chunks
+                .get(self.chunk_entity)
+                .unwrap()
+                .pos()
+                .block_pos(pos);
             let entity = spawn_fixed_actor(
                 &mut self.commands,
                 self.chunk_entity,
-                pos,
+                anchor,
                 actor,
                 (size, FixedActorRotation::None),
                 Some(footprint),

@@ -12,8 +12,9 @@ use bones_cubed_block::models::BlockModel;
 
 use crate::chunk::{BChunk, RenderOnlyChunk};
 use crate::deletion::MarkedForDeletion;
+use crate::logical_pos::LogicalPos;
 use crate::param::BChunkWriter;
-use crate::pos::LocalPos;
+use crate::pos::{BlockPos, LocalPos};
 
 /// A horizontal orientation in quarter turns. A positive turn takes +X to +Z.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Reflect)]
@@ -68,7 +69,8 @@ impl FixedActorRotation {
 
 /// Identifies the anchor and size of an actor on the voxel grid. The entity
 /// is a child of the anchor chunk, at the bottom center of its footprint.
-/// Gameplay components on the entity hold per-instance state.
+/// Its [`LogicalPos`] is the anchor in world coordinates. Gameplay components
+/// on the entity hold per-instance state.
 #[derive(Debug, Component, Reflect)]
 #[type_path = "bones_cubed::world::fixed_actor"]
 pub struct FixedActor {
@@ -147,12 +149,13 @@ impl Footprint {
 pub(crate) fn spawn_fixed_actor(
     commands: &mut Commands,
     chunk: Entity,
-    pos: LocalPos,
+    anchor: BlockPos,
     actor: &Handle<Actor>,
     (size, rotation): (UVec3, FixedActorRotation),
     footprint: Option<Footprint>,
     uuid: ActorUuid,
 ) -> Entity {
+    let pos = anchor.local_pos();
     let center = Vec3::new(size.x as f32 * 0.5, 0.0, size.z as f32 * 0.5);
     commands
         .spawn((
@@ -165,6 +168,7 @@ pub(crate) fn spawn_fixed_actor(
             },
             ActorInstance(actor.clone()),
             uuid,
+            LogicalPos(anchor),
             Transform::from_translation(pos.as_vec3() + center)
                 .with_rotation(rotation.quaternion()),
         ))
@@ -289,7 +293,7 @@ pub(super) fn sync_fixed_actors(
                 let entity = spawn_fixed_actor(
                     &mut commands,
                     chunk_entity,
-                    pos,
+                    chunk_data.pos().block_pos(pos),
                     actor,
                     (UVec3::ONE, FixedActorRotation::None),
                     None,

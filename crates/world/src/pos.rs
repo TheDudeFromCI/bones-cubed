@@ -117,6 +117,12 @@ impl ChunkPos {
     pub fn new(x: i32, y: i32, z: i32) -> Self {
         Self(IVec3::new(x, y, z))
     }
+
+    /// Returns the block at a local position within this chunk.
+    #[must_use]
+    pub fn block_pos(self, local: LocalPos) -> BlockPos {
+        BlockPos(self.0 * 16 + IVec3::from(local))
+    }
 }
 
 impl From<BlockPos> for ChunkPos {

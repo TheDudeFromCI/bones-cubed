@@ -354,7 +354,10 @@ Discarding a chunk that holds any part of the footprint despawns the actor
 without deleting it (an unload) and clears the footprint the same way.
 `BChunk::get_fixed_actor` and the per-chunk reader and writer methods return
 the same entity from each occupied cell. The actor spawns at the bottom center
-of its footprint as a child of the anchor chunk.
+of its footprint as a child of the anchor chunk. Its
+`bones_cubed::world::logical_pos::LogicalPos` is the anchor in world
+coordinates (see [Logical and visual positions](actors.md#logical-and-visual-positions)).
+Turning the actor keeps it.
 
 `PickableWorld::hovered` reports the specific cell hit for placement and removal. The
 `HoveredFixedActor` component on the same world also detects animated model
@@ -429,7 +432,8 @@ saved palette contains the replacement blocks underneath the footprint.
 
 Call `SqliteWorld::save_actors()` to queue new and modified actors. A free
 actor should be a direct child of the world or one of its chunks. Transform
-edits update the saved position and chunk. A chunk or actor carries
+edits update the saved transform. `LogicalPos` edits update the saved logical
+position and the chunk the actor is saved in. A chunk or actor carries
 `bones_cubed::sqlite::Unsaved` after it changes. Reading a chunk through
 `BChunkWriter` or setting a block to its current type leaves the chunk's
 save status unchanged. Taking a save snapshot clears the marker. A failed
@@ -612,10 +616,12 @@ SQLite opens a filesystem path. Use `bones_cubed::sqlite::copy_world` before
 opening a bundled world to copy its committed contents to a writable path.
 
 Use `SqliteWorld::open_existing` when opening a file must never create or
-initialize it. Opening a world from versions 1 through 5 migrates it to
-version 6. Worlds from versions 1 through 3 load blocks with state `0`.
+initialize it. Opening a world from versions 1 through 6 migrates it to
+version 7. Worlds from versions 1 through 3 load blocks with state `0`.
 Fixed actors in versions 1 through 4 load with zero footprint quarter
-turns. Chunks from versions 1 through 5 have no compositions.
+turns. Chunks from versions 1 through 5 have no compositions. Dynamic actors
+from versions 1 through 6 load with the logical position of the block that
+contains their saved transform.
 
 Run `cargo run --features sqlite --example save_load` and press **S** to
 save the demo chunk or **L** to reload it. Pass a path after `--` to choose

@@ -11,6 +11,7 @@ use super::runtime::{
     loaded_chunk,
     prepare_chunk,
     restore_fixed,
+    saved_logical_pos,
     saved_uuid,
     snapshot,
     spawn_unsaved_chunk,
@@ -155,7 +156,12 @@ fn restore(ecs: &mut World, world: Entity, batch: &LoadBatch) -> Result<()> {
         }
     }
     for (row, actor, state) in free {
-        let mut entity = ecs.spawn((ChildOf(world), ActorInstance(actor), saved_uuid(&row)));
+        let mut entity = ecs.spawn((
+            ChildOf(world),
+            ActorInstance(actor),
+            saved_uuid(&row),
+            saved_logical_pos(&row),
+        ));
         insert_state(&mut entity, &row, state);
     }
     cancel_chunk_deletion(ecs, world, pos);
