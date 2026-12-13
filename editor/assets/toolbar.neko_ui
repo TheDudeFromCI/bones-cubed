@@ -942,26 +942,6 @@ layout div {
       }
     }
     with p { text: $block-inspector["basis"]; }
-    with div if $block-inspector["rotate"] {
-      class row;
-      column-gap: 4px;
-      with icon-button {
-        icon: "rotate";
-        flip: true;
-        tip: if $block-inspector["actor"] then "Turn left" else "Previous orientation";
-        on click { emit { name: "inspect-turn", value: "left" }; }
-      }
-      with icon-button {
-        icon: "rotate";
-        tip: if $block-inspector["actor"] then "Turn right" else "Next orientation";
-        on click { emit { name: "inspect-turn", value: "right" }; }
-      }
-      with button if $block-inspector["actor"] {
-        class tool;
-        on click { emit { name: "inspect-turn", value: "half" }; }
-        with p { text: "Half turn"; }
-      }
-    }
     with shape-fields if $block-inspector["shape"] != "" {
       kind: $block-inspector["shape"];
       values: $block-inspector["settings"];

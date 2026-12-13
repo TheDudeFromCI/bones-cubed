@@ -7,7 +7,7 @@ use bevy::math::I64Vec3;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
 use bones_cubed::block::asset::Block;
-use bones_cubed::block::rotation::{BlockRotation, RotationAxis, is_mirrored};
+use bones_cubed::block::rotation::{RotationAxis, is_mirrored};
 use bones_cubed::edit::edit::{Edit, EditContext};
 use bones_cubed::edit::queue::EditQueue;
 use bones_cubed::edit::shape::{Axis, BlockBox};
@@ -97,7 +97,7 @@ impl InspectorCells<'_, '_> {
     }
 
     fn view(&self, pos: BlockPos, cell: &Cell, index: usize) -> Value {
-        let (name, pack, basis, rotate, actor, parts, shape) = match cell {
+        let (name, pack, basis, parts, shape) = match cell {
             Cell::Block(parts) => {
                 let Some((handle, state)) = parts.get(index) else {
                     return Value::Null;
@@ -126,8 +126,6 @@ impl InspectorCells<'_, '_> {
                     self.name(handle),
                     pack,
                     up_and_front,
-                    block.is_some_and(|block| block.rotation() != BlockRotation::Fixed),
-                    false,
                     parts,
                     block.and_then(|block| block.shape(*state)),
                 )
@@ -143,8 +141,6 @@ impl InspectorCells<'_, '_> {
                     self.name(&actor.marker),
                     pack,
                     describe_basis(IVec3::Y, front, false),
-                    true,
-                    true,
                     Value::list::<Value>([]),
                     None,
                 )
@@ -162,8 +158,6 @@ impl InspectorCells<'_, '_> {
                 Value::from(format!("{}, {}, {}", pos.x, pos.y, pos.z)),
             ),
             ("basis", Value::from(basis)),
-            ("rotate", Value::from(rotate)),
-            ("actor", Value::from(actor)),
             ("parts", parts),
             (
                 "shape",
@@ -377,24 +371,6 @@ pub(crate) fn controls(
                         });
                     }
                 }
-                Cell::Actor(_) if name == "inspect-turn" => {
-                    let turns = match value.as_str() {
-                        Some("left") => 1,
-                        Some("right") => -1,
-                        Some("half") => 2,
-                        _ => continue,
-                    };
-                    if let Some(Cell::Actor(actor)) = cells.at(world, pos) {
-                        rotate_actor(
-                            &mut inspector,
-                            &mut queue,
-                            &mut editor,
-                            actor,
-                            turns,
-                            outside_slice,
-                        );
-                    }
-                }
                 Cell::Actor(_) => {}
             }
         }
@@ -536,35 +512,17 @@ fn change_parts(
     }
     let (handle, state) = parts.get(selected)?;
     let block = blocks.get(handle)?;
-    let changed = if name == "inspect-turn" {
-        match value.as_str()? {
-            "left" => {
-                let mut previous = block.rotate(*state);
-                for _ in 0 .. 24 {
-                    let next = block.rotate(previous);
-                    if next == *state {
-                        break;
-                    }
-                    previous = next;
-                }
-                previous
-            }
-            "right" => block.rotate(*state),
-            _ => return None,
-        }
-    } else {
-        let setting = name.strip_prefix("inspect-")?;
-        let shape = block.shape(*state)?;
-        if !setting.starts_with(shape.kind().name()) {
-            return None;
-        }
-        let mut settings = ShapeSettings::default();
-        settings.set(shape);
-        if !settings.apply(setting, value) {
-            return None;
-        }
-        settings.properties(shape.kind()).apply(*state)
-    };
+    let setting = name.strip_prefix("inspect-")?;
+    let shape = block.shape(*state)?;
+    if !setting.starts_with(shape.kind().name()) {
+        return None;
+    }
+    let mut settings = ShapeSettings::default();
+    settings.set(shape);
+    if !settings.apply(setting, value) {
+        return None;
+    }
+    let changed = settings.properties(shape.kind()).apply(*state);
     if changed == *state {
         return None;
     }

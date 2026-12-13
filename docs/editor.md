@@ -202,13 +202,11 @@ To place a shaped block, select its [shape variant](assets.md#shapes) in the
 palette, place it, then reshape and turn it with **Edit block**.
 
 **Edit block** shows the block's name, pack, facing and local up direction.
-Cycle its orientations with the turn buttons. Shape blocks offer size and
-profile controls for their shape. Select a composite part
-to change it independently, or use **Remove** beside that part. The last
-remaining part becomes an ordinary block. Fixed actors show their facing
-direction and offer Y-axis turns. Edits apply immediately as separate undo
-entries. Press **Escape**, click empty space, or switch tools to close the
-panel.
+Shape blocks offer size and profile controls for their shape. Select a
+composite part to reshape it independently, or use **Remove** beside that
+part. The last remaining part becomes an ordinary block. Fixed actors show
+their facing direction. Edits apply immediately as separate undo entries.
+Press **Escape**, click empty space, or switch tools to close the panel.
 
 While a block is inspected, rings around it turn it a quarter turn around X
 (red), Y (green) or Z (blue), and plates outside the rings mirror it along

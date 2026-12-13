@@ -207,9 +207,8 @@ fn block_icon_mesh(block: &Block) -> Option<(Mesh, IconMaterial)> {
 pub(crate) fn block_mesh(block: &Block, state: u16) -> Option<(Mesh, Handle<Tileset>)> {
     let tileset = block.model().tileset()?.clone();
     let mut terrain = TerrainMesh::new();
-    block
-        .model()
-        .append_model(state, Culling::empty(), Transform::IDENTITY, &mut terrain);
+    // Through the block, not its model, so the state's orientation applies.
+    block.append_mesh(state, Culling::empty(), Vec3::ZERO, &mut terrain);
     (terrain.tri_count() > 0).then(|| (terrain.into(), tileset))
 }
 
@@ -231,4 +230,49 @@ pub(crate) fn actor_mesh(
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
     mesh.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
     Some((mesh, model.atlas().clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::mesh::VertexAttributeValues;
+    use bones_cubed::block::models::BlockModel;
+    use bones_cubed::block::models::cube::CubeProperties;
+    use bones_cubed::block::models::face::FaceProperties;
+    use bones_cubed::block::rotation::BlockRotation;
+
+    use super::*;
+
+    #[test]
+    fn meshes_follow_the_state_orientation() {
+        let face = FaceProperties {
+            texture_layer: 0,
+            rotation: default(),
+        };
+        let cube = CubeProperties {
+            tileset: Handle::default(),
+            top_face: face,
+            bottom_face: face,
+            north_face: face,
+            south_face: face,
+            east_face: face,
+            west_face: face,
+        };
+        let slab = Block::new("Slab", BlockModel::Shape(ShapeKind::Slab, cube))
+            .with_rotation(BlockRotation::Full);
+        let thin = ShapeProperties::Slab(Slab::default()).apply(0);
+        let flipped = slab.facing(thin, IVec3::NEG_Y);
+        let lowest = |state| {
+            let (mesh, _) = block_mesh(&slab, state).unwrap();
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("the mesh has positions");
+            };
+            positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min)
+        };
+        // An upside-down slab rests against the top of its cell, as in the
+        // world, not on the floor.
+        assert_eq!(lowest(thin), 0.0);
+        assert!(lowest(flipped) > 0.4, "{}", lowest(flipped));
+    }
 }

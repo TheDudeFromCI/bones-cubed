@@ -1366,7 +1366,8 @@ mod tests {
     }
 
     #[test]
-    fn edit_block_changes_composite_parts_individually_and_undoes_each_action() {
+    fn edit_block_changes_composite_parts_and_undoes_each_action() {
+        use bones_cubed::block::rotation::RotationAxis;
         use bones_cubed::block::shape::{ShapeProperties, Slab};
         use bones_cubed::edit::edit::AddToComposite;
 
@@ -1421,14 +1422,15 @@ mod tests {
         finish_edits(&mut app, root);
         assert_eq!(parts(&app), [(slab.clone(), changed), (grass.clone(), 0)]);
 
-        inspect_action(&mut app, system, "inspect-turn", Value::from("right"));
-        finish_edits(&mut app, root);
+        // The ring turns every part, and grass doesn't turn.
+        inspect_turn(&mut app, system, root, pos, RotationAxis::Y, 1);
         let turned = app
             .world()
             .resource::<Assets<Block>>()
             .get(&slab)
             .unwrap()
-            .rotate(changed);
+            .rotate_around(changed, RotationAxis::Y);
+        assert_ne!(turned, changed);
         assert_eq!(parts(&app), [(slab.clone(), turned), (grass, 0)]);
 
         inspect_action(&mut app, system, "inspect-remove", Value::from(1.0));
