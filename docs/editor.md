@@ -47,8 +47,12 @@ The world view uses one shadow-casting directional light and ambient light.
 A shadow blocks about half of the light on a top face. Faces that point away
 from the light get only the ambient light, so they are as dark as shadowed
 faces. Screen space ambient occlusion (SSAO) darkens the ambient light in
-creases and where blocks meet. The world camera uses temporal anti-aliasing
-(TAA) with MSAA off, as SSAO requires. Palette icons have their own lighting.
+creases and where blocks meet. The editor replaces Bevy's SSAO shader with a
+stronger copy (`editor/src/ssao.wesl`) and uses a wider SSAO radius. The
+SSAO result is one screen-space texture, so the stronger occlusion applies to
+every material that reads it, pack materials included. The world camera uses
+temporal anti-aliasing (TAA) with MSAA off, as SSAO requires. Palette icons
+have their own lighting.
 
 **Recent files** lists the last 10 worlds and schematics opened, newest
 first. Click one to open it. Files that no longer exist are not listed. The

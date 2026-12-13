@@ -16,6 +16,7 @@ mod recent;
 mod save_indicator;
 mod schematic_doc;
 mod shape_tools;
+mod ssao;
 mod toast;
 mod tools;
 mod tooltip;
@@ -26,7 +27,6 @@ use std::path::Path;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::asset::io::AssetSourceBuilder;
 use bevy::asset::{AssetApp, AssetPlugin};
-use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
@@ -97,6 +97,8 @@ fn main() {
             SqliteWorldPlugin,
             NekoMaidPlugin,
             PanOrbitCameraPlugin,
+            // After `DefaultPlugins`, so it replaces Bevy's SSAO shader.
+            ssao::plugin,
         ))
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
@@ -199,7 +201,7 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
             },
             // SSAO darkens creases and contact points in the ambient light.
             // It needs MSAA off, and TAA smooths its noise and replaces MSAA.
-            ScreenSpaceAmbientOcclusion::default(),
+            ssao::settings(),
             Msaa::Off,
             TemporalAntiAliasing::default(),
         ))
