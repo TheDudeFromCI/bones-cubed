@@ -24,6 +24,10 @@ impl CustomProperties {
     pub(super) fn append(&self, transform: Transform, target: &mut TerrainMesh) {
         target.append(&self.mesh, transform);
     }
+
+    pub(crate) fn mesh(&self) -> &TerrainMesh {
+        &self.mesh
+    }
 }
 
 pub(crate) async fn load(

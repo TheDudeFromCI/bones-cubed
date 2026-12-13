@@ -318,6 +318,71 @@ Each frame, `PickableWorld::hovered` holds `Some(HoveredBlock { pos, face })`
 or `None`. To place a block against the hovered face, use
 `hovered.pos.shift(hovered.face)`. See `examples/block_placing.rs`.
 
+## Ray casts
+
+`bones_cubed::world::raycast::BRayCast` is a system parameter that casts rays
+against the blocks in a world's loaded chunks. It reads the chunk data
+directly, so it needs no camera, no `PickableChunk` and no meshes, and it
+works on headless servers.
+
+Rays are in the world's local space, where block `(x, y, z)` spans `(x, y, z)`
+to `(x + 1, y + 1, z + 1)` and distances are in blocks. Hits come back nearest
+first.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::world::raycast::{BRayCast, RayCastMode, RayCastSettings, RayTarget};
+use bones_cubed::world::world::BWorld;
+
+fn look(raycast: BRayCast, world: Single<Entity, With<BWorld>>, camera: Single<Entity, With<Camera>>) {
+    let settings = RayCastSettings::default()
+        .with_mode(RayCastMode::Grid)
+        .with_max_distance(8.0);
+    let Ok(hits) = raycast.cast_from_camera_center(*world, *camera, &settings) else {
+        return;
+    };
+    if let Some(hit) = hits.first()
+        && let RayTarget::Block { .. } = hit.target
+    {
+        // Place against the face that was hit.
+        let target = hit.pos.shift(hit.face);
+        // ...
+    }
+}
+```
+
+| Method | Ray |
+| ------ | --- |
+| `cast_ray(world, ray, settings)` | A `Ray3d` in the world's local space. |
+| `cast_global_ray(world, ray, settings)` | A `Ray3d` in Bevy's global space, moved into the world's space. |
+| `cast_from_camera(world, camera, viewport_position, settings)` | From a camera through a viewport position, such as the cursor (`render` feature). |
+| `cast_from_camera_center(world, camera, settings)` | From a camera through the centre of its viewport, as for a crosshair (`render` feature). |
+
+`RayCastSettings` fields:
+
+| Field | Default | Meaning |
+| ----- | ------- | ------- |
+| `max_distance` | `64.0` | How far to look, in blocks. Capped at `MAX_RAY_DISTANCE` (4096). |
+| `mode` | `Shape` | `Grid`: every non-empty block fills its cell. `Shape`: shapes use their exact rotated volume, custom models their triangles, and composite cells each part. |
+| `fixed_actors` | `true` | Cells occupied by a fixed actor stop the ray. When off, the ray tests the (usually empty) marker blocks in those cells. |
+| `dynamic_actors` | `false` | Actors with a `LogicalPos` and no `FixedActor` stop the ray, if they are children of the world or one of its chunks. `Grid` uses the cells from `LogicalPos` up to the actor's `size`; `Shape` uses a box of that size standing at the actor's transform. |
+| `max_hits` | `1` | Stop after this many hits. `usize::MAX` collects everything in range. |
+
+Each `RayHit` has the `distance`, `point`, surface `normal`, the cell `pos`,
+the nearest axis-aligned `face`, and a `target`: `RayTarget::Block` with the
+block (or the composite part) and its state, `RayTarget::FixedActor` or
+`RayTarget::DynamicActor`. A ray that starts inside a block hits it at
+distance `0.0`.
+
+Unloaded chunks and blocks whose asset has not loaded are passed through.
+Fixed actor cells are tested as whole cells in both modes. Without the
+`render` feature, custom models are not loaded, so `Shape` mode tests their
+whole cell.
+
+`GridRay` walks the cells a ray crosses, with the distances where it enters
+and leaves each one, for custom queries. Single-block tests are available as
+`Block::ray_intersection` in `bones_cubed::block::raycast`.
+
 ## Fixed actors
 
 Load a `.pack` as `bones_cubed::world::pack::Pack` for an

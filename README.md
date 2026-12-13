@@ -33,6 +33,9 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
   with the `sqlite` feature.
 - **Block picking**: find the block and face under the cursor, ready for
   placing and breaking blocks.
+- **Ray casts**: cast rays against the block grid, with or without block
+  shapes, actors and a camera. See
+  [Ray casts](docs/worlds-and-chunks.md#ray-casts).
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
   body parts, add attachments and texture overlays per instance, and crossfade
   between clips.
@@ -75,6 +78,9 @@ worlds at runtime, and build worlds in an editor.
       `BChunkReader` and `BChunkWriter`, and preloading blocks with
       `BlockList`.
 - [x] Picking the block, face and fixed actor under the cursor.
+- [x] Ray casts against the block grid (`BRayCast`) that need no camera or
+      meshes: grid or exact-shape tests, fixed and dynamic actor filters,
+      a maximum distance and hit count, and camera helpers.
 - [x] Blockbench actors: skinned meshes, animations with crossfades, and
       per-instance appearance (part swaps, attachments, texture overlays).
 - [x] Fixed actors declared in the `.actor` file (`fixed`, `size`), with
@@ -141,8 +147,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Interactive worlds**
 
-- [ ] **High:** Ray casts against the block grid that do not need a camera or
-      rendered meshes.
 - [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
       cells a fixed actor occupies. Today those cells are never solid, so
       collision and pathfinding would pass through closed doors.

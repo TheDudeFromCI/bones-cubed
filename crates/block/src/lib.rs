@@ -4,6 +4,7 @@ pub mod asset;
 mod filelayout;
 pub mod list;
 pub mod models;
+pub mod raycast;
 #[cfg(feature = "render")]
 pub mod rendered;
 pub mod rotation;
