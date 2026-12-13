@@ -129,8 +129,8 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Content without code changes**
 
-- [ ] **Mid:** Arch block shapes.
-- [ ] **Mid:** Bevel block shapes.
+- [ ] **Low:** Arch block shapes.
+- [ ] **Low:** Bevel block shapes.
 - [ ] **Mid:** Tall grass block shapes.
 - [ ] **Mid:** Partial culling for non-cube shapes. Custom geometry is never
       culled, and faces only hide faces they cover fully, so two slabs side
