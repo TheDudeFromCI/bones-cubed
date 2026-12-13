@@ -112,7 +112,7 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Worlds of any size**
 
-- [ ] **Mid:** Chunk streaming: load and unload chunks around a point, built
+- [ ] **High:** Chunk streaming: load and unload chunks around a point, built
       on `SqliteWorld::load` and `unload`, with a hook for generating chunks
       that are not in the world file yet.
 - [ ] **Mid:** Chunk LOD: draw distant chunks with simpler meshes, so large
@@ -141,7 +141,7 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Interactive worlds**
 
-- [ ] **Mid:** Ray casts against the block grid that do not need a camera or
+- [ ] **High:** Ray casts against the block grid that do not need a camera or
       rendered meshes.
 - [ ] **Mid:** Solid fixed actors: a `solid` field in `.actor` files for the
       cells a fixed actor occupies. Today those cells are never solid, so
