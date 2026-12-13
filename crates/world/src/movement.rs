@@ -57,6 +57,7 @@ pub struct MoveActorTo {
     face_movement: bool,
     pitch: bool,
     turn_time: Duration,
+    turn_easing: EaseFunction,
     #[cfg(feature = "render")]
     animation: Option<String>,
     #[cfg(feature = "render")]
@@ -93,6 +94,7 @@ impl MoveActorTo {
             face_movement: true,
             pitch: false,
             turn_time: Duration::ZERO,
+            turn_easing: EaseFunction::Linear,
             #[cfg(feature = "render")]
             animation: None,
             #[cfg(feature = "render")]
@@ -144,6 +146,14 @@ impl MoveActorTo {
     #[must_use]
     pub fn with_turn_time(mut self, duration: Duration) -> Self {
         self.turn_time = duration;
+        self
+    }
+
+    /// Shapes a gradual turn from [`with_turn_time`](Self::with_turn_time)
+    /// with an easing curve. The default is [`EaseFunction::Linear`].
+    #[must_use]
+    pub fn with_turn_easing(mut self, easing: EaseFunction) -> Self {
+        self.turn_easing = easing;
         self
     }
 
@@ -202,6 +212,7 @@ pub struct ActorMovement {
     easing: EaseFunction,
     /// How long a gradual turn to face the movement takes.
     turn: Option<f32>,
+    turn_easing: EaseFunction,
     #[cfg(feature = "render")]
     animation: Option<String>,
     #[cfg(feature = "render")]
@@ -243,7 +254,7 @@ impl ActorMovement {
     fn sample(&self) -> Transform {
         let t = self.easing.sample_clamped(self.progress());
         let turn = if self.turn.is_some() {
-            self.turn_progress()
+            self.turn_easing.sample_clamped(self.turn_progress())
         } else {
             t
         };
@@ -427,6 +438,7 @@ pub(super) fn start_actor_moves(
             elapsed: 0.0,
             easing: message.easing,
             turn,
+            turn_easing: message.turn_easing,
             #[cfg(feature = "render")]
             animation: message.animation.clone(),
             #[cfg(feature = "render")]
@@ -826,6 +838,31 @@ mod tests {
             app.world().get::<Transform>(wide).unwrap().translation,
             Vec3::new(2.5, 2.0, 3.5)
         );
+    }
+
+    #[test]
+    fn turn_easing_shapes_the_turn() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0))
+                .over(Duration::from_secs(1))
+                .with_turn_time(Duration::from_secs(1))
+                .with_turn_easing(EaseFunction::QuadraticIn),
+        );
+        step(&mut app, 0.5);
+        step(&mut app, 0.5);
+        // A quarter of the 90 degree turn at the midpoint.
+        let angle = std::f32::consts::FRAC_PI_8;
+        let expected = Vec3::new(angle.sin(), 0.0, angle.cos());
+        assert!(
+            facing(&app, actor).abs_diff_eq(expected, 1e-5),
+            "{}",
+            facing(&app, actor)
+        );
+        step(&mut app, 0.5);
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::X, 1e-5));
     }
 
     #[test]

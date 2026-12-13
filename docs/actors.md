@@ -128,6 +128,7 @@ rotation and scale.
 | `.with_fixed_rotation()` | Keeps the actor from turning to face its movement. Its rotation moves to the target transform's rotation, or stays as it is when the target is only a logical position. |
 | `.with_pitch_rotation()` | Faces the full direction of the move, pitching the actor up or down when it moves vertically. A move straight up or down keeps its current turn around +Y. No effect with `.with_fixed_rotation()`. |
 | `.with_turn_time(duration)` | Turns the actor to face its movement over `duration`, the shortest way, instead of at once. The turn starts with the move and can outlast it: the actor arrives when it has both moved and turned. An instant move reaches its target at once and keeps turning. No effect with `.with_fixed_rotation()`. |
+| `.with_turn_easing(easing)` | Shapes a gradual turn from `.with_turn_time` with a Bevy `EaseFunction`. The default is `EaseFunction::Linear`. |
 | `.with_easing(easing)` | Shapes the move with a Bevy `EaseFunction`, such as `EaseFunction::QuadraticInOut`. The default is `EaseFunction::Linear`. |
 | `.with_animation(name)` | Loops `name` while the actor moves. Without `.over`, the move lasts one play of the animation. Without `.then_animation`, it keeps playing after the actor arrives. Requires `render`. |
 | `.then_animation(name)` | Loops `name` once the actor arrives. Requires `render`. |
