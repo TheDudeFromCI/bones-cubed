@@ -102,6 +102,9 @@ worlds at runtime, and build worlds in an editor.
 - [x] Schematics (`bones_cubed::schematic`): copy, save and paste boxes of
       blocks with paste markers and fixed actors.
 - [x] Workspace split into crates, on Bevy 0.20.
+- [x] A standalone world editor (`editor/`) for making and viewing finite
+      worlds that fit in memory, using the same file format that games load
+      at runtime. It places blocks and fixed actors.
 
 ### Left to do
 
@@ -112,7 +115,11 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **Mid:** Chunk streaming: load and unload chunks around a point, built
       on `SqliteWorld::load` and `unload`, with a hook for generating chunks
       that are not in the world file yet.
-- [ ] **Low:** Greedy meshing, to cut the quad count of large worlds.
+- [ ] **Mid:** Chunk LOD: draw distant chunks with simpler meshes, so large
+      worlds stay cheap to render at long view distances.
+- [ ] **Low:** Greedy meshing, to cut the quad count of large worlds. Custom
+      shapes and composite blocks limit the gain in full-detail chunks, so
+      it pays off most in LOD meshes of distant chunks.
 - [ ] **Mid:** Smart composite caching: keep the composite recipes that are
       used most often, not the latest or the most complex. A chunk of complex
       composite blocks that remeshes every ten minutes matters less than a
@@ -146,12 +153,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
       example embedded in the executable), grouping regions of chunks with
       compression and splitting large worlds over several files. Actors in a
       baked world need their changed state saved separately during play.
-
-**World editor**
-
-- [ ] **High:** A small standalone editor for quickly making and viewing
-      finite worlds that fit in memory, using the same file format that games
-      load at runtime. It places blocks and fixed actors only.
 
 **Release**
 
