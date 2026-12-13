@@ -10,6 +10,12 @@ import bevy_pbr::render::{
 @if(MATERIAL_OIT_ENABLED)
 import bevy_core_pipeline::oit::draw::oit_draw;
 
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION)
+import bevy_pbr::{
+    render::{mesh_view_bindings::screen_space_ambient_occlusion_texture, pbr_lighting::perceptualRoughnessToRoughness},
+    ssao::utils::ssao_multibounce,
+};
+
 struct VertexInput {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
@@ -88,6 +94,17 @@ fn fragment(input: VertexOutput) -> @location(0) vec4<f32> {
     pbr_input.material.flags = surface.flags;
     pbr_input.material.perceptual_roughness = 1.0;
     pbr_input.material.base_color = alpha_discard(surface.flags, surface.alpha_cutoff, base_color);
+
+    // Screen space ambient occlusion, as Bevy's standard material applies it.
+    // It only darkens ambient and other indirect light.
+@if(SCREEN_SPACE_AMBIENT_OCCLUSION) {
+    let ssao_position = vec2<i32>(input.position.xy - view.viewport.xy);
+    let ssao = textureLoad(screen_space_ambient_occlusion_texture, ssao_position, 0i).r;
+    pbr_input.diffuse_occlusion = ssao_multibounce(ssao, pbr_input.material.base_color.rgb);
+    let NdotV = max(dot(pbr_input.N, pbr_input.V), 0.0001);
+    let roughness = perceptualRoughnessToRoughness(pbr_input.material.perceptual_roughness);
+    pbr_input.specular_occlusion = saturate(pow(NdotV + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
+}
 
     // Face shading applies to the lit colour, before fog and other
     // post-lighting effects.

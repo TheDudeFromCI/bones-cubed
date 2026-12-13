@@ -8,10 +8,13 @@ stay distinct. At the default strength of 1.0, top faces keep their colour,
 ±X faces are multiplied by 0.9, ±Z faces by 0.8 and bottom faces by 0.7.
 Sloped faces blend these values. Set the strength with the tileset's
 `face_shading` field (see [Tilesets](assets.md#tilesets-tiles)) or
-`DefaultTilesetMaterial::with_face_shading`. Pack shaders do not get this
-unless they do it themselves. Terrain responds to ambient,
+`DefaultTilesetMaterial::with_face_shading`. Pack shaders do not get face
+shading or SSAO unless they apply them themselves. Terrain responds to ambient,
 directional, point and spot lights. It casts and receives shadows from lights
-with `shadow_maps_enabled`. Tilesets with `alpha_mode: Mask`
+with `shadow_maps_enabled`. On a camera with Bevy's
+`ScreenSpaceAmbientOcclusion` (which needs `Msaa::Off`), it applies the
+occlusion to ambient and other indirect light, as Bevy's `StandardMaterial`
+does. Tilesets with `alpha_mode: Mask`
 use the same alpha cutoff for visible surfaces and shadow maps.
 Custom tileset materials require the default `render` feature.
 

@@ -24,7 +24,9 @@ mod world_panels;
 use std::path::Path;
 
 use bevy::asset::io::AssetSourceBuilder;
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::asset::{AssetApp, AssetPlugin};
+use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::prelude::*;
 use bevy_panorbit_camera::{PanOrbitCamera, PanOrbitCameraPlugin};
 use bones_cubed::BonesCubedPlugin;
@@ -195,6 +197,11 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>
                 brightness: ambient_brightness,
                 ..default()
             },
+            // SSAO darkens creases and contact points in the ambient light.
+            // It needs MSAA off, and TAA smooths its noise and replaces MSAA.
+            ScreenSpaceAmbientOcclusion::default(),
+            Msaa::Off,
+            TemporalAntiAliasing::default(),
         ))
         .id();
     commands.spawn((

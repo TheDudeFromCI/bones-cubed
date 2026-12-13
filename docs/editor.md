@@ -46,7 +46,9 @@ needs but the editor lacks are an error.
 The world view uses one shadow-casting directional light and ambient light.
 A shadow blocks about half of the light on a top face. Faces that point away
 from the light get only the ambient light, so they are as dark as shadowed
-faces. Palette icons have their own lighting.
+faces. Screen space ambient occlusion (SSAO) darkens the ambient light in
+creases and where blocks meet. The world camera uses temporal anti-aliasing
+(TAA) with MSAA off, as SSAO requires. Palette icons have their own lighting.
 
 **Recent files** lists the last 10 worlds and schematics opened, newest
 first. Click one to open it. Files that no longer exist are not listed. The
