@@ -23,6 +23,7 @@ pub use self::streaming::{
     ChunkLoadAnchor,
     ChunkStreaming,
     ChunkUnloadAnchor,
+    ChunkUnloading,
     StreamRadius,
     UnloadRadius,
 };

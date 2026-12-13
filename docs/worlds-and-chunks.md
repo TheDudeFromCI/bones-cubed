@@ -578,16 +578,20 @@ entity unloads everything in it.
 than memory. All the types below are in `bones_cubed::sqlite`.
 
 A `ChunkLoadAnchor` loads the chunks around it. A `ChunkUnloadAnchor` keeps
-the chunks around it loaded. A world with `ChunkStreaming` unloads every chunk
-outside all of its unload anchors with `SqliteWorld::unload`, whatever loaded
-it, so with auto-save off, changes to those chunks are discarded (see
-[Unloading](#unloading)).
+the chunks around it loaded. Unloading is opt-in: only a world with the
+`ChunkUnloading` marker unloads chunks. It unloads every chunk outside all of
+its unload anchors with `SqliteWorld::unload`, whatever loaded it, so with
+auto-save off, changes to those chunks are discarded (see
+[Unloading](#unloading)). Without the marker, load anchors only load, and a
+small world can stay loaded whole. While a world with the marker has no
+unload anchors, all of its chunks unload.
 
 ```rust
 use bevy::prelude::*;
-use bones_cubed::sqlite::{ChunkLoadAnchor, StreamRadius};
+use bones_cubed::sqlite::{ChunkLoadAnchor, ChunkUnloading, StreamRadius};
 
 fn follow_player(mut commands: Commands, player: Entity, world: Entity) {
+    commands.entity(world).insert(ChunkUnloading);
     commands.entity(player).insert(
         ChunkLoadAnchor::new(world, StreamRadius::new(8, 4)).with_generation(true),
     );
@@ -595,7 +599,8 @@ fn follow_player(mut commands: Commands, player: Entity, world: Entity) {
 ```
 
 Adding a load anchor also adds an unload anchor to the same entity, unless it
-has one, and `ChunkStreaming` to the world, unless it has one. The unload
+has one, and `ChunkStreaming` to the world, unless it has one.
+`ChunkUnloading` also adds `ChunkStreaming`. The unload
 anchor keeps the load radius plus `ChunkUnloadAnchor::DEFAULT_MARGIN` (two
 chunks horizontally, one vertically), so chunks at the edge do not unload and
 reload as the anchor moves a little.
@@ -611,12 +616,21 @@ only the anchor's own chunk.
 | `radius` | | The chunks to load. |
 | `generate` | `false` | Also create chunks the file does not have, like `request_chunk`, within `bones3.lock-chunks` and `bones3.max-world-size`. Without it, only chunks in the chunk index load. |
 | `position` | `AnchorPosition::Transform` | `Transform` follows the entity's `GlobalTransform`, measured in the world's space. `Block(pos)` stays at a block (`ChunkLoadAnchor::at`). |
+| `bias` | `Vec3::ZERO` | A direction to load first, in the world's space (`with_bias`). Its length is the strength. See below. |
+
+Without a bias, chunks load nearest first. With one, a chunk `d` chunks away
+and `a` chunks along the bias direction loads in the order of
+`d - a * strength`. With a strength of 1, a chunk straight ahead loads before
+every chunk behind the anchor. Pass the direction the player moves or looks
+in, for example. The bias orders the chunks when the anchor enters a new
+chunk, rounded to a quarter of a chunk, so changing it while the anchor stays
+in one chunk takes effect when it moves on.
 
 | `ChunkUnloadAnchor` field | Default | Meaning |
 | ------------------------- | ------- | ------- |
 | `world` | | The `BWorld` entity. |
 | `radius` | | `UnloadRadius::Margin(r)`: the load anchor's radius on the same entity grown by `r` (`with_margin`). `UnloadRadius::Exact(r)`: this radius (`new`). |
-| `grace_period` | `None` | How long a chunk stays loaded after it leaves the radius. It unloads only if no anchor covers it again by then. Use it for fast anchors that move back and forth. |
+| `grace_period` | `None` | Only with `ChunkUnloading`. How long a chunk stays loaded after it leaves the radius. It unloads only if no anchor covers it again by then. Use it for fast anchors that move back and forth. |
 | `position` | `AnchorPosition::Transform` | As for load anchors. |
 
 Keep each unload area at least as large as the load areas around it, or the
@@ -635,7 +649,7 @@ work per frame:
 | `max_loads_per_frame` | 4 | Loads started per frame. |
 | `max_unloads_per_frame` | 4 | Unloads started per frame. |
 | `max_scan_per_frame` | 4096 | Chunk positions checked per frame while looking for chunks to load. |
-| `unload_interval` | 250 ms | How often the unload check runs. |
+| `unload_interval` | 250 ms | How often the unload check runs, with `ChunkUnloading`. |
 | `rescan_interval` | 1 s | How often an anchor that has not moved looks again for missing chunks, such as chunks something else unloaded. |
 | `max_remesh_backlog` | 32 | `render` only. No loads or unloads start in a frame where `RemeshStats::queued` is above this. Each loaded or unloaded chunk also remeshes its neighbours. |
 

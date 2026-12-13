@@ -106,8 +106,9 @@ worlds at runtime, and build worlds in an editor.
       worlds that fit in memory, using the same file format that games load
       at runtime. It places blocks and fixed actors.
 - [x] Chunk streaming: load anchors load the chunks around a point or an
-      entity, optionally generating missing ones; unload anchors keep chunks
-      loaded, with an optional grace period. Loads, generation and unload
+      entity, optionally generating missing ones, with an optional
+      directional bias; in worlds that opt in to unloading, unload anchors
+      keep chunks loaded, with an optional grace period. Loads, generation and unload
       checks run off the main thread, within per-frame limits that also
       watch the chunk mesher.
 

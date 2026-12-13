@@ -22,6 +22,7 @@ use bones_cubed::sqlite::{
     ChunkLoadAnchor,
     ChunkStreaming,
     ChunkUnloadAnchor,
+    ChunkUnloading,
     SqliteWorld,
     SqliteWorldPlugin,
     StreamRadius,
@@ -300,6 +301,7 @@ fn moving_anchor_unloads_chunks_outside_every_unload_anchor() {
     let (dir, path) = temp_world("stream-move");
     let mut app = application();
     let world = open(&mut app, &path);
+    app.world_mut().entity_mut(world).insert(ChunkUnloading);
     // A second anchor keeps the chunks around it.
     app.world_mut()
         .spawn(ChunkUnloadAnchor::new(world, StreamRadius::new(0, 0)).at(BlockPos::new(0, 0, 0)));
@@ -348,6 +350,7 @@ fn grace_period_keeps_chunks_for_a_while() {
     let (dir, path) = temp_world("stream-grace");
     let mut app = application();
     let world = open(&mut app, &path);
+    app.world_mut().entity_mut(world).insert(ChunkUnloading);
     let grace = Duration::from_millis(800);
     let anchor = app
         .world_mut()
@@ -382,6 +385,46 @@ fn grace_period_keeps_chunks_for_a_while() {
     // The protection began at the check before the move, at most a check
     // interval earlier.
     assert!(moved.elapsed() >= grace - Duration::from_millis(400));
+    close(&mut app, world);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn worlds_without_the_unloading_marker_keep_their_chunks() {
+    let (dir, path) = temp_world("stream-keep");
+    let mut app = application();
+    let world = open(&mut app, &path);
+    let anchor = app
+        .world_mut()
+        .spawn((
+            Transform::default(),
+            ChunkLoadAnchor::new(world, StreamRadius::new(0, 0)).with_generation(true),
+        ))
+        .id();
+    wait_until(&mut app, "first chunk", |app| {
+        loaded(app, world) == vec![ChunkPos::new(0, 0, 0)] && idle(app, world)
+    });
+    app.world_mut()
+        .get_mut::<Transform>(anchor)
+        .unwrap()
+        .translation = Vec3::new(5.0 * 16.0, 0.0, 0.0);
+    wait_until(&mut app, "second chunk", |app| {
+        loaded(app, world).len() == 2 && idle(app, world)
+    });
+    app.world_mut().despawn(anchor);
+    for _ in 0 .. 30 {
+        app.update();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        loaded(&app, world),
+        vec![ChunkPos::new(0, 0, 0), ChunkPos::new(5, 0, 0)]
+    );
+
+    // The marker turns unloading on.
+    app.world_mut().entity_mut(world).insert(ChunkUnloading);
+    wait_until(&mut app, "no chunks", |app| loaded(app, world).is_empty());
     close(&mut app, world);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();

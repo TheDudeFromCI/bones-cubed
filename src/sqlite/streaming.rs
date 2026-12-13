@@ -62,8 +62,9 @@ impl StreamRadius {
         }
     }
 
-    /// Every offset inside this radius, nearest first.
-    fn offsets(self) -> Vec<IVec3> {
+    /// Every offset inside this radius, nearest first, or with a bias,
+    /// ordered by [`biased_distance`].
+    fn offsets(self, bias: Vec3) -> Vec<IVec3> {
         // Radii are clamped so a cached list stays a sensible size.
         let horizontal = self.horizontal.min(MAX_RADIUS) as i32;
         let vertical = self.vertical.min(MAX_RADIUS) as i32;
@@ -82,12 +83,41 @@ impl StreamRadius {
             // Ties go to the anchor's own layer first.
             (offset.length_squared(), offset.y.abs())
         });
+        if bias != Vec3::ZERO {
+            // A stable sort keeps the order above for ties.
+            offsets.sort_by(|a, b| biased_distance(*a, bias).total_cmp(&biased_distance(*b, bias)));
+        }
         offsets
     }
 }
 
 /// The largest radius a load anchor scans, in chunks, along each axis.
 const MAX_RADIUS: u32 = 64;
+
+/// How far away a chunk counts as for a load anchor with this bias: its
+/// distance, minus its distance along the bias times the bias strength.
+/// With a bias of length 1, a chunk straight ahead counts as distance 0 and
+/// one straight behind as twice its distance.
+fn biased_distance(offset: IVec3, bias: Vec3) -> f32 {
+    let offset = offset.as_vec3();
+    offset.length() - offset.dot(bias)
+}
+
+/// Biases are rounded to this fraction of a chunk, so anchors with nearly the
+/// same bias share one sorted list of offsets.
+const BIAS_STEPS: f32 = 4.0;
+
+/// The most sorted offset lists kept before the cache starts over.
+const MAX_CACHED_OFFSETS: usize = 32;
+
+/// A cached list of offsets: a radius and a rounded bias.
+type OffsetsKey = (StreamRadius, IVec3);
+
+fn offsets_key(radius: StreamRadius, bias: Vec3) -> OffsetsKey {
+    let bias = if bias.is_finite() { bias } else { Vec3::ZERO };
+    // Float to int casts saturate.
+    (radius, (bias * BIAS_STEPS).round().as_ivec3())
+}
 
 /// Where an anchor is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
@@ -106,7 +136,8 @@ pub enum AnchorPosition {
 /// too, as [`SqliteWorld::request_chunk`] does: filled by the world's
 /// generator, within `bones3.lock-chunks` and `bones3.max-world-size`.
 ///
-/// Nearer chunks load first. The world's [`ChunkStreaming`] settings limit how
+/// Nearer chunks load first, unless a [`bias`](Self::bias) favours one
+/// direction. The world's [`ChunkStreaming`] settings limit how
 /// many load at once. Adding a load anchor adds a [`ChunkUnloadAnchor`] to the
 /// same entity, unless it has one, with a margin of
 /// [`ChunkUnloadAnchor::DEFAULT_MARGIN`] around this radius. It also adds
@@ -122,6 +153,17 @@ pub struct ChunkLoadAnchor {
     pub generate: bool,
     /// Where the anchor is. Default [`AnchorPosition::Transform`].
     pub position: AnchorPosition,
+    /// The direction to load chunks in first, in the world's space. Its
+    /// length is the strength of the bias: a chunk `d` chunks away and
+    /// `a` chunks along the bias direction loads in the order of
+    /// `d - a * strength`. So with a strength of 1, a chunk straight ahead
+    /// loads before every chunk behind the anchor. Default [`Vec3::ZERO`],
+    /// no bias: nearest first.
+    ///
+    /// The bias orders the chunks when the anchor enters a chunk, and is
+    /// rounded to a quarter. Changing it while the anchor stays in its chunk
+    /// takes effect when it moves to another chunk.
+    pub bias: Vec3,
 }
 
 impl ChunkLoadAnchor {
@@ -133,7 +175,14 @@ impl ChunkLoadAnchor {
             radius,
             generate: false,
             position: AnchorPosition::Transform,
+            bias: Vec3::ZERO,
         }
+    }
+
+    /// Sets the directional bias. See [`Self::bias`].
+    pub fn with_bias(mut self, bias: Vec3) -> Self {
+        self.bias = bias;
+        self
     }
 
     /// Sets whether chunks the file does not have are created.
@@ -160,8 +209,9 @@ pub enum UnloadRadius {
 }
 
 /// Keeps the chunks within its radius loaded. A world with
-/// [`ChunkStreaming`] unloads every chunk outside all of its unload anchors,
-/// with [`SqliteWorld::unload`], whatever loaded the chunk. Unloading saves a
+/// [`ChunkUnloading`] unloads every chunk outside all of its unload anchors,
+/// with [`SqliteWorld::unload`], whatever loaded the chunk. Without it, the
+/// world unloads nothing, and unload anchors do nothing. Unloading saves a
 /// changed chunk first when auto-save is on, and discards its changes with a
 /// warning when it is off.
 ///
@@ -223,9 +273,11 @@ impl ChunkUnloadAnchor {
 /// Streams the chunks of a world with a [`SqliteWorld`] around its anchors,
 /// and limits how much work that does each frame. It is added to a world
 /// when an anchor names it; insert it yourself to change the settings.
+/// Remove it to stop streaming a world.
 ///
-/// Every chunk of the world outside all of its [`ChunkUnloadAnchor`]s is
-/// unloaded, so remove this component to stop streaming a world.
+/// Unloading is opt-in: only a world that also has [`ChunkUnloading`]
+/// unloads chunks outside its [`ChunkUnloadAnchor`]s. Without it, load
+/// anchors only load, so a small world can stay loaded whole.
 ///
 /// Chunk loads are read on the SQLite worker thread, generators run on the
 /// async compute task pool, and the unload check runs there too. The frame
@@ -280,6 +332,15 @@ impl ChunkStreaming {
     }
 }
 
+/// Marks a world whose chunks outside all of its [`ChunkUnloadAnchor`]s are
+/// unloaded. Without it, streaming never unloads chunks of the world. Adds
+/// [`ChunkStreaming`] to the world, unless it has one.
+///
+/// While the world has no unload anchors, this unloads all of its chunks.
+#[derive(Debug, Default, Clone, Copy, Component, Reflect)]
+#[require(ChunkStreaming)]
+pub struct ChunkUnloading;
+
 #[derive(Default)]
 struct StreamState {
     /// Chunks streaming asked the file to load.
@@ -302,6 +363,7 @@ struct StreamState {
 struct Scan {
     center: ChunkPos,
     radius: StreamRadius,
+    bias: OffsetsKey,
     offsets: Arc<[IVec3]>,
     cursor: usize,
     started: Duration,
@@ -313,6 +375,7 @@ struct LoadArea {
     center: ChunkPos,
     radius: StreamRadius,
     generate: bool,
+    bias: Vec3,
 }
 
 /// An unload anchor's place this frame.
@@ -392,6 +455,7 @@ type WorldQuery<'a> = (
     &'a mut SqliteWorld,
     &'a BWorld,
     Option<&'a GlobalTransform>,
+    Has<ChunkUnloading>,
 );
 
 fn stream_chunks(
@@ -404,10 +468,10 @@ fn stream_chunks(
     )>,
     time: Res<Time>,
     #[cfg(feature = "render")] remesh: Option<Res<RemeshStats>>,
-    mut offsets_cache: Local<HashMap<StreamRadius, Arc<[IVec3]>>>,
+    mut offsets_cache: Local<HashMap<OffsetsKey, Arc<[IVec3]>>>,
 ) {
     let now = time.elapsed();
-    for (world, mut streaming, mut file, chunks, world_transform) in &mut worlds {
+    for (world, mut streaming, mut file, chunks, world_transform, unloading) in &mut worlds {
         let streaming = &mut *streaming;
         let state = &mut streaming.state;
         if !file.is_open() {
@@ -432,6 +496,7 @@ fn stream_chunks(
                     center: anchor_chunk(anchor.position, transform, &world_transform)?,
                     radius: anchor.radius,
                     generate: anchor.generate,
+                    bias: anchor.bias,
                 })
             })
             .collect();
@@ -453,7 +518,14 @@ fn stream_chunks(
             })
             .collect();
 
-        update_unload_check(state, chunks, &keeps, now, streaming.unload_interval);
+        if unloading {
+            update_unload_check(state, chunks, &keeps, now, streaming.unload_interval);
+        } else {
+            state.check = None;
+            state.last_check = None;
+            state.to_unload.clear();
+            state.protected_until.clear();
+        }
 
         #[cfg(feature = "render")]
         if remesh
@@ -551,7 +623,7 @@ fn start_loads(
     chunks: &BWorld,
     loads: &[LoadArea],
     now: Duration,
-    offsets_cache: &mut HashMap<StreamRadius, Arc<[IVec3]>>,
+    offsets_cache: &mut HashMap<OffsetsKey, Arc<[IVec3]>>,
 ) {
     let state = &mut streaming.state;
     state
@@ -559,22 +631,28 @@ fn start_loads(
         .retain(|entity, _| loads.iter().any(|load| load.entity == *entity));
     for load in loads {
         let scan = state.scans.get(&load.entity);
+        let key = offsets_key(load.radius, load.bias);
         let stale = scan.is_none_or(|scan| {
             scan.center != load.center
                 || scan.radius != load.radius
+                || (scan.bias != key && scan.cursor >= scan.offsets.len())
                 || (scan.cursor >= scan.offsets.len()
                     && now.saturating_sub(scan.started) >= streaming.rescan_interval)
         });
         if stale {
+            if offsets_cache.len() >= MAX_CACHED_OFFSETS && !offsets_cache.contains_key(&key) {
+                offsets_cache.clear();
+            }
             let offsets = offsets_cache
-                .entry(load.radius)
-                .or_insert_with(|| load.radius.offsets().into())
+                .entry(key)
+                .or_insert_with(|| load.radius.offsets(key.1.as_vec3() / BIAS_STEPS).into())
                 .clone();
             state.scans.insert(
                 load.entity,
                 Scan {
                     center: load.center,
                     radius: load.radius,
+                    bias: key,
                     offsets,
                     cursor: 0,
                     started: now,
@@ -717,7 +795,7 @@ mod tests {
 
     #[test]
     fn offsets_are_nearest_first() {
-        let offsets = StreamRadius::new(3, 2).offsets();
+        let offsets = StreamRadius::new(3, 2).offsets(Vec3::ZERO);
         assert_eq!(offsets[0], IVec3::ZERO);
         assert!(
             offsets
@@ -731,6 +809,58 @@ mod tests {
             .filter(|offset| offset.x * offset.x + offset.z * offset.z <= 9)
             .count();
         assert_eq!(offsets.len(), expected);
+    }
+
+    #[test]
+    fn bias_loads_one_direction_first() {
+        let radius = StreamRadius::new(3, 0);
+        let plain = radius.offsets(Vec3::ZERO);
+        let biased = radius.offsets(Vec3::X);
+        assert_eq!(biased.len(), plain.len());
+        assert_eq!(biased[0], IVec3::ZERO);
+        // Chunks straight ahead come before every chunk behind.
+        let first_behind = biased.iter().position(|offset| offset.x < 0).unwrap();
+        for x in 1 ..= 3 {
+            let ahead = biased
+                .iter()
+                .position(|o| *o == IVec3::new(x, 0, 0))
+                .unwrap();
+            assert!(ahead < first_behind, "x = {x}");
+        }
+        // Without a bias, the far chunk ahead comes after the near one behind.
+        let far = plain
+            .iter()
+            .position(|o| *o == IVec3::new(3, 0, 0))
+            .unwrap();
+        let behind = plain
+            .iter()
+            .position(|o| *o == IVec3::new(-1, 0, 0))
+            .unwrap();
+        assert!(far > behind);
+        // A weak bias only reorders chunks at nearly the same distance.
+        let weak = radius.offsets(Vec3::X * 0.25);
+        assert!(
+            weak.iter().position(|o| *o == IVec3::new(3, 0, 0)).unwrap()
+                > weak
+                    .iter()
+                    .position(|o| *o == IVec3::new(-1, 0, 0))
+                    .unwrap()
+        );
+        assert!(
+            weak.iter().position(|o| *o == IVec3::new(1, 0, 0)).unwrap()
+                < weak
+                    .iter()
+                    .position(|o| *o == IVec3::new(-1, 0, 0))
+                    .unwrap()
+        );
+        assert_eq!(
+            offsets_key(radius, Vec3::new(0.3, f32::NAN, 0.0)).1,
+            IVec3::ZERO
+        );
+        assert_eq!(
+            offsets_key(radius, Vec3::new(0.3, 0.0, -1.0)).1,
+            IVec3::new(1, 0, -4)
+        );
     }
 
     #[test]

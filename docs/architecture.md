@@ -151,9 +151,9 @@ With `render` enabled, a block edit follows this path.
   palette per chunk) until they fall out of the history.
 - Undoing a fixed actor removal restores its footprint, orientation and
   `ActorUuid`. Gameplay state is discarded with the removed instance.
-- Chunk streaming unloads every chunk of a streamed world outside its unload
-  anchors, including chunks that edit queues or the app loaded. A world
-  whose anchors are all gone unloads all of its chunks.
+- Chunk streaming unloads every chunk of a world with `ChunkUnloading` outside
+  its unload anchors, including chunks that edit queues or the app loaded. Such
+  a world whose unload anchors are all gone unloads all of its chunks.
 - Changing a fixed actor's `LogicalPos` does not move the actor or its
   footprint, and is not saved. Bones³ never moves a `Transform` to follow a
   `LogicalPos`, or the other way round.
@@ -198,9 +198,10 @@ the task finish.
 
 Chunk streaming runs in `PostUpdate`, after transform propagation. For each
 world with `ChunkStreaming` and an open file, it walks each load anchor's
-precomputed offsets, nearest first, from a cursor that restarts when the
-anchor changes chunk, and queues `load` or `request_chunk` requests within
-the per-frame limits. An unload check on the async compute task pool takes a
+precomputed offsets, nearest first or sorted by its bias (cached per radius
+and rounded bias), from a cursor that restarts when the anchor changes chunk,
+and queues `load` or `request_chunk` requests within
+the per-frame limits. In a world with `ChunkUnloading`, an unload check on the async compute task pool takes a
 snapshot of the loaded chunk positions and the unload areas, and finds the
 chunks outside all of them. Before unloading one, the main thread checks it
 against the anchors' current positions and grace periods. Streamed request
