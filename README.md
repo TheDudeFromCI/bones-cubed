@@ -30,7 +30,7 @@ bones-cubed = { git = "https://github.com/TheDudeFromCI/bones-cubed.git" }
 - **Tilesets as texture arrays**: one material and one draw call per tileset
   per chunk, with support for [custom shaders](docs/custom-materials.md).
 - **Save/load**: save editable worlds, including actor state, to SQLite
-  with the `sqlite` feature.
+  with the `sqlite` feature, and stream chunks in and out around anchors.
 - **Block picking**: find the block and face under the cursor, ready for
   placing and breaking blocks.
 - **Blockbench actors**: load `.bbmodel` rigs and animations directly. Swap
@@ -105,6 +105,11 @@ worlds at runtime, and build worlds in an editor.
 - [x] A standalone world editor (`editor/`) for making and viewing finite
       worlds that fit in memory, using the same file format that games load
       at runtime. It places blocks and fixed actors.
+- [x] Chunk streaming: load anchors load the chunks around a point or an
+      entity, optionally generating missing ones; unload anchors keep chunks
+      loaded, with an optional grace period. Loads, generation and unload
+      checks run off the main thread, within per-frame limits that also
+      watch the chunk mesher.
 
 ### Left to do
 
@@ -112,9 +117,6 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 
 **Worlds of any size**
 
-- [ ] **High:** Chunk streaming: load and unload chunks around a point, built
-      on `SqliteWorld::load` and `unload`, with a hook for generating chunks
-      that are not in the world file yet.
 - [ ] **Mid:** Chunk LOD: draw distant chunks with simpler meshes, so large
       worlds stay cheap to render at long view distances.
 - [ ] **Low:** Greedy meshing, to cut the quad count of large worlds. Custom

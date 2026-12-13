@@ -7,6 +7,8 @@ use bevy::ecs::archetype::ArchetypeId;
 use bevy::ecs::lifecycle::Despawn;
 use bevy::ecs::world::EntityWorldMut;
 use bevy::prelude::*;
+use bevy::tasks::AsyncComputeTaskPool;
+use bevy::tasks::futures::check_ready;
 
 use super::storage::{ActorRow, ChunkRow, LoadBatch, Manifest, ManifestPack, SaveBatch, Settings};
 use super::{
@@ -78,7 +80,7 @@ pub(super) struct InFlightSave {
     pub(super) deleted_chunks: Vec<ChunkPos>,
     saved_chunks: Vec<ChunkPos>,
     fixed_rows: Vec<ActorRow>,
-    purpose: SavePurpose,
+    pub(super) purpose: SavePurpose,
     chunks: HashSet<ChunkPos>,
     actor_chunks: HashMap<ActorUuid, ChunkPos>,
     /// Settings written by this save, restored as unsaved if it fails.
@@ -97,7 +99,7 @@ impl InFlightSave {
 }
 
 #[derive(Clone, Copy)]
-enum SavePurpose {
+pub(super) enum SavePurpose {
     Report,
     Delete,
     Unload(ChunkPos),
@@ -306,6 +308,7 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
     };
 
     let world = file.world;
+    finish_generating(ecs, file);
     for (id, batch) in std::mem::take(&mut file.awaiting_assets) {
         match prepare_chunk(ecs, &file, id, &batch) {
             Ok(Some((chunk, actors, fixed))) => {
@@ -451,7 +454,7 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                 let result = if file.chunk_index.contains(&pos) {
                     read_chunk(&mut file, id, pos, &force_missing).map(|()| None)
                 } else {
-                    create_chunk(ecs, &file, pos).map(Some)
+                    create_chunk(ecs, &mut file, id, pos)
                 };
                 match result {
                     Ok(None) => {}
@@ -527,6 +530,7 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
         let id = file.next_request_id();
         start_save(ecs, &mut file, id, &selection, SavePurpose::Report);
     }
+    file.drain_streamed();
 }
 
 /// Fails queued requests of a world that did not open or has closed. A close
@@ -631,19 +635,59 @@ fn read_chunk(
     Ok(())
 }
 
-/// Creates a chunk the file does not have, filled by the world's generator.
-fn create_chunk(ecs: &mut World, file: &SqliteWorld, pos: ChunkPos) -> Result<Entity> {
-    let chunk = generated_chunk(file, pos)?;
-    Ok(spawn_unsaved_chunk(ecs, file.world, chunk))
+/// Creates a chunk the file does not have. Without a generator, the chunk
+/// is air and spawns at once. Otherwise the generator fills it on the async
+/// compute task pool, and [`finish_generating`] spawns it.
+fn create_chunk(
+    ecs: &mut World,
+    file: &mut SqliteWorld,
+    id: RequestId,
+    pos: ChunkPos,
+) -> Result<Option<Entity>> {
+    check_creatable(file, pos)?;
+    let mut chunk = BChunk::new(pos, file.air().clone());
+    let Some(generator) = file.generator.clone() else {
+        return Ok(Some(spawn_unsaved_chunk(ecs, file.world, chunk)));
+    };
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        generator.generate(&mut chunk);
+        chunk
+    });
+    file.generating.insert(id, (pos, task));
+    Ok(None)
 }
 
-pub(super) fn generated_chunk(file: &SqliteWorld, pos: ChunkPos) -> Result<BChunk> {
+/// Spawns the chunks whose generators have finished.
+fn finish_generating(ecs: &mut World, file: &mut SqliteWorld) {
+    let mut done = Vec::new();
+    for (&id, (_, task)) in &mut file.generating {
+        if let Some(chunk) = check_ready(task) {
+            done.push((id, chunk));
+        }
+    }
+    for (id, chunk) in done {
+        file.generating.remove(&id);
+        // Loads and creations of this chunk wait for the generator, but an
+        // app can still spawn a chunk here directly.
+        let entity = loaded_chunk(ecs, file.world, chunk.pos())
+            .unwrap_or_else(|| spawn_unsaved_chunk(ecs, file.world, chunk));
+        file.events
+            .push_back(WorldFileEvent::Loaded(id, Ok(entity)));
+    }
+}
+
+fn check_creatable(file: &SqliteWorld, pos: ChunkPos) -> Result<()> {
     if file.lock_chunks {
         return Err(WorldFileError::ChunksLocked(pos));
     }
     if file.bounds.is_some_and(|bounds| !bounds.contains(pos)) {
         return Err(WorldFileError::OutOfBounds(pos));
     }
+    Ok(())
+}
+
+pub(super) fn generated_chunk(file: &SqliteWorld, pos: ChunkPos) -> Result<BChunk> {
+    check_creatable(file, pos)?;
     let mut chunk = BChunk::new(pos, file.air().clone());
     if let Some(generator) = &file.generator {
         generator.generate(&mut chunk);
@@ -670,6 +714,7 @@ pub(super) fn spawn_unsaved_chunk(ecs: &mut World, world: Entity, chunk: BChunk)
 fn close_ready(file: &SqliteWorld) -> bool {
     file.saves.is_empty()
         && file.loading.is_empty()
+        && file.generating.is_empty()
         && file.awaiting_assets.is_empty()
         && file.pending_deletes.is_empty()
         && file.pending_chunk_deletes.is_empty()
@@ -1009,6 +1054,10 @@ pub(super) fn belongs_to_world(ecs: &World, parent: Entity, world: Entity) -> bo
 
 fn is_loading(file: &SqliteWorld, pos: ChunkPos) -> bool {
     file.loading.values().any(|&loading| loading == pos)
+        || file
+            .generating
+            .values()
+            .any(|(generating, _)| *generating == pos)
 }
 
 fn save_blocked(file: &SqliteWorld, deferred: &HashSet<ChunkPos>, pos: ChunkPos) -> bool {

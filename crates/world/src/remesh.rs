@@ -92,12 +92,27 @@ pub struct ChunkSubMesh;
 #[component(storage = "SparseSet")]
 pub(crate) struct NeedsRemesh;
 
+/// How busy the chunk mesher was in the most recent frame. The world plugin
+/// updates it each frame; chunk streaming reads it to hold back new chunks
+/// while the mesher has a backlog.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Resource, Reflect)]
+#[type_path = "bones_cubed::world::remesh"]
+#[reflect(Resource)]
+pub struct RemeshStats {
+    /// Chunks marked for remeshing in the most recent frame, in every world.
+    pub queued: usize,
+    /// Dirty chunks that still wait for their block assets to load.
+    pub waiting: usize,
+}
+
 /// System that finds all dirty chunks and marks them for remeshing.
 pub(super) fn find_dirty_chunks(
     blocks: Res<Assets<Block>>,
     mut chunks: Query<(Entity, &BChunk, &mut RenderedChunk)>,
+    stats: Option<ResMut<RemeshStats>>,
     mut commands: Commands,
 ) {
+    let mut counts = RemeshStats::default();
     'chunk_loop: for (entity, chunk, mut rendered_chunk) in chunks.iter_mut() {
         if rendered_chunk.is_dirty
             || rendered_chunk
@@ -111,12 +126,17 @@ pub(super) fn find_dirty_chunks(
             {
                 // Blocks are still loading. Wait until the next frame to check
                 // again.
+                counts.waiting += 1;
                 continue 'chunk_loop;
             }
 
             rendered_chunk.is_dirty = false;
             commands.entity(entity).insert(NeedsRemesh);
+            counts.queued += 1;
         }
+    }
+    if let Some(mut stats) = stats {
+        stats.set_if_neq(counts);
     }
 }
 

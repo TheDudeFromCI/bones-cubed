@@ -3,6 +3,7 @@
 mod chunk_edit;
 mod runtime;
 mod storage;
+mod streaming;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -12,15 +13,25 @@ use std::thread;
 use std::time::Duration;
 
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
 pub use self::chunk_edit::ChunkEdit;
 use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Settings, Storage};
+pub use self::streaming::{
+    AnchorPosition,
+    ChunkLoadAnchor,
+    ChunkStreaming,
+    ChunkUnloadAnchor,
+    StreamRadius,
+    UnloadRadius,
+};
 use crate::actor::ActorUuid;
 use crate::block::asset::Block;
 use crate::common::{ContentId, ContentIdError};
 use crate::edit::queue::{ChunkSource, EditAppExt};
 use crate::world::bounds::WorldBounds;
+use crate::world::chunk::BChunk;
 use crate::world::generator::{GeneratorError, WorldGenerator};
 use crate::world::pack::Pack;
 use crate::world::pos::{BlockPos, ChunkPos};
@@ -116,6 +127,7 @@ impl Plugin for SqliteWorldPlugin {
         app.add_systems(Last, runtime::update)
             .add_observer(runtime::record_deletion)
             .add_chunk_source::<SqliteWorld>();
+        streaming::build(app);
     }
 }
 
@@ -225,6 +237,9 @@ pub struct SqliteWorld {
     requests: VecDeque<(RequestId, Request)>,
     events: VecDeque<WorldFileEvent>,
     loading: HashMap<RequestId, ChunkPos>,
+    /// New chunks being filled by the world generator on the async compute
+    /// task pool.
+    generating: HashMap<RequestId, (ChunkPos, Task<BChunk>)>,
     awaiting_assets: Vec<(RequestId, LoadBatch)>,
     awaiting_footprint: Vec<runtime::PendingFixed>,
     live_actors: HashMap<Entity, runtime::LiveActor>,
@@ -246,6 +261,9 @@ pub struct SqliteWorld {
     manifest_packs: BTreeSet<String>,
     /// Chunk requests made for edit queues, whose results are not reported.
     silent: HashSet<RequestId>,
+    /// Loads and unloads made by chunk streaming. Their results are not
+    /// reported; failures are logged.
+    streamed: HashSet<RequestId>,
     /// The worker threads have stopped and closed their connections.
     worker_stopped: bool,
     saves: HashMap<RequestId, runtime::InFlightSave>,
@@ -421,6 +439,7 @@ impl SqliteWorld {
             requests: VecDeque::new(),
             events: VecDeque::new(),
             loading: HashMap::new(),
+            generating: HashMap::new(),
             awaiting_assets: Vec::new(),
             awaiting_footprint: Vec::new(),
             live_actors: HashMap::new(),
@@ -437,6 +456,7 @@ impl SqliteWorld {
             generator: None,
             manifest_packs: BTreeSet::new(),
             silent: HashSet::new(),
+            streamed: HashSet::new(),
             worker_stopped: false,
             saves: HashMap::new(),
             auto_save: None,
@@ -495,7 +515,8 @@ impl SqliteWorld {
     /// as it is. A chunk the file has is loaded, like [`Self::load`].
     /// Otherwise a new chunk is created, filled by the world's
     /// [generator](Self::generator) (or left as air), and flagged
-    /// [`Unsaved`].
+    /// [`Unsaved`]. The generator runs on Bevy's async compute task pool, so
+    /// a generated chunk is spawned on a later update.
     ///
     /// Creating a chunk fails with [`WorldFileError::ChunksLocked`] when
     /// `bones3.lock-chunks` is `true`, and with
@@ -681,9 +702,48 @@ impl SqliteWorld {
             {
                 continue;
             }
+            if self.take_streamed(&event) {
+                continue;
+            }
             return Some(event);
         }
         None
+    }
+
+    /// Forgets a streamed request once it completes, and logs it if it
+    /// failed. Returns whether the event belonged to chunk streaming.
+    fn take_streamed(&mut self, event: &WorldFileEvent) -> bool {
+        match event {
+            WorldFileEvent::Loaded(id, result) if self.streamed.remove(id) => {
+                match result {
+                    // Something else loaded the chunk first.
+                    Ok(_) | Err(WorldFileError::AlreadyLoaded(_)) => {}
+                    Err(error) => warn!("Chunk streaming could not load a chunk: {error}"),
+                }
+                true
+            }
+            WorldFileEvent::Unloaded(id, result) if self.streamed.remove(id) => {
+                match result {
+                    // Something else unloaded the chunk first.
+                    Ok(()) | Err(WorldFileError::MissingChunk(_)) => {}
+                    Err(error) => warn!("Chunk streaming could not unload a chunk: {error}"),
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes the results of streamed requests from the event queue, so they
+    /// do not pile up when nothing polls the file. Other events keep their
+    /// order.
+    fn drain_streamed(&mut self) {
+        if self.streamed.is_empty() {
+            return;
+        }
+        let mut events = std::mem::take(&mut self.events);
+        events.retain(|event| !self.take_streamed(event));
+        self.events = events;
     }
 
     /// Whether a load or [`Self::request_chunk`] for this chunk is queued or
@@ -692,6 +752,7 @@ impl SqliteWorld {
         self.requests.iter().any(
             |(_, request)| matches!(request, Request::Load(p) | Request::Chunk(p) if *p == pos),
         ) || self.loading.values().any(|p| *p == pos)
+            || self.generating.values().any(|(p, _)| *p == pos)
             || self
                 .awaiting_assets
                 .iter()

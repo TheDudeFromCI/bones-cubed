@@ -53,7 +53,7 @@ the registry, block and actor data, and world core APIs.
 | ----------------- | --------- |
 | `TilesetPlugin`   | `Tileset` asset and loader. With `render`, the first material registration embeds the default shaders, and the plugin registers the pack shader material and updates its time uniform. |
 | `BlockPlugin`     | `Block` asset and loader, `BlockList` resource and, with `render`, `RenderedBlock` systems. |
-| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers, fixed actor synchronization, the observer that gives actors a `LogicalPos`, and the `MoveActorTo` and `ActorArrived` messages with their systems. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` resource, remeshing and hover systems. |
+| `WorldPlugin`     | `Pack` and its loader, the content registry, `WorldGenerators` (with `flat`), the embedded `bones3` pack and `BuiltinContent` (loaded in `PreStartup`), `FixedActorTypes`, chunk observers, fixed actor synchronization, the observer that gives actors a `LogicalPos`, and the `MoveActorTo` and `ActorArrived` messages with their systems. With `render`, adds `MeshPickingPlugin`, the `CompositeCacheSettings` and `RemeshStats` resources, remeshing and hover systems. |
 | `ActorPlugin`     | `BlockbenchPlugin` (if not already added), `Actor` asset and loader, `ActorVarieties`, actor variety systems, `ActorStateRegistry` and, with `render`, actor model build and animation systems. |
 | `EditPlugin`      | Edit queue systems and, with `gizmos`, `ShapePreview` drawing and the wide outline group. |
 | `SchematicPlugin` | `Schematic` asset and its `.b3schem` loader. |
@@ -81,6 +81,9 @@ spawned during `Update`.
 | `TilesetSystemSet::UpdateMaterialReference` | Attaches, swaps or removes `MeshMaterial3d<M>` according to `UseTileset`. |
 | `ActorSystemSets::BuildActorModel` → `PrepareAnimPlayers` → `PlayAnimation` | Chained. |
 | `GizmosSystemSet::{DrawChunkBorders, DrawHoveredBlock}` | `PostUpdate`, after transform propagation. |
+
+With the `sqlite` feature, `SqliteWorldPlugin` adds chunk streaming in
+`PostUpdate`, after transform propagation, and the SQLite runtime in `Last`.
 
 In the editor, Layer Slice synchronizes its visual chunks after
 `SyncFixedActors` and before `FindDirtyChunks`. After `UpdateHover`, the
@@ -148,8 +151,9 @@ With `render` enabled, a block edit follows this path.
   palette per chunk) until they fall out of the history.
 - Undoing a fixed actor removal restores its footprint, orientation and
   `ActorUuid`. Gameplay state is discarded with the removed instance.
-- World generators run on the main thread, in `Last`, when
-  `SqliteWorld::request_chunk` creates a chunk.
+- Chunk streaming unloads every chunk of a streamed world outside its unload
+  anchors, including chunks that edit queues or the app loaded. A world
+  whose anchors are all gone unloads all of its chunks.
 - Changing a fixed actor's `LogicalPos` does not move the actor or its
   footprint, and is not saved. Bones³ never moves a `Transform` to follow a
   `LogicalPos`, or the other way round.
@@ -188,7 +192,20 @@ packs, then checks the `bones3.` settings and rebuilds the generator, before
 it accepts chunk operations. Settings live in memory on `SqliteWorld`;
 changed keys are written in the next save transaction and restored as
 unsaved if that save fails. `request_chunk` loads a chunk that is in the
-chunk index and otherwise creates it on the main thread.
+chunk index and otherwise creates it. The world generator fills it on the
+async compute task pool, and the chunk spawns in the `Last` update that sees
+the task finish.
+
+Chunk streaming runs in `PostUpdate`, after transform propagation. For each
+world with `ChunkStreaming` and an open file, it walks each load anchor's
+precomputed offsets, nearest first, from a cursor that restarts when the
+anchor changes chunk, and queues `load` or `request_chunk` requests within
+the per-frame limits. An unload check on the async compute task pool takes a
+snapshot of the loaded chunk positions and the unload areas, and finds the
+chunks outside all of them. Before unloading one, the main thread checks it
+against the anchors' current positions and grace periods. Streamed request
+ids are kept on `SqliteWorld`, and their results are dropped from the event
+queue at the end of each update.
 
 | Table | Stored data |
 | ----- | ----------- |

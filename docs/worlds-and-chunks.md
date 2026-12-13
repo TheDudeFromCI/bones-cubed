@@ -85,6 +85,12 @@ Each frame:
 `RenderedChunk::default()` starts **dirty**, so the chunk is meshed on its first
 frame. Use `RenderedChunk::not_dirty()` to delay meshing.
 
+The `bones_cubed::world::remesh::RemeshStats` resource counts the chunks
+`FindDirtyChunks` queued in the current frame (`queued`) and the dirty chunks
+still waiting for block assets (`waiting`), across every world.
+[Chunk streaming](#streaming-chunks) reads it to hold back new chunks while
+the mesher is busy.
+
 ### Culling
 
 A neighbouring full cube hides the face it touches, including across chunk
@@ -461,7 +467,9 @@ it with `WorldFileEvent::Loaded`, like `load`:
   is loaded.
 - Otherwise a new chunk is spawned as a child of the world, filled by the
   world's generator, and flagged `Unsaved`. It joins the chunk index once it
-  is saved.
+  is saved. The generator runs on Bevy's `AsyncComputeTaskPool`, so the chunk
+  spawns on a later update. Without a generator, the air chunk spawns in the
+  same update.
 
 Creating a chunk fails with `WorldFileError::ChunksLocked` when
 `bones3.lock-chunks` is `true`, and with `WorldFileError::OutOfBounds`
@@ -471,7 +479,7 @@ bounds. A request waits for earlier requests, loads, saves and deletions of
 the same chunk.
 
 `SqliteWorld::is_chunk_pending(pos)` is `true` while a `load` or
-`request_chunk` for the chunk is queued or in flight. `SqliteWorldPlugin`
+`request_chunk` for the chunk is queued, in flight or generating. `SqliteWorldPlugin`
 also makes `SqliteWorld` a chunk source for [edit queues](editing.md#chunks-and-clipping),
 which load and create the chunks their edits need this way. Their requests
 are not reported by `poll`.
@@ -563,6 +571,83 @@ whose footprints touch it, and their rows stay too. Unsaved changes are lost,
 and a fixed actor that crosses into the despawned chunk stays unloaded until
 its anchor chunk loads again. `unload` avoids both. Despawning the `BWorld`
 entity unloads everything in it.
+
+### Streaming chunks
+
+`SqliteWorldPlugin` also streams chunks around anchors, for worlds larger
+than memory. All the types below are in `bones_cubed::sqlite`.
+
+A `ChunkLoadAnchor` loads the chunks around it. A `ChunkUnloadAnchor` keeps
+the chunks around it loaded. A world with `ChunkStreaming` unloads every chunk
+outside all of its unload anchors with `SqliteWorld::unload`, whatever loaded
+it, so with auto-save off, changes to those chunks are discarded (see
+[Unloading](#unloading)).
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::sqlite::{ChunkLoadAnchor, StreamRadius};
+
+fn follow_player(mut commands: Commands, player: Entity, world: Entity) {
+    commands.entity(player).insert(
+        ChunkLoadAnchor::new(world, StreamRadius::new(8, 4)).with_generation(true),
+    );
+}
+```
+
+Adding a load anchor also adds an unload anchor to the same entity, unless it
+has one, and `ChunkStreaming` to the world, unless it has one. The unload
+anchor keeps the load radius plus `ChunkUnloadAnchor::DEFAULT_MARGIN` (two
+chunks horizontally, one vertically), so chunks at the edge do not unload and
+reload as the anchor moves a little.
+
+An area is a `StreamRadius { horizontal, vertical }`, in chunks: a vertical
+cylinder around the anchor's chunk. A chunk is inside when
+`dx² + dz² <= horizontal²` and `|dy| <= vertical`. A radius of zero covers
+only the anchor's own chunk.
+
+| `ChunkLoadAnchor` field | Default | Meaning |
+| ----------------------- | ------- | ------- |
+| `world` | | The `BWorld` entity, with a `SqliteWorld`. |
+| `radius` | | The chunks to load. |
+| `generate` | `false` | Also create chunks the file does not have, like `request_chunk`, within `bones3.lock-chunks` and `bones3.max-world-size`. Without it, only chunks in the chunk index load. |
+| `position` | `AnchorPosition::Transform` | `Transform` follows the entity's `GlobalTransform`, measured in the world's space. `Block(pos)` stays at a block (`ChunkLoadAnchor::at`). |
+
+| `ChunkUnloadAnchor` field | Default | Meaning |
+| ------------------------- | ------- | ------- |
+| `world` | | The `BWorld` entity. |
+| `radius` | | `UnloadRadius::Margin(r)`: the load anchor's radius on the same entity grown by `r` (`with_margin`). `UnloadRadius::Exact(r)`: this radius (`new`). |
+| `grace_period` | `None` | How long a chunk stays loaded after it leaves the radius. It unloads only if no anchor covers it again by then. Use it for fast anchors that move back and forth. |
+| `position` | `AnchorPosition::Transform` | As for load anchors. |
+
+Keep each unload area at least as large as the load areas around it, or the
+two anchors fight over the chunks in between.
+
+Streaming favours frame time over load speed. Chunks are read on the SQLite
+worker thread and generated on the async compute task pool. The check for
+chunks to unload runs on the async compute task pool too, every
+`unload_interval`. Each load anchor walks its area nearest chunk first, and
+anchors of one world take turns. `ChunkStreaming` on the world limits the
+work per frame:
+
+| `ChunkStreaming` field | Default | Meaning |
+| ---------------------- | ------- | ------- |
+| `max_in_flight` | 8 | Streamed loads queued or in flight at once. |
+| `max_loads_per_frame` | 4 | Loads started per frame. |
+| `max_unloads_per_frame` | 4 | Unloads started per frame. |
+| `max_scan_per_frame` | 4096 | Chunk positions checked per frame while looking for chunks to load. |
+| `unload_interval` | 250 ms | How often the unload check runs. |
+| `rescan_interval` | 1 s | How often an anchor that has not moved looks again for missing chunks, such as chunks something else unloaded. |
+| `max_remesh_backlog` | 32 | `render` only. No loads or unloads start in a frame where `RemeshStats::queued` is above this. Each loaded or unloaded chunk also remeshes its neighbours. |
+
+`ChunkStreaming::is_busy()` is `true` while streamed loads or unloads are
+queued or in flight. Streamed requests are not reported by `poll`; failures
+are logged as warnings. `SqliteWorld::is_unload_pending(pos)` is `true`
+while an unload of the chunk is queued or waits for its save. Remove
+`ChunkStreaming` from the world to stop streaming it. Areas are clamped to 64
+chunks along each axis.
+
+Streaming runs in `PostUpdate`, after transform propagation, and the file
+starts its requests in `Last` of the same frame.
 
 ### Deleting chunks and actors
 
