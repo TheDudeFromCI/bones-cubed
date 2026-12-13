@@ -55,6 +55,7 @@ Tileset(
     name: "Overworld",
     size: 16,
     alpha_mode: Opaque,      // optional
+    face_shading: 1.0,       // optional
     material: "default",     // optional
     tiles: [
         (name: "grass", texture: "<texture:terrain:overworld/grass>"),
@@ -68,6 +69,7 @@ Tileset(
 | `name`       | yes      | Display name. |
 | `size`       | yes      | Width and height of every tile in pixels. Must be a power of two, at most 1024. |
 | `alpha_mode` | no       | `Opaque` (default), `Mask` (alpha cutoff at 0.5) or `Blend`. `Tileset::alpha_mode()` reads it back. |
+| `face_shading` | no     | Strength of the default material's face shading, which dims faces by direction after lighting so neighbouring cube faces stay distinct. At `1.0` (default), top faces keep their colour, ±X faces are multiplied by 0.9, ±Z faces by 0.8 and bottom faces by 0.7. The dimming scales linearly: `0.5` gives 0.85 for bottom faces, `0.0` turns it off. Must be finite and not negative. Pack shaders ignore it. |
 | `material`   | no       | A `<shader:pack:path>` content ID or the name of a registered [tileset material](custom-materials.md). Defaults to `"default"`. |
 | `tiles`      | yes      | 1–65,536 tiles. Each has a unique `name` and a `texture` content ID. Every texture must be square and `size` × `size`. |
 

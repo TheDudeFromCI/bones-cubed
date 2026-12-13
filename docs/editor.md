@@ -47,8 +47,19 @@ world's manifest does not list, it asks before opening, because saving
 content from them adds them to the manifest. Packs or content the world
 needs but the editor lacks are an error.
 
-The world view uses directional lighting and shadow maps for terrain. Shadows
-block half of the directional light. Palette icons have their own lighting.
+The world view uses one shadow-casting directional light and ambient light.
+A shadow blocks about half of the light on a top face. Faces that point away
+from the light get only the ambient light, so they are as dark as shadowed
+faces. Screen space ambient occlusion (SSAO) darkens the ambient light in
+creases and where blocks meet. The editor replaces Bevy's SSAO shader with a
+stronger copy (`editor/src/ssao.wesl`) and uses a wider SSAO radius. The copy
+also brightens convex edges and corners by pushing the occlusion value above
+1. The SSAO result is one screen-space texture, so the stronger occlusion
+applies to every material that reads it, pack materials included. Materials
+that cap SSAO at 1, such as Bevy's `StandardMaterial` used by actors, get the
+occlusion but not the edge brightening. The world camera uses
+temporal anti-aliasing (TAA) with MSAA off, as SSAO requires. Palette icons
+have their own lighting.
 
 **Recent files** lists the last 10 worlds and schematics opened, newest
 first. Click one to open it. Files that no longer exist are not listed. The

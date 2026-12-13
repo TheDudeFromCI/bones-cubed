@@ -18,6 +18,7 @@ mod recent;
 mod save_indicator;
 mod schematic_doc;
 mod shape_tools;
+mod ssao;
 mod toast;
 mod tools;
 mod tooltip;
@@ -26,6 +27,7 @@ mod world_panels;
 
 use std::path::Path;
 
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::asset::io::AssetSourceBuilder;
 use bevy::asset::{AssetApp, AssetPlugin};
 use bevy::prelude::*;
@@ -98,6 +100,8 @@ fn main() {
             SqliteWorldPlugin,
             NekoMaidPlugin,
             PanOrbitCameraPlugin,
+            // After `DefaultPlugins`, so it replaces Bevy's SSAO shader.
+            ssao::plugin,
         ))
         .init_resource::<save_indicator::SaveIndicator>()
         .init_resource::<palette::Palette>()
@@ -198,26 +202,42 @@ fn main() {
 }
 
 fn setup(mut commands: Commands, assets: Res<AssetServer>, options: Res<Options>) {
+    // A shadow blocks half of the direct light on a top face. The other half
+    // comes from ambient light, so back faces are as dark as shadowed faces.
+    const SUN_ILLUMINANCE: f32 = 5_500.0;
+    let light_transform = Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y);
+    // Direct diffuse light is `albedo * lux * N·L / π`. Bevy's ambient light
+    // is `albedo * brightness * F_AB.x`, where `F_AB.x` is about 0.45 for the
+    // fully rough tileset material. Match the sun's light on a top face.
+    const AMBIENT_DIFFUSE_FACTOR: f32 = 0.4524;
+    let ambient_brightness = SUN_ILLUMINANCE * light_transform.forward().dot(Vec3::NEG_Y)
+        / std::f32::consts::PI
+        / AMBIENT_DIFFUSE_FACTOR;
     let camera = commands
         .spawn((
             Camera3d::default(),
             camera_transform(Vec3::ZERO, 24.0),
             orbit_camera(Vec3::ZERO),
             B3Camera,
-        ))
-        .id();
-    // Split the light so a shadow blocks only half of its direct illumination.
-    let light_transform = Transform::from_xyz(-4.0, 12.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y);
-    for shadow_maps_enabled in [true, false] {
-        commands.spawn((
-            DirectionalLight {
-                illuminance: 5_500.0,
-                shadow_maps_enabled,
+            AmbientLight {
+                brightness: ambient_brightness,
                 ..default()
             },
-            light_transform,
-        ));
-    }
+            // SSAO darkens creases and contact points in the ambient light.
+            // It needs MSAA off, and TAA smooths its noise and replaces MSAA.
+            ssao::settings(),
+            Msaa::Off,
+            TemporalAntiAliasing::default(),
+        ))
+        .id();
+    commands.spawn((
+        DirectionalLight {
+            illuminance: SUN_ILLUMINANCE,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        light_transform,
+    ));
     commands.spawn(NekoUITree::new(assets.load("editor://toolbar.neko_ui")));
     commands.insert_resource(schematic_doc::MarkerBlocks::load(&assets));
 
