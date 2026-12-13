@@ -83,10 +83,10 @@ pub struct FixedActor {
 
 impl FixedActor {
     #[cfg(test)]
-    pub(crate) fn new_for_test(pos: LocalPos) -> Self {
+    pub(crate) fn new_for_test(pos: LocalPos, size: UVec3) -> Self {
         Self {
             pos,
-            size: UVec3::ONE,
+            size,
             rotation: FixedActorRotation::None,
             footprint: None,
         }

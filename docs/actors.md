@@ -126,26 +126,32 @@ rotation and scale.
 | -------------- | ------ |
 | `.over(duration)` | Moves the transform over `duration`. Zero is instant. |
 | `.with_fixed_rotation()` | Keeps the actor from turning to face its movement. Its rotation moves to the target transform's rotation, or stays as it is when the target is only a logical position. |
-| `.unlock_pitch_rotation()` | Faces the full direction of the move, pitching the actor up or down when it moves vertically. A move straight up or down keeps its current turn around +Y. No effect with `.with_fixed_rotation()`. |
+| `.with_pitch_rotation()` | Faces the full direction of the move, pitching the actor up or down when it moves vertically. A move straight up or down keeps its current turn around +Y. No effect with `.with_fixed_rotation()`. |
+| `.with_turn_time(duration)` | Turns the actor to face its movement over `duration`, the shortest way, instead of at once. The turn starts with the move and can outlast it: the actor arrives when it has both moved and turned. An instant move reaches its target at once and keeps turning. No effect with `.with_fixed_rotation()`. |
 | `.with_easing(easing)` | Shapes the move with a Bevy `EaseFunction`, such as `EaseFunction::QuadraticInOut`. The default is `EaseFunction::Linear`. |
 | `.with_animation(name)` | Loops `name` while the actor moves. Without `.over`, the move lasts one play of the animation. Without `.then_animation`, it keeps playing after the actor arrives. Requires `render`. |
 | `.then_animation(name)` | Loops `name` once the actor arrives. Requires `render`. |
 | `.transition_time(duration)` | Crossfades into the movement and arrival animations over `duration`, for example from `idle` into `walk`. The default is zero, an immediate switch. Requires `render`. |
 
-By default the actor turns to face the direction it moves in, at the start
-of the move. An actor faces +Z at `Quat::IDENTITY`, so its rotation becomes
+By default the actor turns to face the direction it moves in, at once as the
+move starts. An actor faces +Z at `Quat::IDENTITY`, so its rotation becomes
 a turn around +Y that takes +Z onto the horizontal direction of the move.
-The turn stays in the XZ plane unless you call `.unlock_pitch_rotation()`.
+The turn stays in the XZ plane unless you call `.with_pitch_rotation()`.
 It replaces the rotation of a target transform. A move straight up or down
-keeps the current rotation, unless pitch is unlocked, and fixed actors never
-turn.
+keeps the current rotation, unless pitch rotation is on.
 
-Without a duration or a movement animation, the move is instant. An instant
-move starts its arrival animation, or else its movement animation, at once.
+A fixed actor turns only if its footprint is as wide along X as along Z, for
+example `1x2x1`. Otherwise it
+keeps its rotation and a warning is logged. Turning a fixed actor changes
+only its transform, not `FixedActor::rotation` or its footprint.
+
+Without a duration or a movement animation, the move is instant. Unless it
+has a turn time, an instant move starts its arrival animation, or else its
+movement animation, at once.
 
 When an actor arrives, a `bones_cubed::world::movement::ActorArrived`
-message is written with the actor's entity in `actor`. Instant moves write it
-in the frame they are read.
+message is written with the actor's entity in `actor`. Instant moves without
+a turn time write it in the frame they are read.
 
 ```rust
 use std::time::Duration;

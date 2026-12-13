@@ -34,13 +34,15 @@ use crate::logical_pos::LogicalPos;
 /// By default the actor turns to face the direction it moves in: its
 /// rotation becomes a turn around +Y that takes +Z, the way an actor faces at
 /// [`Quat::IDENTITY`], onto the horizontal direction of the move. It turns at
-/// the start of the move. Use
-/// [`unlock_pitch_rotation`](Self::unlock_pitch_rotation) to also pitch it up
+/// once as the move starts, or over [`with_turn_time`](Self::with_turn_time).
+/// Use [`with_pitch_rotation`](Self::with_pitch_rotation) to also pitch it up
 /// or down along the move, or [`with_fixed_rotation`](Self::with_fixed_rotation)
 /// to keep the rotation of the target transform instead.
 ///
-/// A [`FixedActor`] keeps its logical position and never turns to face its
-/// movement: a move only changes its transform.
+/// A [`FixedActor`] keeps its logical position: a move only changes its
+/// transform. It turns to face its movement only when its footprint is as
+/// wide along X as along Z. Otherwise its rotation is kept and a warning is
+/// logged. Turning it does not change [`FixedActor::rotation`].
 ///
 /// While the actor moves it carries an [`ActorMovement`]. A new move for the
 /// same actor replaces the one in progress, starting from the current
@@ -54,6 +56,7 @@ pub struct MoveActorTo {
     easing: EaseFunction,
     face_movement: bool,
     pitch: bool,
+    turn_time: Duration,
     #[cfg(feature = "render")]
     animation: Option<String>,
     #[cfg(feature = "render")]
@@ -89,6 +92,7 @@ impl MoveActorTo {
             easing: EaseFunction::Linear,
             face_movement: true,
             pitch: false,
+            turn_time: Duration::ZERO,
             #[cfg(feature = "render")]
             animation: None,
             #[cfg(feature = "render")]
@@ -127,8 +131,19 @@ impl MoveActorTo {
     /// straight up or down keeps the actor's current turn around +Y. Has no
     /// effect with [`with_fixed_rotation`](Self::with_fixed_rotation).
     #[must_use]
-    pub fn unlock_pitch_rotation(mut self) -> Self {
+    pub fn with_pitch_rotation(mut self) -> Self {
         self.pitch = true;
+        self
+    }
+
+    /// Turns the actor to face its movement over `duration` instead of at
+    /// once, spinning the shortest way. The turn starts with the move and
+    /// can outlast it: the actor arrives when it has both moved and turned.
+    /// Zero, the default, turns at once. Has no effect with
+    /// [`with_fixed_rotation`](Self::with_fixed_rotation).
+    #[must_use]
+    pub fn with_turn_time(mut self, duration: Duration) -> Self {
+        self.turn_time = duration;
         self
     }
 
@@ -185,6 +200,8 @@ pub struct ActorMovement {
     duration: Option<f32>,
     elapsed: f32,
     easing: EaseFunction,
+    /// How long a gradual turn to face the movement takes.
+    turn: Option<f32>,
     #[cfg(feature = "render")]
     animation: Option<String>,
     #[cfg(feature = "render")]
@@ -210,11 +227,29 @@ impl ActorMovement {
         }
     }
 
+    /// The fraction of a gradual turn that has passed, from 0 to 1. One
+    /// without a gradual turn.
+    fn turn_progress(&self) -> f32 {
+        match self.turn {
+            Some(turn) if turn > 0.0 => (self.elapsed / turn).min(1.0),
+            _ => 1.0,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        self.progress() >= 1.0 && self.turn_progress() >= 1.0
+    }
+
     fn sample(&self) -> Transform {
         let t = self.easing.sample_clamped(self.progress());
+        let turn = if self.turn.is_some() {
+            self.turn_progress()
+        } else {
+            t
+        };
         Transform {
             translation: self.from.translation.lerp(self.to.translation, t),
-            rotation: self.from.rotation.slerp(self.to.rotation, t),
+            rotation: self.from.rotation.slerp(self.to.rotation, turn),
             scale: self.from.scale.lerp(self.to.scale, t),
         }
     }
@@ -229,7 +264,7 @@ type MovedActor<'a> = (
     &'a mut Transform,
     Option<&'a ChildOf>,
     Option<&'a mut LogicalPos>,
-    Has<FixedActor>,
+    Option<&'a FixedActor>,
     Animation<'a>,
 );
 
@@ -297,7 +332,7 @@ pub(super) fn start_actor_moves(
             (None, None) => *transform,
         };
 
-        if fixed {
+        if fixed.is_some() {
             if message.logical.is_some() {
                 warn!(
                     "Cannot change the logical position of fixed actor {}",
@@ -318,16 +353,28 @@ pub(super) fn start_actor_moves(
             }
         }
 
+        let mut turn = None;
         if message.face_movement
-            && !fixed
             && let Some(facing) = facing(
                 target.translation - transform.translation,
                 transform.rotation,
                 message.pitch,
             )
         {
-            target.rotation = facing;
-            transform.rotation = facing;
+            if let Some(fixed) = fixed.filter(|fixed| fixed.size().x != fixed.size().z) {
+                warn!(
+                    "Fixed actor {} cannot turn to face its movement: its footprint is {}x{} along X and Z",
+                    message.actor,
+                    fixed.size().x,
+                    fixed.size().z
+                );
+            } else if message.turn_time.is_zero() {
+                target.rotation = facing;
+                transform.rotation = facing;
+            } else {
+                target.rotation = facing;
+                turn = Some(message.turn_time.as_secs_f32());
+            }
         }
 
         #[cfg(feature = "render")]
@@ -346,7 +393,10 @@ pub(super) fn start_actor_moves(
             .duration
             .map(|duration| Some(duration.as_secs_f32()));
 
-        let Some(duration) = duration.filter(|duration| *duration != Some(0.0)) else {
+        // An instant move still waits for a gradual turn.
+        let duration = duration.or(turn.map(|_| Some(0.0)));
+        let Some(duration) = duration.filter(|duration| *duration != Some(0.0) || turn.is_some())
+        else {
             transform.set_if_neq(target);
             commands.entity(message.actor).remove::<ActorMovement>();
             #[cfg(feature = "render")]
@@ -370,19 +420,25 @@ pub(super) fn start_actor_moves(
             loop_animation(animation, name, message.transition);
         }
 
-        commands.entity(message.actor).insert(ActorMovement {
+        let movement = ActorMovement {
             from: *transform,
             to: target,
             duration,
             elapsed: 0.0,
             easing: message.easing,
+            turn,
             #[cfg(feature = "render")]
             animation: message.animation.clone(),
             #[cfg(feature = "render")]
             arrival: message.arrival_animation.clone(),
             #[cfg(feature = "render")]
             transition: message.transition,
-        });
+        };
+        // An instant move arrives now, but turns over time.
+        if duration == Some(0.0) {
+            transform.set_if_neq(movement.sample());
+        }
+        commands.entity(message.actor).insert(movement);
     }
 }
 
@@ -434,7 +490,7 @@ pub(super) fn move_actors(
 
         movement.elapsed += time.delta_secs();
         transform.set_if_neq(movement.sample());
-        if movement.progress() < 1.0 {
+        if !movement.finished() {
             continue;
         }
         commands.entity(entity).remove::<ActorMovement>();
@@ -565,14 +621,13 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_pitch_faces_vertical_movement() {
+    fn pitch_rotation_faces_vertical_movement() {
         let mut app = app();
         let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
         // Up and east at 45 degrees.
         send(
             &mut app,
-            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 2.0, 0.5))
-                .unlock_pitch_rotation(),
+            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 2.0, 0.5)).with_pitch_rotation(),
         );
         step(&mut app, 0.1);
         let expected = Vec3::new(1.0, 1.0, 0.0).normalize();
@@ -588,8 +643,7 @@ mod tests {
         // Straight down keeps the heading east.
         send(
             &mut app,
-            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 0.0, 0.5))
-                .unlock_pitch_rotation(),
+            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 0.0, 0.5)).with_pitch_rotation(),
         );
         step(&mut app, 0.1);
         let rotation = app.world().get::<Transform>(actor).unwrap().rotation;
@@ -726,28 +780,90 @@ mod tests {
         );
     }
 
+    fn fixed_actor(app: &mut App, size: UVec3) -> Entity {
+        app.world_mut()
+            .spawn((
+                ActorInstance(Handle::default()),
+                LogicalPos::new(1, 2, 3),
+                FixedActor::new_for_test(LocalPos::new(1, 2, 3), size),
+                Transform::from_xyz(1.5, 2.0, 3.5),
+            ))
+            .id()
+    }
+
     #[test]
     fn fixed_actors_keep_their_logical_position() {
         let mut app = app();
-        let anchor = LogicalPos::new(1, 2, 3);
-        let actor = app
-            .world_mut()
-            .spawn((
-                ActorInstance(Handle::default()),
-                anchor,
-                FixedActor::new_for_test(LocalPos::new(1, 2, 3)),
-                Transform::from_xyz(1.5, 2.0, 3.5),
-            ))
-            .id();
-        // Fixed actors never turn to face their movement.
-        let target = Transform::from_xyz(1.75, 2.25, 3.5);
-        send(&mut app, MoveActorTo::transform(actor, target));
+        let actor = fixed_actor(&mut app, UVec3::ONE);
+        let target = Transform::from_xyz(1.5, 2.25, 3.5);
         send(
             &mut app,
             MoveActorTo::both(actor, target, LogicalPos::new(9, 9, 9)),
         );
         step(&mut app, 0.1);
         assert_eq!(app.world().get::<Transform>(actor), Some(&target));
-        assert_eq!(app.world().get::<LogicalPos>(actor), Some(&anchor));
+        assert_eq!(
+            app.world().get::<LogicalPos>(actor),
+            Some(&LogicalPos::new(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn fixed_actors_turn_only_with_a_square_footprint() {
+        let mut app = app();
+        let square = fixed_actor(&mut app, UVec3::new(1, 2, 1));
+        let wide = fixed_actor(&mut app, UVec3::new(2, 1, 1));
+        for actor in [square, wide] {
+            send(
+                &mut app,
+                MoveActorTo::transform(actor, Transform::from_xyz(2.5, 2.0, 3.5)),
+            );
+        }
+        step(&mut app, 0.1);
+        assert!(facing(&app, square).abs_diff_eq(Vec3::X, 1e-5));
+        assert!(facing(&app, wide).abs_diff_eq(Vec3::Z, 1e-5));
+        assert_eq!(
+            app.world().get::<Transform>(wide).unwrap().translation,
+            Vec3::new(2.5, 2.0, 3.5)
+        );
+    }
+
+    #[test]
+    fn turns_can_take_time() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0))
+                .over(Duration::from_secs(1))
+                .with_turn_time(Duration::from_millis(500)),
+        );
+        step(&mut app, 0.25);
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::Z, 1e-5));
+        step(&mut app, 0.25);
+        let halfway = Vec3::new(1.0, 0.0, 1.0).normalize();
+        assert!(facing(&app, actor).abs_diff_eq(halfway, 1e-5));
+        step(&mut app, 0.25);
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::X, 1e-5));
+        step(&mut app, 0.5);
+        assert_eq!(arrivals(&mut app), [actor]);
+
+        // An instant move arrives at once but turns over time, and reports
+        // its arrival when the turn ends.
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, -3))
+                .with_turn_time(Duration::from_millis(500)),
+        );
+        step(&mut app, 0.1);
+        let transform = *app.world().get::<Transform>(actor).unwrap();
+        assert_eq!(transform.translation, Vec3::new(4.5, 0.0, -2.5));
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::X, 1e-5));
+        assert!(arrivals(&mut app).is_empty());
+        step(&mut app, 0.25);
+        assert!(arrivals(&mut app).is_empty());
+        step(&mut app, 0.25);
+        assert!(facing(&app, actor).abs_diff_eq(-Vec3::Z, 1e-5));
+        assert_eq!(arrivals(&mut app), [actor]);
     }
 }
