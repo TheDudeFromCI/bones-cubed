@@ -125,10 +125,20 @@ rotation and scale.
 | Builder method | Effect |
 | -------------- | ------ |
 | `.over(duration)` | Moves the transform over `duration`. Zero is instant. |
+| `.with_fixed_rotation()` | Keeps the actor from turning to face its movement. Its rotation moves to the target transform's rotation, or stays as it is when the target is only a logical position. |
+| `.unlock_pitch_rotation()` | Faces the full direction of the move, pitching the actor up or down when it moves vertically. A move straight up or down keeps its current turn around +Y. No effect with `.with_fixed_rotation()`. |
 | `.with_easing(easing)` | Shapes the move with a Bevy `EaseFunction`, such as `EaseFunction::QuadraticInOut`. The default is `EaseFunction::Linear`. |
 | `.with_animation(name)` | Loops `name` while the actor moves. Without `.over`, the move lasts one play of the animation. Without `.then_animation`, it keeps playing after the actor arrives. Requires `render`. |
 | `.then_animation(name)` | Loops `name` once the actor arrives. Requires `render`. |
 | `.transition_time(duration)` | Crossfades into the movement and arrival animations over `duration`, for example from `idle` into `walk`. The default is zero, an immediate switch. Requires `render`. |
+
+By default the actor turns to face the direction it moves in, at the start
+of the move. An actor faces +Z at `Quat::IDENTITY`, so its rotation becomes
+a turn around +Y that takes +Z onto the horizontal direction of the move.
+The turn stays in the XZ plane unless you call `.unlock_pitch_rotation()`.
+It replaces the rotation of a target transform. A move straight up or down
+keeps the current rotation, unless pitch is unlocked, and fixed actors never
+turn.
 
 Without a duration or a movement animation, the move is instant. An instant
 move starts its arrival animation, or else its movement animation, at once.

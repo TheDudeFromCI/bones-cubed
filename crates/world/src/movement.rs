@@ -31,8 +31,16 @@ use crate::logical_pos::LogicalPos;
 /// that block. Give both to place the actor off the centre of its block, for
 /// example on top of a half slab.
 ///
-/// A [`FixedActor`] keeps its logical position: a move only changes its
-/// transform.
+/// By default the actor turns to face the direction it moves in: its
+/// rotation becomes a turn around +Y that takes +Z, the way an actor faces at
+/// [`Quat::IDENTITY`], onto the horizontal direction of the move. It turns at
+/// the start of the move. Use
+/// [`unlock_pitch_rotation`](Self::unlock_pitch_rotation) to also pitch it up
+/// or down along the move, or [`with_fixed_rotation`](Self::with_fixed_rotation)
+/// to keep the rotation of the target transform instead.
+///
+/// A [`FixedActor`] keeps its logical position and never turns to face its
+/// movement: a move only changes its transform.
 ///
 /// While the actor moves it carries an [`ActorMovement`]. A new move for the
 /// same actor replaces the one in progress, starting from the current
@@ -44,6 +52,8 @@ pub struct MoveActorTo {
     logical: Option<LogicalPos>,
     duration: Option<Duration>,
     easing: EaseFunction,
+    face_movement: bool,
+    pitch: bool,
     #[cfg(feature = "render")]
     animation: Option<String>,
     #[cfg(feature = "render")]
@@ -77,6 +87,8 @@ impl MoveActorTo {
             logical,
             duration: None,
             easing: EaseFunction::Linear,
+            face_movement: true,
+            pitch: false,
             #[cfg(feature = "render")]
             animation: None,
             #[cfg(feature = "render")]
@@ -98,6 +110,25 @@ impl MoveActorTo {
     #[must_use]
     pub fn with_easing(mut self, easing: EaseFunction) -> Self {
         self.easing = easing;
+        self
+    }
+
+    /// Keeps the actor from turning to face the direction it moves in. Its
+    /// rotation moves to the target transform's rotation, or stays as it is
+    /// when the target is only a logical position.
+    #[must_use]
+    pub fn with_fixed_rotation(mut self) -> Self {
+        self.face_movement = false;
+        self
+    }
+
+    /// Faces the full direction of the move, pitching the actor up or down
+    /// when it moves vertically, instead of only turning it around +Y. A move
+    /// straight up or down keeps the actor's current turn around +Y. Has no
+    /// effect with [`with_fixed_rotation`](Self::with_fixed_rotation).
+    #[must_use]
+    pub fn unlock_pitch_rotation(mut self) -> Self {
+        self.pitch = true;
         self
     }
 
@@ -210,6 +241,28 @@ fn chunk_offset(parent: Option<&ChildOf>, chunks: &Query<&BChunk>) -> Vec3 {
         .map_or(Vec3::ZERO, |chunk| chunk.pos().as_vec3() * 16.0)
 }
 
+/// The rotation that faces an actor along `step`. Without `pitch`, only the
+/// horizontal part of the step counts. `None` if there is nothing to face.
+fn facing(step: Vec3, current: Quat, pitch: bool) -> Option<Quat> {
+    const EPSILON: f32 = 1e-8;
+    let horizontal = step.xz().length_squared() > EPSILON;
+    let yaw = if horizontal {
+        step.x.atan2(step.z)
+    } else if pitch && step.y.abs() > EPSILON.sqrt() {
+        // Straight up or down: keep the current heading.
+        current.to_euler(EulerRot::YXZ).0
+    } else {
+        return None;
+    };
+    // A positive turn around +X takes +Z down, so climbing is negative.
+    let pitch = if pitch {
+        -step.y.atan2(step.xz().length())
+    } else {
+        0.0
+    };
+    Some(Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0))
+}
+
 /// Loops an animation, unless it is already the one playing.
 #[cfg(feature = "render")]
 fn loop_animation(animation: &mut ActorAnimation, name: &str, transition: Duration) {
@@ -235,7 +288,7 @@ pub(super) fn start_actor_moves(
             continue;
         };
         let offset = chunk_offset(parent, &chunks);
-        let target = match (message.transform, message.logical) {
+        let mut target = match (message.transform, message.logical) {
             (Some(target), _) => target,
             (None, Some(logical)) => Transform {
                 translation: logical.bottom_center() - offset,
@@ -263,6 +316,18 @@ pub(super) fn start_actor_moves(
                     commands.entity(message.actor).insert(new_logical);
                 }
             }
+        }
+
+        if message.face_movement
+            && !fixed
+            && let Some(facing) = facing(
+                target.translation - transform.translation,
+                transform.rotation,
+                message.pitch,
+            )
+        {
+            target.rotation = facing;
+            transform.rotation = facing;
         }
 
         #[cfg(feature = "render")]
@@ -458,12 +523,91 @@ mod tests {
         assert_eq!(arrivals(&mut app), [actor]);
     }
 
+    fn facing(app: &App, actor: Entity) -> Vec3 {
+        app.world().get::<Transform>(actor).unwrap().rotation * Vec3::Z
+    }
+
+    #[test]
+    fn actors_turn_to_face_their_movement() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0)).over(Duration::from_secs(1)),
+        );
+        // The actor turns as the move starts.
+        step(&mut app, 0.1);
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::X, 1e-5));
+        step(&mut app, 1.0);
+        assert!(facing(&app, actor).abs_diff_eq(Vec3::X, 1e-5));
+
+        // A transform target's rotation is replaced by the facing.
+        let target = Transform::from_xyz(4.5, 0.0, -2.5).with_rotation(Quat::from_rotation_x(1.0));
+        send(&mut app, MoveActorTo::transform(actor, target));
+        step(&mut app, 0.1);
+        assert!(facing(&app, actor).abs_diff_eq(-Vec3::Z, 1e-5));
+
+        // With pitch locked, moving straight up or down keeps the rotation.
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(4, 5, -3)),
+        );
+        step(&mut app, 0.1);
+        assert!(facing(&app, actor).abs_diff_eq(-Vec3::Z, 1e-5));
+
+        // A fixed rotation keeps the current rotation for a logical target.
+        send(
+            &mut app,
+            MoveActorTo::logical(actor, LogicalPos::new(9, 5, -3)).with_fixed_rotation(),
+        );
+        step(&mut app, 0.1);
+        assert!(facing(&app, actor).abs_diff_eq(-Vec3::Z, 1e-5));
+    }
+
+    #[test]
+    fn unlocked_pitch_faces_vertical_movement() {
+        let mut app = app();
+        let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
+        // Up and east at 45 degrees.
+        send(
+            &mut app,
+            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 2.0, 0.5))
+                .unlock_pitch_rotation(),
+        );
+        step(&mut app, 0.1);
+        let expected = Vec3::new(1.0, 1.0, 0.0).normalize();
+        assert!(
+            facing(&app, actor).abs_diff_eq(expected, 1e-5),
+            "{}",
+            facing(&app, actor)
+        );
+        // No roll: the actor's right side stays level.
+        let rotation = app.world().get::<Transform>(actor).unwrap().rotation;
+        assert!((rotation * Vec3::X).y.abs() < 1e-5);
+
+        // Straight down keeps the heading east.
+        send(
+            &mut app,
+            MoveActorTo::transform(actor, Transform::from_xyz(2.5, 0.0, 0.5))
+                .unlock_pitch_rotation(),
+        );
+        step(&mut app, 0.1);
+        let rotation = app.world().get::<Transform>(actor).unwrap().rotation;
+        assert!((rotation * Vec3::Z).abs_diff_eq(-Vec3::Y, 1e-5));
+        assert!((rotation * Vec3::Y).abs_diff_eq(Vec3::X, 1e-5));
+    }
+
     #[test]
     fn moves_without_a_duration_are_instant() {
         let mut app = app();
         let actor = actor(&mut app, Transform::from_xyz(0.5, 0.0, 0.5));
-        let target = Transform::from_xyz(3.5, 1.5, -0.5).with_scale(Vec3::splat(2.0));
-        send(&mut app, MoveActorTo::transform(actor, target));
+        let target = Transform::from_xyz(3.5, 1.5, -0.5)
+            .with_rotation(Quat::from_rotation_x(0.5))
+            .with_scale(Vec3::splat(2.0));
+        send(
+            &mut app,
+            MoveActorTo::transform(actor, target).with_fixed_rotation(),
+        );
         step(&mut app, 0.1);
         let world = app.world();
         assert_eq!(world.get::<Transform>(actor), Some(&target));
@@ -489,7 +633,10 @@ mod tests {
             world.get::<LogicalPos>(actor),
             Some(&LogicalPos::new(4, 0, 0))
         );
-        assert_eq!(world.get::<Transform>(actor), Some(&start));
+        assert_eq!(
+            world.get::<Transform>(actor).unwrap().translation,
+            start.translation
+        );
         assert_eq!(world.get::<ActorMovement>(actor).unwrap().progress(), 0.0);
 
         step(&mut app, 0.25);
@@ -523,7 +670,10 @@ mod tests {
         // Standing on a half slab in block (17, 0, 2).
         let on_slab = Transform::from_xyz(1.5, 0.5, 2.5);
         let cell = LogicalPos::new(17, 0, 2);
-        send(&mut app, MoveActorTo::both(actor, on_slab, cell));
+        send(
+            &mut app,
+            MoveActorTo::both(actor, on_slab, cell).with_fixed_rotation(),
+        );
         step(&mut app, 0.1);
         assert_eq!(app.world().get::<Transform>(actor), Some(&on_slab));
         assert_eq!(app.world().get::<LogicalPos>(actor), Some(&cell));
@@ -589,7 +739,8 @@ mod tests {
                 Transform::from_xyz(1.5, 2.0, 3.5),
             ))
             .id();
-        let target = Transform::from_xyz(1.5, 2.25, 3.5);
+        // Fixed actors never turn to face their movement.
+        let target = Transform::from_xyz(1.75, 2.25, 3.5);
         send(&mut app, MoveActorTo::transform(actor, target));
         send(
             &mut app,
