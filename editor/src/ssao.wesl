@@ -44,7 +44,7 @@ struct SsaoSettings {
 
 /// Bones³ editor change: how strongly occlusion darkens. 1.0 is Bevy's
 /// default; higher values make occluded areas darker.
-const SSAO_STRENGTH: f32 = 2.0;
+const SSAO_STRENGTH: f32 = 3.0;
 
 fn load_noise(pixel_coordinates: vec2<i32>) -> vec2<f32> {
     var index = textureLoad(hilbert_index_lut, pixel_coordinates % 64, 0).r;
