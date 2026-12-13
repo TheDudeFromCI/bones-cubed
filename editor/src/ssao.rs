@@ -1,9 +1,12 @@
 //! Stronger screen space ambient occlusion for the world view.
 //!
 //! Bevy's SSAO has no strength setting, so the editor replaces Bevy's SSAO
-//! shader with a copy that darkens occlusion more (see `ssao.wesl`). The SSAO
-//! pass writes one occlusion texture that every material reads, so the change
-//! applies equally to tileset blocks, actors and pack materials.
+//! shader with a copy that darkens occlusion more and brightens convex edges
+//! (see `ssao.wesl`). The SSAO pass writes one occlusion texture that every
+//! material reads, so the darkening applies equally to tileset blocks, actors
+//! and pack materials. The edge brightening needs a material that lets SSAO go
+//! above 1, as the default tileset material does; Bevy's `StandardMaterial`
+//! caps it.
 
 use std::path::{Path, PathBuf};
 

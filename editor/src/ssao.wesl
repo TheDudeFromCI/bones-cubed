@@ -1,8 +1,10 @@
 //! Bevy's SSAO shader, copied from `bevy_pbr` 0.20.1 (`src/ssao/ssao.wesl`,
 //! MIT OR Apache-2.0) and changed for the Bones³ editor. The editor installs
 //! it in place of Bevy's own, so SSAO is stronger for every material,
-//! including custom pack materials. The only change is `SSAO_STRENGTH`, marked
-//! below. Update this copy when Bevy's SSAO shader changes.
+//! including custom pack materials. The changes are marked "Bones³ editor
+//! change": `SSAO_STRENGTH` darkens occlusion, and convex edges are brightened
+//! by `CONVEX_STRENGTH`, which can push visibility above 1. Update this copy
+//! when Bevy's SSAO shader changes.
 //!
 //! Visibility Bitmask Ambient Occlusion (VBAO)
 //! Paper: ttps://ar5iv.labs.arxiv.org/html/2301.11376
@@ -45,6 +47,52 @@ struct SsaoSettings {
 /// Bones³ editor change: how strongly occlusion darkens. 1.0 is Bevy's
 /// default; higher values make occluded areas darker.
 const SSAO_STRENGTH: f32 = 3.0;
+
+/// Bones³ editor change: how much convex edges and corners are brightened.
+/// 0.0 turns it off. Visibility on a convex edge becomes up to
+/// `1.0 + CONVEX_STRENGTH`. Materials that cap SSAO at 1.0, such as Bevy's
+/// `StandardMaterial`, are not brightened.
+const CONVEX_STRENGTH: f32 = 1.0;
+/// Bones³ editor change: how far from an edge the brightening reaches, in
+/// world units (blocks).
+const CONVEX_RADIUS: f32 = 0.15;
+/// Bones³ editor change: the number of neighbours sampled for convexity.
+const CONVEX_SAMPLES: u32 = 8u;
+
+/// Bones³ editor change: how convex the surface is around a pixel, from 0.0
+/// (flat or concave) up to about 1.0 (a sharp convex edge). Compares the
+/// normals of neighbours `CONVEX_RADIUS` away: where they turn away from the
+/// direction to the neighbour, the surface bends outwards. Neighbours across a
+/// depth gap, such as the background behind a silhouette, are ignored.
+fn convexity(
+    pixel_position: vec3<f32>,
+    pixel_normal: vec3<f32>,
+    uv: vec2<f32>,
+    normals_size: vec2<f32>,
+    rotation: f32,
+) -> f32 {
+    let uv_radius = (-0.5 * CONVEX_RADIUS * view.clip_from_view[0][0]) / pixel_position.z;
+    var total = 0.0;
+    var count = 0.0;
+    for (var i = 0u; i < CONVEX_SAMPLES; i += 1u) {
+        let angle = (f32(i) + rotation) * (2.0 * PI / f32(CONVEX_SAMPLES));
+        let sample_uv = uv + vec2<f32>(cos(angle), -sin(angle)) * uv_radius;
+        if any(sample_uv < vec2(0.0)) || any(sample_uv > vec2(1.0)) {
+            continue;
+        }
+        let depth = textureSampleLevel(preprocessed_depth, point_clamp_sampler, sample_uv, 0.0).r;
+        let delta = reconstruct_view_space_position(depth, sample_uv) - pixel_position;
+        let distance = length(delta);
+        if distance < 0.0001 || distance > 2.0 * CONVEX_RADIUS {
+            continue;
+        }
+        let sample_uv_normals = (sample_uv * view.viewport.zw + view.viewport.xy) / normals_size;
+        let sample_normal = load_normal_view_space(sample_uv_normals);
+        total += max(dot(sample_normal - pixel_normal, delta / distance), 0.0);
+        count += 1.0;
+    }
+    return select(0.0, total / count, count > 0.0);
+}
 
 fn load_noise(pixel_coordinates: vec2<i32>) -> vec2<f32> {
     var index = textureLoad(hilbert_index_lut, pixel_coordinates % 64, 0).r;
@@ -208,10 +256,12 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     visibility = 1.0 - f32(occluded_sample_count) / (slice_count * 2.0 * samples_per_slice_side);
 
-    // Bones³ editor change: raise visibility to a power to darken occlusion.
+    // Bones³ editor change: raise visibility to a power to darken occlusion,
+    // then brighten convex edges, which can take visibility above 1.
     visibility = pow(visibility, SSAO_STRENGTH);
+    visibility *= 1.0 + CONVEX_STRENGTH * convexity(pixel_position, pixel_normal, uv, normals_size, noise.x);
 
-    visibility = clamp(visibility, 0.03, 1.0);
+    visibility = clamp(visibility, 0.03, 1.0 + CONVEX_STRENGTH);
 
     textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(visibility, 0.0, 0.0, 0.0));
 }

@@ -48,9 +48,12 @@ A shadow blocks about half of the light on a top face. Faces that point away
 from the light get only the ambient light, so they are as dark as shadowed
 faces. Screen space ambient occlusion (SSAO) darkens the ambient light in
 creases and where blocks meet. The editor replaces Bevy's SSAO shader with a
-stronger copy (`editor/src/ssao.wesl`) and uses a wider SSAO radius. The
-SSAO result is one screen-space texture, so the stronger occlusion applies to
-every material that reads it, pack materials included. The world camera uses
+stronger copy (`editor/src/ssao.wesl`) and uses a wider SSAO radius. The copy
+also brightens convex edges and corners by pushing the occlusion value above
+1. The SSAO result is one screen-space texture, so the stronger occlusion
+applies to every material that reads it, pack materials included. Materials
+that cap SSAO at 1, such as Bevy's `StandardMaterial` used by actors, get the
+occlusion but not the edge brightening. The world camera uses
 temporal anti-aliasing (TAA) with MSAA off, as SSAO requires. Palette icons
 have their own lighting.
 
