@@ -134,6 +134,9 @@ Each item is tagged with its priority: **High**, **Mid** or **Low**.
 - [ ] **Mid:** Partial culling for non-cube shapes. Custom geometry is never
       culled, and faces only hide faces they cover fully, so two slabs side
       by side still draw their shared faces.
+- [ ] **Low:** A `"random"` texture rotation for block faces, picked from the
+      block's position, so terrain such as grass looks natural and hides the
+      grid.
 
 **Interactive worlds**
 
