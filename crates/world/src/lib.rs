@@ -12,6 +12,8 @@ pub mod fixed_actor;
 pub mod generator;
 #[cfg(feature = "gizmos")]
 pub mod gizmos;
+pub mod logical_pos;
+pub mod movement;
 pub mod pack;
 pub mod param;
 #[cfg(feature = "render")]
@@ -39,12 +41,21 @@ impl Plugin for WorldPlugin {
             .init_resource::<fixed_actor::FixedActorTypes>()
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()
+            .register_type::<logical_pos::LogicalPos>()
+            .add_message::<movement::MoveActorTo>()
+            .add_message::<movement::ActorArrived>()
             .add_systems(
                 Update,
-                fixed_actor::sync_fixed_actors.in_set(WorldSystemSets::SyncFixedActors),
+                (
+                    fixed_actor::sync_fixed_actors.in_set(WorldSystemSets::SyncFixedActors),
+                    (movement::move_actors, movement::start_actor_moves)
+                        .chain()
+                        .in_set(WorldSystemSets::MoveActors),
+                ),
             )
             .add_observer(fixed_actor::discard_fixed_actors)
             .add_observer(fixed_actor::clear_fixed_actor_footprint)
+            .add_observer(logical_pos::init_logical_pos)
             .add_observer(world::chunk_spawned)
             .add_observer(world::chunk_despawned)
             .add_observer(chunk::update_chunk_transform);
@@ -76,6 +87,7 @@ impl Plugin for WorldPlugin {
                 Update,
                 (
                     WorldSystemSets::SyncFixedActors.before(ActorSystemSets::BuildActorModel),
+                    WorldSystemSets::MoveActors.before(ActorSystemSets::PlayAnimation),
                     WorldSystemSets::SyncFixedActors.before(WorldSystemSets::FindDirtyChunks),
                     WorldSystemSets::SyncFixedActors.before(WorldSystemSets::UpdateHover),
                     WorldSystemSets::FindDirtyChunks.before(WorldSystemSets::RemeshChunks),
@@ -91,6 +103,9 @@ impl Plugin for WorldPlugin {
 pub enum WorldSystemSets {
     /// Synchronizes actor entities with their backing blocks.
     SyncFixedActors,
+    /// Starts actor moves from [`MoveActorTo`](movement::MoveActorTo)
+    /// messages and advances moves in progress.
+    MoveActors,
     #[cfg(feature = "render")]
     FindDirtyChunks,
     #[cfg(feature = "render")]

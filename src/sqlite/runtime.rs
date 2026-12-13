@@ -40,6 +40,7 @@ use crate::world::chunk::BChunk;
 use crate::world::deletion::MarkedForDeletion;
 use crate::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
 use crate::world::generator::WorldGenerators;
+use crate::world::logical_pos::LogicalPos;
 use crate::world::pack::{ContentRegistry, Pack, version_is_compatible};
 use crate::world::param::BChunkWriter;
 use crate::world::pos::{BlockPos, ChunkPos, LocalPos};
@@ -319,8 +320,12 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                 let chunk = (chunk, RenderedChunk::default());
                 let entity = ecs.spawn(chunk).id();
                 for (row, actor, state) in actors {
-                    let mut entity =
-                        ecs.spawn((ChildOf(world), ActorInstance(actor), saved_uuid(&row)));
+                    let mut entity = ecs.spawn((
+                        ChildOf(world),
+                        ActorInstance(actor),
+                        saved_uuid(&row),
+                        saved_logical_pos(&row),
+                    ));
                     insert_state(&mut entity, &row, state);
                     file.live_actors.insert(
                         entity.id(),
@@ -952,6 +957,9 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
                 .get_change_ticks::<Transform>()
                 .is_some_and(|ticks| ticks.is_changed(last, now))
                 || actor
+                    .get_change_ticks::<LogicalPos>()
+                    .is_some_and(|ticks| ticks.is_changed(last, now))
+                || actor
                     .get_change_ticks::<ChildOf>()
                     .is_some_and(|ticks| ticks.is_changed(last, now))
                 || states.changed_since(&actor, last, now);
@@ -1461,6 +1469,9 @@ fn snapshot_actor(
         chunk,
         pose: pose(transform)?,
         anchor,
+        logical: fixed
+            .is_none()
+            .then(|| dynamic_logical_pos(&actor, &transform)),
         fixed_rotation: fixed.map_or(FixedActorRotation::None, |(_, actor)| actor.rotation()),
         id: content_id(registry, &actor.get::<ActorInstance>().unwrap().0)?,
         state: states.encode(&actor)?,
@@ -1479,8 +1490,18 @@ pub(super) fn actor_position<'a>(
     if let Some(parent) = ecs.get::<BChunk>(actor.get::<ChildOf>().unwrap().parent()) {
         transform.translation += parent.pos().as_vec3() * 16.0;
     }
-    let chunk = BlockPos::from(transform.translation.floor().as_ivec3()).chunk_pos();
+    let chunk = dynamic_logical_pos(actor, &transform).chunk_pos();
     Ok((chunk, transform, None))
+}
+
+/// A dynamic actor's logical position, or the block containing its
+/// world-space transform if it has none.
+fn dynamic_logical_pos(actor: &EntityRef<'_>, world_transform: &Transform) -> BlockPos {
+    actor
+        .get::<LogicalPos>()
+        .copied()
+        .unwrap_or_else(|| LogicalPos::containing(world_transform.translation))
+        .0
 }
 
 fn content_id<A: Asset>(registry: &ContentRegistry, handle: &Handle<A>) -> Result<ContentId> {
@@ -1781,6 +1802,14 @@ fn pose(transform: Transform) -> Result<[f32; 10]> {
 
 pub(super) fn saved_uuid(row: &ActorRow) -> ActorUuid {
     ActorUuid(uuid::Uuid::from_bytes(row.uuid))
+}
+
+/// The logical position of a saved dynamic actor.
+pub(super) fn saved_logical_pos(row: &ActorRow) -> LogicalPos {
+    row.logical.map_or_else(
+        || LogicalPos::containing(saved_transform(row).translation),
+        LogicalPos,
+    )
 }
 
 fn saved_transform(row: &ActorRow) -> Transform {

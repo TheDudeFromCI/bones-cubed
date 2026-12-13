@@ -38,6 +38,10 @@ use bones_cubed::common::ContentId;
 use bones_cubed::tileset::material::Tileset;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
+#[cfg(feature = "render")]
+use bones_cubed::world::logical_pos::LogicalPos;
+#[cfg(feature = "render")]
+use bones_cubed::world::movement::{ActorArrived, ActorMovement, MoveActorTo};
 use bones_cubed::world::pack::{ContentRegistry, Pack, PlacementEntry};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::LocalPos;
@@ -782,6 +786,109 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
     );
     assert_eq!(
         world.get::<ActorAnimation>(robot).unwrap().playing(),
+        "walk"
+    );
+}
+
+#[cfg(feature = "render")]
+#[test]
+fn animated_moves_last_one_play_of_the_animation() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin {
+            file_path: format!("{}/assets", env!("CARGO_MANIFEST_DIR")),
+            ..default()
+        },
+        ImagePlugin::default(),
+        MeshPlugin,
+        #[cfg(feature = "gizmos")]
+        bevy::gizmos::GizmoPlugin,
+        BonesCubedPlugin,
+    ));
+    #[cfg(feature = "gizmos")]
+    app.init_asset::<bevy::gizmos::GizmoAsset>();
+    app.init_asset::<StandardMaterial>()
+        .init_asset::<bevy::shader::Shader>()
+        .init_asset_loader::<bevy::shader::ShaderLoader>()
+        .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
+        .init_resource::<RayMap>()
+        .add_message::<PointerHits>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            250,
+        )));
+    let proto = app
+        .world()
+        .resource::<AssetServer>()
+        .load("placement/actors/proto.actor");
+    let actor = app
+        .world_mut()
+        .spawn((ActorInstance(proto), Transform::from_xyz(0.5, 0.0, 0.5)))
+        .id();
+    let start = Instant::now();
+    while app.world().get::<ActorAnimation>(actor).unwrap().playing() != "idle" {
+        app.update();
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "actor assets did not finish loading"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    // Proto's walk animation is one second long.
+    app.world_mut().write_message(
+        MoveActorTo::logical(actor, LogicalPos::new(4, 0, 0))
+            .with_animation("walk")
+            .then_animation("idle")
+            .transition_time(Duration::from_millis(200)),
+    );
+    app.update();
+    let world = app.world();
+    assert_eq!(
+        world.get::<ActorAnimation>(actor).unwrap().playing(),
+        "walk"
+    );
+    assert_eq!(
+        world.get::<LogicalPos>(actor),
+        Some(&LogicalPos::new(4, 0, 0))
+    );
+    assert!(world.get::<ActorMovement>(actor).is_some());
+
+    let mut frames = 0;
+    while app.world().get::<ActorMovement>(actor).is_some() {
+        app.update();
+        frames += 1;
+        assert!(frames <= 4, "the move outlasted the animation");
+    }
+    assert_eq!(frames, 4);
+    let world = app.world();
+    assert_eq!(
+        world.get::<Transform>(actor).unwrap().translation,
+        Vec3::new(4.5, 0.0, 0.5)
+    );
+    assert_eq!(
+        world.get::<ActorAnimation>(actor).unwrap().playing(),
+        "idle"
+    );
+    let arrived: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<ActorArrived>>()
+        .drain()
+        .map(|arrived| arrived.actor)
+        .collect();
+    assert_eq!(arrived, [actor]);
+
+    // Without an arrival animation, the movement animation keeps playing.
+    app.world_mut().write_message(
+        MoveActorTo::logical(actor, LogicalPos::new(0, 0, 0)).with_animation("walk"),
+    );
+    for _ in 0 .. 6 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(world.get::<ActorMovement>(actor).is_none());
+    assert_eq!(
+        world.get::<ActorAnimation>(actor).unwrap().playing(),
         "walk"
     );
 }

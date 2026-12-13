@@ -1,24 +1,26 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
+use bevy::math::Vec3;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
 use semver::Version;
 
 use super::WorldFileError;
 use crate::common::{ContentId, ContentKind};
 use crate::world::fixed_actor::FixedActorRotation;
+use crate::world::logical_pos::LogicalPos;
 use crate::world::pos::{BlockPos, ChunkPos};
 
 type Result<T> = std::result::Result<T, WorldFileError>;
 
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 const CELL_COUNT: usize = 4096;
 const SCHEMA: &str = "
     CREATE TABLE meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         format_version INTEGER NOT NULL
     );
-    INSERT INTO meta VALUES (1, 6);
+    INSERT INTO meta VALUES (1, 7);
     CREATE TABLE block_types (
         id INTEGER PRIMARY KEY,
         content_id TEXT NOT NULL UNIQUE
@@ -37,6 +39,7 @@ const SCHEMA: &str = "
         anchor_x INTEGER, anchor_y INTEGER, anchor_z INTEGER, replacement TEXT,
         state TEXT NOT NULL CHECK (json_valid(state) AND json_type(state) = 'object'),
         fixed_turn INTEGER NOT NULL DEFAULT 0 CHECK (fixed_turn BETWEEN 0 AND 3),
+        logical_x INTEGER, logical_y INTEGER, logical_z INTEGER,
         CHECK (
             (anchor_x IS NULL AND anchor_y IS NULL AND anchor_z IS NULL AND replacement IS NULL)
             OR
@@ -66,23 +69,27 @@ const MANIFEST_SCHEMA: &str = "
 ";
 
 const CHUNK_ACTORS: &str = "
-    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state, fixed_turn
+    SELECT uuid, content_id, transform, anchor_x, anchor_y, anchor_z, replacement, state, fixed_turn,
+           logical_x, logical_y, logical_z
     FROM actors INDEXED BY actors_by_chunk
     WHERE chunk_x = ?1 AND chunk_y = ?2 AND chunk_z = ?3
 ";
 const WRITE_ACTOR: &str = "
-    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+    INSERT INTO actors VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
     ON CONFLICT(uuid) DO UPDATE SET
         content_id = excluded.content_id,
         chunk_x = excluded.chunk_x, chunk_y = excluded.chunk_y, chunk_z = excluded.chunk_z,
         transform = excluded.transform,
         anchor_x = excluded.anchor_x, anchor_y = excluded.anchor_y, anchor_z = excluded.anchor_z,
-        replacement = excluded.replacement, state = excluded.state, fixed_turn = excluded.fixed_turn
+        replacement = excluded.replacement, state = excluded.state, fixed_turn = excluded.fixed_turn,
+        logical_x = excluded.logical_x, logical_y = excluded.logical_y, logical_z = excluded.logical_z
     WHERE (actors.content_id, actors.chunk_x, actors.chunk_y, actors.chunk_z, actors.transform,
-           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state, actors.fixed_turn)
+           actors.anchor_x, actors.anchor_y, actors.anchor_z, actors.replacement, actors.state, actors.fixed_turn,
+           actors.logical_x, actors.logical_y, actors.logical_z)
        IS NOT
           (excluded.content_id, excluded.chunk_x, excluded.chunk_y, excluded.chunk_z, excluded.transform,
-           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state, excluded.fixed_turn)
+           excluded.anchor_x, excluded.anchor_y, excluded.anchor_z, excluded.replacement, excluded.state, excluded.fixed_turn,
+           excluded.logical_x, excluded.logical_y, excluded.logical_z)
 ";
 
 pub(super) struct Storage(Connection);
@@ -127,6 +134,9 @@ pub(super) struct ActorRow {
     pub chunk: ChunkPos,
     pub pose: [f32; 10],
     pub anchor: Option<(BlockPos, ContentId)>,
+    /// The logical position of a dynamic actor. `None` for a fixed actor,
+    /// whose logical position is its anchor.
+    pub logical: Option<BlockPos>,
     pub fixed_rotation: FixedActorRotation,
     pub state: serde_json::Map<String, serde_json::Value>,
 }
@@ -191,6 +201,9 @@ impl Storage {
                 }
                 if version <= 5 {
                     migrate_compositions(&tx)?;
+                }
+                if version <= 6 {
+                    migrate_logical_pos(&tx)?;
                 }
             }
             _ => return Err(WorldFileError::Version(version)),
@@ -445,6 +458,19 @@ fn migrate_compositions(tx: &Transaction<'_>) -> Result<()> {
         "ALTER TABLE chunks ADD COLUMN compositions BLOB NOT NULL DEFAULT X'';
          UPDATE meta SET format_version = 6;",
     )?;
+    tx.pragma_update(None, "user_version", 6)?;
+    Ok(())
+}
+
+/// Version 7 stores the logical position of dynamic actors. Rows saved
+/// earlier have none, and use the block that contains their transform.
+fn migrate_logical_pos(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE actors ADD COLUMN logical_x INTEGER;
+         ALTER TABLE actors ADD COLUMN logical_y INTEGER;
+         ALTER TABLE actors ADD COLUMN logical_z INTEGER;
+         UPDATE meta SET format_version = 7;",
+    )?;
     tx.pragma_update(None, "user_version", VERSION)?;
     Ok(())
 }
@@ -653,6 +679,7 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow) -> Result<()> {
         ),
         None => (None, None, None, None),
     };
+    let logical = actor.logical.map(|pos| pos.0);
     let state = serde_json::to_string(&actor.state)?;
     tx.execute(
         WRITE_ACTOR,
@@ -669,6 +696,9 @@ fn write_actor(tx: &Transaction<'_>, actor: ActorRow) -> Result<()> {
             replacement,
             state,
             actor.fixed_rotation.turns(),
+            logical.map(|pos| pos.x),
+            logical.map(|pos| pos.y),
+            logical.map(|pos| pos.z),
         ],
     )?;
     Ok(())
@@ -699,6 +729,22 @@ fn read_actor(row: &Row<'_>, chunk: ChunkPos) -> Result<ActorRow> {
     if !(0 ..= 3).contains(&turns) {
         return Err(WorldFileError::Invalid("invalid fixed actor orientation"));
     }
+    let logical = match (&anchor, row.get::<_, Option<i32>>(9)?) {
+        (Some(_), _) => None,
+        (None, Some(x)) => {
+            let (Some(y), Some(z)) = (row.get(10)?, row.get(11)?) else {
+                return Err(WorldFileError::Invalid("incomplete actor logical position"));
+            };
+            Some(BlockPos::new(x, y, z))
+        }
+        // Saved before version 7.
+        (None, None) => Some(LogicalPos::containing(Vec3::from_slice(&pose[.. 3])).0),
+    };
+    if logical.is_some_and(|pos| pos.chunk_pos() != chunk) {
+        return Err(WorldFileError::Invalid(
+            "actor logical position is outside its saved chunk",
+        ));
+    }
     Ok(ActorRow {
         fixed_rotation: FixedActorRotation::new(turns),
         uuid: row.get(0)?,
@@ -706,6 +752,7 @@ fn read_actor(row: &Row<'_>, chunk: ChunkPos) -> Result<ActorRow> {
         chunk,
         pose,
         anchor,
+        logical,
         state: serde_json::from_str(&row.get::<_, String>(7)?)?,
     })
 }

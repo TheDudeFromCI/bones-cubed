@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bevy = { workspace = true, features = ["bevy_asset", "bevy_log", "multi_threaded"] }
+bevy = { workspace = true, features = ["bevy_asset", "bevy_curve", "bevy_log", "multi_threaded"] }
 bones-cubed-actor.workspace = true
 bones-cubed-block.workspace = true
 bones-cubed-common.workspace = true

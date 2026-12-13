@@ -44,6 +44,7 @@ use bones_cubed::world::builtin::BuiltinContent;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::deletion::MarkedForDeletion;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorRotation, FixedActorTypes};
+use bones_cubed::world::logical_pos::LogicalPos;
 use bones_cubed::world::pack::{ContentRegistry, Pack};
 use bones_cubed::world::param::BChunkWriter;
 use bones_cubed::world::pos::{BlockPos, ChunkPos, LocalPos};
@@ -446,6 +447,11 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         ))
         .id();
     let moving_uuid = *ecs.get::<ActorUuid>(moving).unwrap();
+    assert_eq!(
+        ecs.get::<LogicalPos>(moving),
+        Some(&LogicalPos::new(3, 2, 4))
+    );
+    assert_eq!(ecs.get::<LogicalPos>(fixed), Some(&LogicalPos(anchor)));
     open(&mut app, &path, parent, air);
     app.world_mut().entity_mut(moving).insert(Legacy(7));
     app.world_mut().get_mut::<Health>(moving).unwrap().0 = 42;
@@ -454,6 +460,8 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     saved(&mut app);
     assert_eq!(chunk_positions(&app), [lower, upper]);
 
+    // The visual position moves into the next chunk, but the actor is saved
+    // in the chunk of its logical position.
     app.world_mut()
         .get_mut::<Transform>(moving)
         .unwrap()
@@ -466,14 +474,27 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         .query_row("SELECT count(*) FROM actors", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 2);
-    let chunk_y: i64 = db
-        .query_row(
-            "SELECT chunk_y FROM actors WHERE uuid = ?1",
+    let saved_position = |db: &rusqlite::Connection| -> (i64, i64) {
+        db.query_row(
+            "SELECT chunk_y, logical_y FROM actors WHERE uuid = ?1",
             [*moving_uuid.0.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(saved_position(&db), (0, 2));
+
+    app.world_mut().get_mut::<LogicalPos>(moving).unwrap().y = 17;
+    saved(&mut app);
+    assert_eq!(saved_position(&db), (1, 17));
+    let fixed_logical: Option<i64> = db
+        .query_row(
+            "SELECT logical_x FROM actors WHERE uuid = ?1",
+            [*fixed_uuid.0.as_bytes()],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(chunk_y, 1);
+    assert_eq!(fixed_logical, None);
     db.execute_batch("
         CREATE TRIGGER no_chunk_updates BEFORE UPDATE ON chunks BEGIN SELECT RAISE(ABORT, 'unchanged chunk'); END;
         CREATE TRIGGER no_actor_updates BEFORE UPDATE ON actors BEGIN SELECT RAISE(ABORT, 'unchanged actor'); END;
@@ -577,14 +598,16 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
         Some(fixed)
     );
     assert_eq!(ecs.get::<ActorUuid>(fixed), Some(&fixed_uuid));
-    let mut actors = ecs.query::<(&ActorUuid, &Health, &Energy, &Transform)>();
-    let (uuid, health, energy, pose) = actors
+    assert_eq!(ecs.get::<LogicalPos>(fixed), Some(&LogicalPos(anchor)));
+    let mut actors = ecs.query::<(&ActorUuid, &Health, &Energy, &Transform, &LogicalPos)>();
+    let (uuid, health, energy, pose, logical) = actors
         .iter(ecs)
         .find(|(uuid, ..)| **uuid == moving_uuid)
         .unwrap();
     assert_eq!(health.0, 42);
     assert_eq!(energy.0, 77);
     assert_eq!(pose.translation, Vec3::new(3.0, 17.5, 4.0));
+    assert_eq!(*logical, LogicalPos::new(3, 17, 4));
     let uuid = *uuid;
     let mut actors = ecs.query::<(Entity, &ActorUuid)>();
     let (restored, _) = actors.iter(ecs).find(|(_, id)| **id == uuid).unwrap();
@@ -1689,6 +1712,9 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
          ALTER TABLE chunks DROP COLUMN block_states;
          ALTER TABLE chunks DROP COLUMN compositions;
          ALTER TABLE actors DROP COLUMN fixed_turn;
+         ALTER TABLE actors DROP COLUMN logical_x;
+         ALTER TABLE actors DROP COLUMN logical_y;
+         ALTER TABLE actors DROP COLUMN logical_z;
          ALTER TABLE meta ADD COLUMN required_packs TEXT NOT NULL DEFAULT '[]';
          UPDATE meta SET format_version = 1, required_packs = '[\"terrain\",\"placement\"]';
          PRAGMA user_version = 1;",
@@ -1707,7 +1733,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 6);
+    assert_eq!(migrated_version, 7);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",

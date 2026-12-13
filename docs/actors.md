@@ -60,6 +60,139 @@ To inspect a loaded model, use `Actor::model()` to get the
 - `joints()`, `mesh()`, `atlas()`, `inverse_bindposes()`: the prepared base
   render data.
 
+## Logical and visual positions
+
+An actor has two positions:
+
+- Its **logical position**, `bones_cubed::world::logical_pos::LogicalPos`, is
+  the block it is meant to occupy. It is always a whole block position, in
+  the coordinates of its `BWorld`, even when the actor is a child of a chunk.
+- Its **visual position** is its `Transform`, where it is drawn.
+
+The two are usually aligned, but they can differ. An actor in the same cell
+as a half slab is logically inside the slab, while its transform is raised by
+half a block so it appears to stand on top. A walking actor can move its
+logical position to the next block at once while its transform moves there
+over several frames. Bones³ never changes one when the other moves, so your
+game decides how the transform follows the logical position.
+
+With the `WorldPlugin` (part of `BonesCubedPlugin`), every `ActorInstance`
+gets a `LogicalPos`:
+
+- A [fixed actor](worlds-and-chunks.md#fixed-actors) gets its anchor, the
+  minimum corner of its footprint. Changing it does not move the actor or
+  its footprint.
+- A dynamic actor spawned without one gets the block that contains its
+  transform's translation, offset by its parent chunk if it has one.
+
+Spawn a dynamic actor with a `LogicalPos` to choose its block yourself.
+`LogicalPos::bottom_center()` returns the world-space point where a one-block
+actor stands when it is aligned with its cell.
+
+```rust
+use bones_cubed::actor::scene::ActorInstance;
+use bones_cubed::world::logical_pos::LogicalPos;
+
+// Stands in the cell of a half slab at (4, 0, 2), drawn on top of the slab.
+let cell = LogicalPos::new(4, 0, 2);
+commands.spawn((
+    ActorInstance(asset_server.load("placement/actors/proto.actor")),
+    cell,
+    Transform::from_translation(cell.bottom_center() + Vec3::Y * 0.5),
+));
+```
+
+An open [SQLite world](worlds-and-chunks.md#saving-and-loading-sqlite-worlds)
+saves a dynamic actor in the chunk of its logical position, not of its
+transform, and restores both.
+
+## Moving actors
+
+Write a `bones_cubed::world::movement::MoveActorTo` message to move an actor
+to a new transform, logical position, or both:
+
+| Constructor | Target |
+| ----------- | ------ |
+| `MoveActorTo::transform(actor, transform)` | The transform. The logical position becomes the block that contains the target translation. |
+| `MoveActorTo::logical(actor, pos)` | The logical position. The transform keeps its rotation and scale and moves to `pos.bottom_center()`. |
+| `MoveActorTo::both(actor, transform, pos)` | Both, separately. Use this for an actor that stands off the centre of its block. |
+
+The transform targets are relative to the actor's parent, like `Transform`
+itself. The logical position changes as soon as the message is read. The
+transform moves from where it is to the target, interpolating translation,
+rotation and scale.
+
+| Builder method | Effect |
+| -------------- | ------ |
+| `.over(duration)` | Moves the transform over `duration`. Zero is instant. |
+| `.with_fixed_rotation()` | Keeps the actor from turning to face its movement. Its rotation moves to the target transform's rotation, or stays as it is when the target is only a logical position. |
+| `.with_pitch_rotation()` | Faces the full direction of the move, pitching the actor up or down when it moves vertically. A move straight up or down keeps its current turn around +Y. No effect with `.with_fixed_rotation()`. |
+| `.with_turn_time(duration)` | Turns the actor to face its movement over `duration`, the shortest way, instead of at once. The turn starts with the move and can outlast it: the actor arrives when it has both moved and turned. An instant move reaches its target at once and keeps turning. No effect with `.with_fixed_rotation()`. |
+| `.with_turn_easing(easing)` | Shapes a gradual turn from `.with_turn_time` with a Bevy `EaseFunction`. The default is `EaseFunction::Linear`. |
+| `.with_easing(easing)` | Shapes the move with a Bevy `EaseFunction`, such as `EaseFunction::QuadraticInOut`. The default is `EaseFunction::Linear`. |
+| `.with_animation(name)` | Loops `name` while the actor moves. Without `.over`, the move lasts one play of the animation. Without `.then_animation`, it keeps playing after the actor arrives. Requires `render`. |
+| `.then_animation(name)` | Loops `name` once the actor arrives. Requires `render`. |
+| `.transition_time(duration)` | Crossfades into the movement and arrival animations over `duration`, for example from `idle` into `walk`. The default is zero, an immediate switch. Requires `render`. |
+
+By default the actor turns to face the direction it moves in, at once as the
+move starts. An actor faces +Z at `Quat::IDENTITY`, so its rotation becomes
+a turn around +Y that takes +Z onto the horizontal direction of the move.
+The turn stays in the XZ plane unless you call `.with_pitch_rotation()`.
+It replaces the rotation of a target transform. A move straight up or down
+keeps the current rotation, unless pitch rotation is on.
+
+A fixed actor turns only if its footprint is as wide along X as along Z, for
+example `1x2x1`. Otherwise it
+keeps its rotation and a warning is logged. Turning a fixed actor changes
+only its transform, not `FixedActor::rotation` or its footprint.
+
+Without a duration or a movement animation, the move is instant. Unless it
+has a turn time, an instant move starts its arrival animation, or else its
+movement animation, at once.
+
+When an actor arrives, a `bones_cubed::world::movement::ActorArrived`
+message is written with the actor's entity in `actor`. Instant moves without
+a turn time write it in the frame they are read.
+
+```rust
+use std::time::Duration;
+
+use bevy::prelude::*;
+use bones_cubed::world::logical_pos::LogicalPos;
+use bones_cubed::world::movement::MoveActorTo;
+use bones_cubed::world::pos::BlockFace;
+
+fn step_east(
+    actors: Query<(Entity, &LogicalPos)>,
+    mut moves: MessageWriter<MoveActorTo>,
+) {
+    for (actor, pos) in &actors {
+        let next = LogicalPos(pos.0.shift(BlockFace::East));
+        moves.write(
+            MoveActorTo::logical(actor, next)
+                .with_animation("walk")
+                .then_animation("idle")
+                .transition_time(Duration::from_millis(150)),
+        );
+    }
+}
+```
+
+While an actor moves, it carries a `bones_cubed::world::movement::ActorMovement`
+component. `ActorMovement::target()` returns the target transform and
+`ActorMovement::progress()` the fraction of its duration that has passed,
+from 0 to 1, before easing. The component is removed when the actor arrives.
+A new move for the same actor replaces the one in progress and starts from
+the current transform. The replaced move never arrives, so it writes no
+`ActorArrived` and does not start its arrival animation. If both moves play
+the same animation, it keeps playing without restarting.
+
+When the length comes from the animation, the move waits for the actor's
+model to load before it starts. If the model has no animation with that
+name, a warning is logged and the actor arrives on the next frame. A fixed
+actor keeps its logical position: a move only changes its transform, and a
+message that names a logical position for it logs a warning.
+
 ## Animation
 
 `ActorAnimation` controls playback. By default the actor loops its
@@ -149,6 +282,10 @@ Variety components are installed in `PreUpdate` after Bevy's
 `AssetTrackingSystems` and in `PostUpdate` for actors spawned during
 `Update`. SQLite restores apply variety components as part of restoring
 the actor.
+
+`WorldSystemSets::MoveActors` runs in `Update` before
+`ActorSystemSets::PlayAnimation`, so an animation a move starts plays in the
+same frame.
 
 `ActorSystemSets` runs in `Update` in this order: `BuildActorModel` →
 `PrepareAnimPlayers` → `PlayAnimation`. `PrepareAnimPlayers` has no systems of
