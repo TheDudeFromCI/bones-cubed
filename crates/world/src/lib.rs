@@ -19,6 +19,7 @@ pub mod param;
 #[cfg(feature = "render")]
 pub mod picking;
 pub mod pos;
+pub mod raycast;
 #[cfg(feature = "render")]
 pub mod remesh;
 pub mod world;
@@ -42,6 +43,8 @@ impl Plugin for WorldPlugin {
             .register_type::<fixed_actor::FixedActor>()
             .register_type::<chunk::BChunk>()
             .register_type::<logical_pos::LogicalPos>()
+            .register_type::<raycast::RayCastMode>()
+            .register_type::<raycast::RayCastSettings>()
             .add_message::<movement::MoveActorTo>()
             .add_message::<movement::ActorArrived>()
             .add_systems(
