@@ -76,6 +76,8 @@ impl Plugin for WorldPlugin {
             .register_type::<remesh::NeedsRemesh>()
             .register_type::<remesh::ChunkSubMesh>()
             .register_type::<picking::PickableChunk>()
+            .init_resource::<remesh::RemeshStats>()
+            .register_type::<remesh::RemeshStats>()
             .init_resource::<remesh::CompositeCacheSettings>()
             .register_type::<remesh::CompositeCacheSettings>()
             .add_systems(

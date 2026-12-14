@@ -25,6 +25,12 @@ impl BWorld {
         self.chunks.get(&pos).cloned()
     }
 
+    /// Every loaded chunk of this world with its entity, in no particular
+    /// order.
+    pub fn chunks(&self) -> impl ExactSizeIterator<Item = (ChunkPos, Entity)> + '_ {
+        self.chunks.iter().map(|(&pos, &entity)| (pos, entity))
+    }
+
     /// Inserts a chunk at the given position with the given entity.
     ///
     /// If a chunk already exists at that position, it will be replaced and its
