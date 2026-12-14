@@ -370,8 +370,9 @@ fn look(raycast: BRayCast, world: Single<Entity, With<BWorld>>, camera: Single<E
 | ----- | ------- | ------- |
 | `max_distance` | `64.0` | How far to look, in blocks. Capped at `MAX_RAY_DISTANCE` (4096). |
 | `mode` | `Shape` | `Grid`: every non-empty block fills its cell. `Shape`: shapes use their exact rotated volume, custom models their triangles, and composite cells each part. |
-| `fixed_actors` | `true` | Cells occupied by a fixed actor stop the ray. When off, the ray tests the (usually empty) marker blocks in those cells. |
+| `fixed_actors` | `true` | Fixed actors stop the ray. `Grid` fills every cell of the footprint; `Shape` uses the box around the actor's model in its rest pose, cut to the footprint. When off, the ray tests the (usually empty) marker blocks in those cells. |
 | `dynamic_actors` | `false` | Actors with a `LogicalPos` and no `FixedActor` stop the ray, if they are children of the world or one of its chunks. `Grid` uses the cells from `LogicalPos` up to the actor's `size`; `Shape` uses a box of that size standing at the actor's transform. |
+| `hidden_actors` | `false` | Hidden fixed and dynamic actors stop the ray. By default they are passed through and the ray tests the blocks in their cells. See below. |
 | `max_hits` | `1` | Stop after this many hits. `usize::MAX` collects everything in range. |
 
 Each `RayHit` has the `distance`, `point`, surface `normal`, the cell `pos`,
@@ -381,9 +382,18 @@ block (or the composite part) and its state, `RayTarget::FixedActor` or
 distance `0.0`.
 
 Unloaded chunks and blocks whose asset has not loaded are passed through.
-Fixed actor cells are tested as whole cells in both modes. Without the
-`render` feature, custom models are not loaded, so `Shape` mode tests their
-whole cell.
+Without the `render` feature, custom models are not loaded, so `Shape` mode
+tests their whole cell. For the same reason, and while an actor's model is
+still loading or has no geometry, `Shape` mode tests a fixed actor's whole
+footprint. A fixed actor's model box ignores animations and appearance edits.
+
+An actor is hidden when its `Visibility` is `Hidden`, or when it is
+`Inherited` and the nearest ancestor (its chunk, then the world) that is not
+`Inherited` is `Hidden`. These are the rules of Bevy's `InheritedVisibility`,
+but the cast reads `Visibility` itself, so a change made earlier in the same
+frame counts and apps without Bevy's visibility systems work too. Without the
+`render` feature there is no `Visibility`, and every actor counts as visible.
+A hidden chunk hides its actors but not its blocks.
 
 `GridRay` walks the cells a ray crosses, with the distances where it enters
 and leaves each one, for custom queries. Single-block tests are available as

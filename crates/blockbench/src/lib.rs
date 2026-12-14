@@ -105,6 +105,8 @@ pub struct BlockbenchModel {
     inverse_bindposes: Handle<SkinnedMeshInverseBindposes>,
     #[cfg(feature = "render")]
     has_geometry: bool,
+    #[cfg(feature = "render")]
+    rest_bounds: Option<(Vec3, Vec3)>,
 }
 
 impl BlockbenchModel {
@@ -154,6 +156,14 @@ impl BlockbenchModel {
     pub fn has_geometry(&self) -> bool {
         self.has_geometry
     }
+
+    /// The smallest axis-aligned box around the base mesh in its rest pose,
+    /// as `(min, max)` in model space, in blocks. `None` when the model has
+    /// no geometry. Animations and appearance edits are not included.
+    #[cfg(feature = "render")]
+    pub fn rest_bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.rest_bounds
+    }
 }
 
 #[derive(Default, TypePath)]
@@ -182,6 +192,7 @@ impl AssetLoader for BlockbenchLoader {
                 textures.push(texture.load(_context).await?);
             }
             let built = assembly::build_base(&bones, &textures)?;
+            let rest_bounds = mesh_bounds(&built.mesh);
 
             Ok(BlockbenchModel {
                 name: project.name,
@@ -194,6 +205,7 @@ impl AssetLoader for BlockbenchLoader {
                 inverse_bindposes: _context
                     .add_labeled_asset("inverse_bindposes", built.inverse_bindposes),
                 has_geometry: built.has_geometry,
+                rest_bounds,
             })
         }
         #[cfg(not(feature = "render"))]
@@ -228,6 +240,19 @@ pub enum BlockbenchError {
     #[cfg(feature = "render")]
     #[error("{0}")]
     Invalid(String),
+}
+
+/// The axis-aligned bounds of a mesh's positions, if it has any.
+#[cfg(feature = "render")]
+fn mesh_bounds(mesh: &Mesh) -> Option<(Vec3, Vec3)> {
+    let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION)?.as_float3()?;
+    positions.iter().fold(None, |bounds, &position| {
+        let position = Vec3::from_array(position);
+        Some(match bounds {
+            Some((min, max)) => (position.min(min), position.max(max)),
+            None => (position, position),
+        })
+    })
 }
 
 #[cfg(feature = "render")]

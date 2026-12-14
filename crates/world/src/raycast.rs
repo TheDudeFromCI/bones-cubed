@@ -27,8 +27,11 @@
 //! ```
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bones_cubed_actor::asset::Actor;
+#[cfg(feature = "render")]
+use bones_cubed_actor::blockbench::BlockbenchModel;
 use bones_cubed_actor::scene::ActorInstance;
 use bones_cubed_block::asset::Block;
 use bones_cubed_block::raycast::{CellRayHit, ray_box, ray_unit_cell};
@@ -56,8 +59,8 @@ pub enum RayCastMode {
     Shape,
 }
 
-/// Options for a ray cast. The defaults find the first block or fixed actor
-/// within 64 blocks, using block shapes.
+/// Options for a ray cast. The defaults find the first block or visible fixed
+/// actor within 64 blocks, using block and actor shapes.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect)]
 #[type_path = "bones_cubed::world::raycast"]
 pub struct RayCastSettings {
@@ -71,6 +74,14 @@ pub struct RayCastSettings {
     /// Whether the cells occupied by [`FixedActor`]s stop the ray. When
     /// off, the ray tests the blocks in those cells instead, which are
     /// usually empty markers. Defaults to `true`.
+    ///
+    /// In [`RayCastMode::Grid`] a fixed actor fills every cell of its
+    /// footprint. In [`RayCastMode::Shape`] it is the box around its model
+    /// in its rest pose, placed by its transform and cut to the footprint;
+    /// a ray through the empty part of a footprint cell passes on. When the
+    /// model's bounds are not known (the model has not loaded, has no
+    /// geometry, or the `render` feature is off), the whole footprint is
+    /// used, as in grid mode.
     pub fixed_actors: bool,
     /// Whether dynamic actors (an [`ActorInstance`] with a [`LogicalPos`]
     /// but no [`FixedActor`]) stop the ray. Defaults to `false`.
@@ -81,6 +92,20 @@ pub struct RayCastSettings {
     /// it is a box of that size standing at its visual position, the bottom
     /// centre of its transform, turned by its rotation.
     pub dynamic_actors: bool,
+    /// Whether hidden actors stop the ray. Defaults to `false`: a fixed or
+    /// dynamic actor that is hidden is passed through, and the ray tests the
+    /// blocks in its cells instead.
+    ///
+    /// An actor is hidden when its [`Visibility`] is `Hidden`, or when it is
+    /// `Inherited` and the nearest ancestor that is not `Inherited` is
+    /// `Hidden`. This follows Bevy's rules for `InheritedVisibility`, but
+    /// reads [`Visibility`] directly, so it is up to date within the frame
+    /// and works in apps that do not run Bevy's visibility systems. Without
+    /// the `render` feature there is no [`Visibility`] and every actor is
+    /// treated as visible.
+    ///
+    /// [`Visibility`]: https://docs.rs/bevy/latest/bevy/prelude/enum.Visibility.html
+    pub hidden_actors: bool,
     /// The most hits to return, nearest first. The cast stops as soon as it
     /// has this many. Defaults to `1`. A value of `0` is treated as `1`; use
     /// `usize::MAX` to collect everything within
@@ -95,6 +120,7 @@ impl Default for RayCastSettings {
             mode: RayCastMode::Shape,
             fixed_actors: true,
             dynamic_actors: false,
+            hidden_actors: false,
             max_hits: 1,
         }
     }
@@ -126,6 +152,13 @@ impl RayCastSettings {
     #[must_use]
     pub fn with_dynamic_actors(mut self, enabled: bool) -> Self {
         self.dynamic_actors = enabled;
+        self
+    }
+
+    /// Sets [`Self::hidden_actors`].
+    #[must_use]
+    pub fn with_hidden_actors(mut self, enabled: bool) -> Self {
+        self.hidden_actors = enabled;
         self
     }
 
@@ -310,6 +343,13 @@ fn face_of(direction: IVec3) -> BlockFace {
     BlockFace::from_normal(direction.as_vec3())
 }
 
+type FixedActorData = (
+    &'static ActorInstance,
+    &'static LogicalPos,
+    &'static FixedActor,
+    &'static Transform,
+);
+
 type DynamicActorData = (
     Entity,
     &'static ActorInstance,
@@ -331,6 +371,11 @@ pub struct BRayCast<'w, 's> {
     chunks: Query<'w, 's, &'static BChunk>,
     parents: Query<'w, 's, &'static ChildOf>,
     dynamic_actors: Query<'w, 's, DynamicActorData, Without<FixedActor>>,
+    fixed_actors: Query<'w, 's, FixedActorData>,
+    #[cfg(feature = "render")]
+    models: Option<Res<'w, Assets<BlockbenchModel>>>,
+    #[cfg(feature = "render")]
+    visibility: Query<'w, 's, &'static Visibility>,
     #[cfg(feature = "render")]
     cameras: Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
 }
@@ -361,7 +406,7 @@ impl BRayCast<'_, '_> {
             } else {
                 settings.max_distance
             };
-            hits.extend(self.cast_dynamic_actors(world, ray, settings.mode, limit));
+            hits.extend(self.cast_dynamic_actors(world, ray, settings, limit));
             hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
             hits.truncate(max_hits);
         }
@@ -467,13 +512,17 @@ impl BRayCast<'_, '_> {
             let corner = step.pos.as_vec3();
             let cell_origin = ray.origin - corner;
 
-            let hit = if settings.fixed_actors
-                && let Some(actor) = current.get_fixed_actor(local)
-            {
-                grid_hit(&step, direction).map(|hit| (hit, RayTarget::FixedActor(actor)))
-            } else {
-                self.block_hit(current, local, &step, cell_origin, direction, settings.mode)
-            };
+            let actor = current
+                .get_fixed_actor(local)
+                .filter(|&actor| settings.fixed_actors && self.is_actor_shown(actor, settings));
+            let hit = actor
+                .and_then(|actor| {
+                    self.fixed_actor_hit(actor, &step, ray, settings.mode)
+                        .map(|hit| (hit, RayTarget::FixedActor(actor)))
+                })
+                .or_else(|| {
+                    self.block_hit(current, local, &step, cell_origin, direction, settings.mode)
+                });
             let Some((cell_hit, target)) = hit else {
                 continue;
             };
@@ -493,6 +542,83 @@ impl BRayCast<'_, '_> {
             }
         }
         hits
+    }
+
+    /// Whether an actor can stop the ray under these settings, given its
+    /// visibility.
+    fn is_actor_shown(&self, actor: Entity, settings: &RayCastSettings) -> bool {
+        settings.hidden_actors || !self.is_hidden(actor)
+    }
+
+    /// Whether an entity is hidden by its own [`Visibility`] or an
+    /// ancestor's, by the same rules as Bevy's `InheritedVisibility`.
+    #[cfg(feature = "render")]
+    fn is_hidden(&self, mut entity: Entity) -> bool {
+        // The hierarchy is short (actor, chunk, world); the bound only guards
+        // against a malformed one.
+        for _ in 0 .. 64 {
+            match self.visibility.get(entity) {
+                Ok(Visibility::Hidden) => return true,
+                Ok(Visibility::Visible) => return false,
+                Ok(Visibility::Inherited) | Err(_) => {}
+            }
+            let Ok(parent) = self.parents.get(entity) else {
+                return false;
+            };
+            entity = parent.parent();
+        }
+        false
+    }
+
+    #[cfg(not(feature = "render"))]
+    fn is_hidden(&self, _entity: Entity) -> bool {
+        false
+    }
+
+    /// The hit on the part of a fixed actor inside one footprint cell.
+    fn fixed_actor_hit(
+        &self,
+        actor: Entity,
+        step: &GridStep,
+        ray: Ray3d,
+        mode: RayCastMode,
+    ) -> Option<CellRayHit> {
+        let direction = *ray.direction;
+        let bounds = match mode {
+            RayCastMode::Grid => None,
+            RayCastMode::Shape => self.fixed_actor_bounds(actor),
+        };
+        let Some((min, max)) = bounds else {
+            return grid_hit(step, direction);
+        };
+        let cell = step.pos.as_vec3();
+        let (min, max) = (min.max(cell), max.min(cell + Vec3::ONE));
+        if min.cmpgt(max).any() {
+            return None;
+        }
+        ray_box(ray.origin, direction, min, max)
+    }
+
+    /// The box around a fixed actor's model in its rest pose, in the
+    /// world's local space, or `None` if it is not known.
+    #[cfg(feature = "render")]
+    fn fixed_actor_bounds(&self, actor: Entity) -> Option<(Vec3, Vec3)> {
+        let (instance, logical, fixed, transform) = self.fixed_actors.get(actor).ok()?;
+        let model = self.actors.as_ref()?.get(&instance.0)?.model();
+        let (min, max) = self.models.as_ref()?.get(model)?.rest_bounds()?;
+        // The actor's transform is relative to its chunk, whose origin is the
+        // anchor's world position less its position in the chunk.
+        let chunk_origin = logical.as_vec3() - fixed.pos().as_vec3();
+        let to_world = Affine3A::from_translation(chunk_origin)
+            * transform.compute_affine()
+            * Affine3A::from_quat(MODEL_ROOT_ROTATION);
+        Some(transformed_box(to_world, min, max))
+    }
+
+    #[cfg(not(feature = "render"))]
+    fn fixed_actor_bounds(&self, actor: Entity) -> Option<(Vec3, Vec3)> {
+        let _ = (actor, &self.fixed_actors);
+        None
     }
 
     fn block_hit(
@@ -545,7 +671,7 @@ impl BRayCast<'_, '_> {
         &self,
         world: Entity,
         ray: Ray3d,
-        mode: RayCastMode,
+        settings: &RayCastSettings,
         max_distance: f32,
     ) -> Vec<RayHit> {
         let world_transform = self
@@ -562,7 +688,7 @@ impl BRayCast<'_, '_> {
                         .parents
                         .get(parent)
                         .is_ok_and(|chunk_parent| chunk_parent.parent() == world));
-            if !in_world {
+            if !in_world || !self.is_actor_shown(entity, settings) {
                 continue;
             }
             let size = self
@@ -573,7 +699,7 @@ impl BRayCast<'_, '_> {
                 .filter(|size| size.min_element() > 0)
                 .unwrap_or(UVec3::ONE)
                 .as_vec3();
-            let (min, max) = match mode {
+            let (min, max) = match settings.mode {
                 RayCastMode::Grid => {
                     let min = logical.as_vec3();
                     (min, min + size)
@@ -588,23 +714,11 @@ impl BRayCast<'_, '_> {
                     };
                     // A box of `size` standing on the transform's origin.
                     let half = size * Vec3::new(0.5, 0.0, 0.5);
-                    let corners = [
+                    transformed_box(
+                        local,
                         Vec3::new(-half.x, 0.0, -half.z),
                         Vec3::new(half.x, size.y, half.z),
-                    ];
-                    let mut min = Vec3::INFINITY;
-                    let mut max = Vec3::NEG_INFINITY;
-                    for x in 0 .. 2 {
-                        for y in 0 .. 2 {
-                            for z in 0 .. 2 {
-                                let corner = Vec3::new(corners[x].x, corners[y].y, corners[z].z);
-                                let point = local.transform_point3(corner);
-                                min = min.min(point);
-                                max = max.max(point);
-                            }
-                        }
-                    }
-                    (min, max)
+                    )
                 }
             };
             let Some(hit) = ray_box(ray.origin, *ray.direction, min, max) else {
@@ -630,6 +744,29 @@ impl BRayCast<'_, '_> {
         }
         hits
     }
+}
+
+/// The rotation of an actor's model under its entity, as set by the actor
+/// renderer in `bones_cubed::actor`.
+#[cfg(feature = "render")]
+const MODEL_ROOT_ROTATION: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
+
+/// The axis-aligned box around the box from `min` to `max` after a
+/// transform.
+fn transformed_box(transform: Affine3A, min: Vec3, max: Vec3) -> (Vec3, Vec3) {
+    let mut out_min = Vec3::INFINITY;
+    let mut out_max = Vec3::NEG_INFINITY;
+    for corner in 0 .. 8 {
+        let point = Vec3::new(
+            if corner & 1 == 0 { min.x } else { max.x },
+            if corner & 2 == 0 { min.y } else { max.y },
+            if corner & 4 == 0 { min.z } else { max.z },
+        );
+        let point = transform.transform_point3(point);
+        out_min = out_min.min(point);
+        out_max = out_max.max(point);
+    }
+    (out_min, out_max)
 }
 
 /// The hit on a whole cell for a grid step.
@@ -750,6 +887,8 @@ mod tests {
         stone: Handle<Block>,
         slab: Handle<Block>,
         door: Handle<Block>,
+        hall: Handle<Block>,
+        rock: Handle<Block>,
     }
 
     fn scene() -> Scene {
@@ -761,6 +900,17 @@ mod tests {
         let slab = blocks.add(Block::new("Slab", slab_model()).with_rotation(BlockRotation::Full));
         let door =
             types.register_sized(&mut blocks, Handle::default(), "Door", UVec3::new(1, 2, 1));
+        let hall = types.register_sized(
+            &mut blocks,
+            bevy::asset::uuid_handle!("6a1f3a52-0d1f-4f5b-9c55-0b5d2f6f1c11"),
+            "Hall",
+            UVec3::new(5, 3, 5),
+        );
+        let rock = types.register(
+            &mut blocks,
+            bevy::asset::uuid_handle!("2c0f8e4e-5d6b-4a43-8f0e-7d1e9b3a6c22"),
+            "Rock",
+        );
         app.add_plugins(MinimalPlugins)
             .insert_resource(types)
             .insert_resource(blocks)
@@ -782,6 +932,8 @@ mod tests {
             stone,
             slab,
             door,
+            hall,
+            rock,
         }
     }
 
@@ -798,6 +950,28 @@ mod tests {
                     );
                 })
                 .unwrap();
+        }
+
+        /// Places a fixed actor and returns its entity.
+        fn place_actor(&mut self, anchor: BlockPos, marker: &Handle<Block>) -> Entity {
+            let (chunk, marker, air) = (self.chunk, marker.clone(), self.air.clone());
+            self.app
+                .world_mut()
+                .run_system_once(move |mut writer: BChunkWriter| {
+                    assert!(writer.chunk_mut(chunk).unwrap().try_place_block(
+                        anchor.local_pos(),
+                        &marker,
+                        &air
+                    ));
+                })
+                .unwrap();
+            self.app.update();
+            self.app
+                .world()
+                .get::<BChunk>(chunk)
+                .unwrap()
+                .get_fixed_actor(anchor.local_pos())
+                .unwrap()
         }
 
         fn cast(&mut self, ray: Ray3d, settings: RayCastSettings) -> Vec<RayHit> {
@@ -987,5 +1161,178 @@ mod tests {
             assert_eq!(hits[0].distance, 0.0);
             assert_eq!(hits[0].face, BlockFace::Bottom);
         }
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn hidden_fixed_actors_are_passed_through() {
+        let mut scene = scene();
+        let door = scene.door.clone();
+        let stone = scene.stone.clone();
+        let actor = scene.place_actor(BlockPos::new(5, 2, 5), &door);
+        scene.set(BlockPos::new(5, 3, 2), &stone, 0);
+        let toward = ray(Vec3::new(5.5, 3.5, 9.5), Vec3::NEG_Z);
+
+        // A visible actor still stops the ray.
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Visible);
+        let hits = scene.cast(toward, RayCastSettings::default());
+        assert_eq!(hits[0].target, RayTarget::FixedActor(actor));
+
+        // A hidden one is passed through, unless hidden actors are wanted.
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Hidden);
+        for mode in [RayCastMode::Grid, RayCastMode::Shape] {
+            let settings = RayCastSettings::default().with_mode(mode);
+            let hits = scene.cast(toward, settings);
+            assert_eq!(hits.len(), 1, "{mode:?}");
+            assert_eq!(hits[0].pos, BlockPos::new(5, 3, 2), "{mode:?}");
+            assert!(matches!(hits[0].target, RayTarget::Block { .. }));
+            let hits = scene.cast(toward, settings.with_hidden_actors(true));
+            assert_eq!(hits[0].target, RayTarget::FixedActor(actor), "{mode:?}");
+        }
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn hidden_fixed_actors_reveal_the_blocks_below_and_behind() {
+        // The reported case: a hidden actor's cell covers, on screen, the
+        // top of a visible tile in front of and below it.
+        let mut scene = scene();
+        let rock = scene.rock.clone();
+        let stone = scene.stone.clone();
+        let actor = scene.place_actor(BlockPos::new(2, 3, 7), &rock);
+        scene.set(BlockPos::new(2, 2, 6), &stone, 0);
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Hidden);
+
+        // From +X+Z above, aimed at the tile's top face through the actor.
+        let target = Vec3::new(2.5, 3.0, 6.9);
+        let origin = Vec3::new(2.5, 4.5, 8.4);
+        let toward = ray(origin, target - origin);
+        let settings = RayCastSettings::default();
+        let hits = scene.cast(toward, settings.with_hidden_actors(true));
+        assert_eq!(hits[0].target, RayTarget::FixedActor(actor));
+        let hits = scene.cast(toward, settings);
+        assert_eq!(hits[0].pos, BlockPos::new(2, 2, 6));
+        assert_eq!(hits[0].face, BlockFace::Top);
+        assert!(matches!(hits[0].target, RayTarget::Block { .. }));
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn hidden_multi_cell_actors_are_passed_through_in_one_hit() {
+        let mut scene = scene();
+        let hall = scene.hall.clone();
+        let stone = scene.stone.clone();
+        let actor = scene.place_actor(BlockPos::new(4, 1, 4), &hall);
+        scene.set(BlockPos::new(6, 2, 1), &stone, 0);
+        scene.set(BlockPos::new(6, 0, 6), &stone, 0);
+
+        // Along the hall's whole depth, then into the stone behind it.
+        let along = ray(Vec3::new(6.5, 2.5, 12.5), Vec3::NEG_Z);
+        // Diagonally down through every layer, to the stone under it.
+        let down = ray(Vec3::new(4.2, 4.5, 4.2), Vec3::new(2.3, -4.0, 2.3));
+
+        assert_eq!(
+            scene.cast(along, RayCastSettings::default())[0].target,
+            RayTarget::FixedActor(actor)
+        );
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Hidden);
+        for mode in [RayCastMode::Grid, RayCastMode::Shape] {
+            let settings = RayCastSettings::default().with_mode(mode).with_max_hits(1);
+            let hits = scene.cast(along, settings);
+            assert_eq!(hits.len(), 1, "{mode:?}");
+            assert_eq!(hits[0].pos, BlockPos::new(6, 2, 1), "{mode:?}");
+            let hits = scene.cast(down, settings);
+            assert_eq!(hits.len(), 1, "{mode:?}");
+            assert_eq!(hits[0].pos, BlockPos::new(6, 0, 6), "{mode:?}");
+        }
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn actors_inherit_hidden_visibility_from_their_ancestors() {
+        let mut scene = scene();
+        let (chunk, door, stone) = (scene.chunk, scene.door.clone(), scene.stone.clone());
+        let actor = scene.place_actor(BlockPos::new(5, 2, 5), &door);
+        scene.set(BlockPos::new(5, 3, 2), &stone, 0);
+        let toward = ray(Vec3::new(5.5, 3.5, 9.5), Vec3::NEG_Z);
+        let first = |scene: &mut Scene| scene.cast(toward, RayCastSettings::default())[0].pos;
+
+        // No visibility anywhere: visible.
+        assert_eq!(first(&mut scene), BlockPos::new(5, 3, 5));
+        // Inherited from a hidden chunk: hidden.
+        scene
+            .app
+            .world_mut()
+            .entity_mut(chunk)
+            .insert(Visibility::Hidden);
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Inherited);
+        assert_eq!(first(&mut scene), BlockPos::new(5, 3, 2));
+        // Visible overrides a hidden parent.
+        scene
+            .app
+            .world_mut()
+            .entity_mut(actor)
+            .insert(Visibility::Visible);
+        assert_eq!(first(&mut scene), BlockPos::new(5, 3, 5));
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn hidden_dynamic_actors_are_passed_through() {
+        let mut scene = scene();
+        let (chunk, stone) = (scene.chunk, scene.stone.clone());
+        scene.set(BlockPos::new(1, 0, 8), &stone, 0);
+        let actor = scene
+            .app
+            .world_mut()
+            .spawn((
+                ChildOf(chunk),
+                ActorInstance(Handle::default()),
+                LogicalPos::new(1, 0, 5),
+                GlobalTransform::from_xyz(1.5, 0.0, 5.5),
+                Visibility::Hidden,
+            ))
+            .id();
+        let toward = ray(Vec3::new(1.5, 0.5, 0.5), Vec3::Z);
+        for mode in [RayCastMode::Grid, RayCastMode::Shape] {
+            let settings = RayCastSettings::default()
+                .with_mode(mode)
+                .with_dynamic_actors(true);
+            assert_eq!(scene.cast(toward, settings)[0].pos, BlockPos::new(1, 0, 8));
+            assert_eq!(
+                scene.cast(toward, settings.with_hidden_actors(true))[0].target,
+                RayTarget::DynamicActor(actor)
+            );
+        }
+    }
+
+    #[test]
+    fn transformed_boxes_contain_every_corner() {
+        let turn = Affine3A::from_translation(Vec3::new(2.0, 0.0, 3.0))
+            * Affine3A::from_quat(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let (min, max) =
+            transformed_box(turn, Vec3::new(-0.5, 0.0, -0.25), Vec3::new(0.5, 1.0, 0.25));
+        assert!(min.abs_diff_eq(Vec3::new(1.75, 0.0, 2.5), 1e-5), "{min}");
+        assert!(max.abs_diff_eq(Vec3::new(2.25, 1.0, 3.5), 1e-5), "{max}");
     }
 }
