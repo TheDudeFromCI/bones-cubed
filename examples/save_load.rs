@@ -110,6 +110,7 @@ fn report_events(file: Option<Single<&mut SqliteWorld>>) {
             WorldFileEvent::Closed(_, result) => info!("Close result: {result:?}"),
             WorldFileEvent::Loaded(_, result) => info!("Load result: {result:?}"),
             WorldFileEvent::FixedActorFailed(_, error) => error!("{error}"),
+            WorldFileEvent::Raw(_, result) => info!("Raw SQL result: {result:?}"),
         }
     }
 }

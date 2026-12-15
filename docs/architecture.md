@@ -173,8 +173,8 @@ Despawning never deletes rows by itself. An
 observer on `Despawn<MarkedForDeletion>` records marked actors by UUID and
 marked chunks by position, with the actors despawned with them. The next
 update sends the deletions in their own transaction. A chunk deletion removes
-the chunk row and the actor rows saved in that chunk, except those of actors
-still live. Chunk saves leave existing actor rows in place. Chunk unloading
+the chunk row, its `chunk_data` rows (through a cascading foreign key) and
+the actor rows saved in that chunk, except those of actors still live. Chunk saves leave existing actor rows in place. Chunk unloading
 releases the live actor entities and preserves their saved rows. With
 auto-save enabled, unload waits for a successful write of modified entities.
 The worker reads every chunk position when the world opens. The ECS side
@@ -210,16 +210,19 @@ queue at the end of each update.
 
 | Table | Stored data |
 | ----- | ----------- |
-| `meta` | Single row with format version 7. The version also appears in `PRAGMA user_version`. Versions 1 through 6 migrate when they open. |
+| `meta` | Single row with format version 8. The version also appears in `PRAGMA user_version`. Versions 1 through 7 migrate when they open. |
 | `world_settings` | `key TEXT PRIMARY KEY, value TEXT`. Bones³ reads the `bones3.` keys; other keys belong to apps and are kept. Added in version 3. |
 | `pack_manifest` | Pack names and the highest saved SemVer version of each pack. A migrated version 1 pack has an unknown version until a save records it. |
 | `content_manifest` | Block and actor IDs recorded per pack. Entries are retained across saves and forced loads. |
 | `block_types` | Integer key for each unique block content ID. The catalog retains keys across saves. |
-| `chunks` | `WITHOUT ROWID` table keyed by `(x, y, z)`. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 6) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
-| `actors` | 16-byte UUID key, actor content ID, chunk coordinates, a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, a JSON object of registered gameplay state, and a dynamic actor's logical position (`logical_x`, `logical_y`, `logical_z`, added in version 7, `NULL` for fixed actors). A dynamic actor's chunk is the chunk of its logical position. |
+| `chunks` | Rowid table whose `id INTEGER PRIMARY KEY` is the chunk key: each coordinate offset by 2^20 to 21 bits, interleaved into a Z-order (Morton) code (version 8; earlier versions used a `WITHOUT ROWID` table keyed by `(x, y, z)`). Nearby chunks share B-tree pages. The palette holds little-endian 64-bit block type keys. The `block_states` column holds corresponding little-endian 16-bit states, or is empty when all states are zero. The indices hold little-endian 16-bit run lengths and palette indices for 4096 cells, with X, then Y, then Z changing fastest. The `compositions` column (version 6) holds a little-endian 16-bit count, then per composition a 16-bit part count and one 16-bit palette index per part. Parts are added to the chunk palette. |
+| `actors` | Rowid table (version 8) with a `UNIQUE` 16-byte UUID, actor content ID, chunk key (`chunk`), a transform of ten little-endian floats, optional anchor and replacement block ID, the fixed actor's quarter turns, a JSON object of registered gameplay state, and a dynamic actor's logical position (`logical_x`, `logical_y`, `logical_z`, added in version 7, `NULL` for fixed actors). A dynamic actor's chunk is the chunk of its logical position. `CHECK` constraints keep the anchor columns and the logical position columns all set or all `NULL`. |
+| `chunk_data` | `ChunkData` rows (version 8): chunk key referencing `chunks(id)` with `ON DELETE CASCADE`, `key TEXT`, `value BLOB`, unique per chunk and key. |
 
-The actor chunk index covers `(chunk_x, chunk_y, chunk_z)`. The load
-query uses equality on all three columns. Fixed actor markers are rebuilt
+The actor chunk index covers `chunk`, and the load query uses equality on
+it. Saves rewrite only rows whose values changed: chunk, actor and chunk
+data upserts skip identical rows, so unchanged pages are not dirtied in the
+WAL. Fixed actor markers are rebuilt
 from actor definitions, anchors and orientations as their footprint chunks
 become available. Chunk palettes use content IDs through the catalog and contain
 no runtime block indices. Each chunk load reads only the catalog entries for

@@ -1,6 +1,9 @@
 #![cfg(feature = "sqlite")]
 //! World settings, chunk creation, generators and world bounds.
 
+#[path = "support/legacy_sqlite.rs"]
+mod legacy_sqlite;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -684,6 +687,7 @@ fn version_2_worlds_migrate() {
 
     // Turn the file back into a version 2 world.
     let db = rusqlite::Connection::open(&path).unwrap();
+    legacy_sqlite::downgrade_to_v7(&db);
     db.execute_batch(
         "DROP TABLE world_settings;
          ALTER TABLE chunks DROP COLUMN block_states;
@@ -714,7 +718,7 @@ fn version_2_worlds_migrate() {
     let meta: i64 = db
         .query_row("SELECT format_version FROM meta", [], |row| row.get(0))
         .unwrap();
-    assert_eq!((version, meta), (7, 7));
+    assert_eq!((version, meta), (8, 8));
     drop(db);
     assert_eq!(
         db_settings(&path),

@@ -17,7 +17,7 @@ use super::runtime::{
     spawn_unsaved_chunk,
 };
 use super::storage::LoadBatch;
-use super::{Result, SqliteWorld, WorldFileError};
+use super::{ChunkData, Result, SqliteWorld, WorldFileError};
 use crate::actor::scene::ActorInstance;
 use crate::edit::queue::WorldEdit;
 use crate::world::deletion::MarkedForDeletion;
@@ -142,6 +142,8 @@ fn restore(ecs: &mut World, world: Entity, batch: &LoadBatch) -> Result<()> {
         .ok_or(WorldFileError::Invalid("chunk assets are still loading"))?;
     let pos = batch.chunk.pos;
     let chunk = spawn_unsaved_chunk(ecs, world, chunk);
+    ecs.entity_mut(chunk)
+        .insert(ChunkData::from_map(batch.chunk.data.clone()));
     for actor in &fixed {
         let result = restore_fixed(ecs, world, actor).and_then(|entity| {
             entity.ok_or(WorldFileError::Invalid(

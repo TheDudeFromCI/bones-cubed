@@ -91,9 +91,10 @@ worlds at runtime, and build worlds in an editor.
 - [x] Content IDs (`ContentId`) of the form `<type:pack:path>`, such as
       `<block:terrain:dirt>`, that stay the same between runs. Asset files
       refer to each other only by content ID.
-- [x] SQLite world files (`sqlite` feature): chunks stored by position with a
-      compressed block palette, and actors stored by UUID with an index on
-      their chunk.
+- [x] SQLite world files (`sqlite` feature): chunks stored in Z-order of
+      their position with a compressed block palette, actors with a unique
+      UUID and an index on their chunk, per-chunk custom data (`ChunkData`),
+      and raw SQL access (`sqlite-raw` feature).
 - [x] Saving and loading at runtime: change tracking, `save_world()` and
       `save_actors()`, opt-in auto-save, and loading and unloading single
       chunks with their actors.

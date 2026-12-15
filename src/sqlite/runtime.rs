@@ -13,6 +13,7 @@ use bevy::tasks::futures::check_ready;
 use super::storage::{ActorRow, ChunkRow, LoadBatch, Manifest, ManifestPack, SaveBatch, Settings};
 use super::{
     AutoSave,
+    ChunkData,
     Job,
     OpenState,
     OpenedFile,
@@ -27,6 +28,7 @@ use super::{
     Unsaved,
     WorldFileError,
     WorldFileEvent,
+    chunk_key,
     keys,
     parse_bounds,
     parse_lock,
@@ -258,6 +260,10 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                     save_completed(&mut file, save.purpose, id, result);
                 }
             }
+            #[cfg(feature = "sqlite-raw")]
+            Reply::Raw(id, result) => {
+                file.events.push_back(WorldFileEvent::Raw(id, result));
+            }
             Reply::Loaded(id, Err(error)) => {
                 file.loading.remove(&id);
                 file.events
@@ -318,7 +324,11 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                         .entry(saved_uuid(row))
                         .or_insert(row.chunk);
                 }
-                let chunk = (ChildOf(world), chunk);
+                let chunk = (
+                    ChildOf(world),
+                    chunk,
+                    ChunkData::from_map(batch.chunk.data.clone()),
+                );
                 #[cfg(feature = "render")]
                 let chunk = (chunk, RenderedChunk::default());
                 let entity = ecs.spawn(chunk).id();
@@ -497,6 +507,13 @@ fn update_file(ecs: &mut World, mut file: &mut SqliteWorld) {
                         .push_back(WorldFileEvent::Unloaded(id, Err(error))),
                 }
             }
+            #[cfg(feature = "sqlite-raw")]
+            Request::Raw(job) => {
+                if file.jobs.send(Job::Raw(id, job)).is_err() {
+                    file.events
+                        .push_back(WorldFileEvent::Raw(id, Err(WorldFileError::Disconnected)));
+                }
+            }
             Request::Save(selection) => {
                 let (chunks, actors) = select_save(ecs, &file, &selection);
                 if chunks
@@ -553,6 +570,8 @@ fn fail_requests(file: &mut SqliteWorld) {
             Request::Load(_) | Request::Chunk(_) => WorldFileEvent::Loaded(id, Err(error)),
             Request::Unload(_) => WorldFileEvent::Unloaded(id, Err(error)),
             Request::Save(_) => WorldFileEvent::Saved(id, Err(error)),
+            #[cfg(feature = "sqlite-raw")]
+            Request::Raw(_) => WorldFileEvent::Raw(id, Err(error)),
         };
         file.events.push_back(event);
     }
@@ -680,7 +699,7 @@ fn check_creatable(file: &SqliteWorld, pos: ChunkPos) -> Result<()> {
     if file.lock_chunks {
         return Err(WorldFileError::ChunksLocked(pos));
     }
-    if file.bounds.is_some_and(|bounds| !bounds.contains(pos)) {
+    if file.bounds.is_some_and(|bounds| !bounds.contains(pos)) || chunk_key(pos).is_none() {
         return Err(WorldFileError::OutOfBounds(pos));
     }
     Ok(())
@@ -700,6 +719,7 @@ pub(super) fn spawn_unsaved_chunk(ecs: &mut World, world: Entity, chunk: BChunk)
     let chunk = (
         ChildOf(world),
         chunk,
+        ChunkData::default(),
         Unsaved {
             first_modified: time,
             last_modified: time,
@@ -979,13 +999,16 @@ fn track_changes(ecs: &mut World, file: &mut SqliteWorld) {
     let last = ecs.last_change_tick();
     let now = ecs.read_change_tick();
     let time = ecs.resource::<Time>().elapsed();
-    let mut chunks = ecs.query::<(Entity, Ref<BChunk>, &ChildOf)>();
+    let mut chunks = ecs.query::<(Entity, Ref<BChunk>, Option<Ref<ChunkData>>, &ChildOf)>();
     let mut dirty: Vec<_> = chunks
         .iter(ecs)
-        .filter(|(_, chunk, child)| {
-            child.parent() == file.world && (!file.tracked_changes || chunk.is_changed())
+        .filter(|(_, chunk, data, child)| {
+            child.parent() == file.world
+                && (!file.tracked_changes
+                    || chunk.is_changed()
+                    || data.as_ref().is_some_and(|data| data.is_changed()))
         })
-        .map(|(entity, _, _)| entity)
+        .map(|(entity, _, _, _)| entity)
         .collect();
 
     let mut actors = ecs.query_filtered::<(Entity, &ActorUuid, &ChildOf), With<ActorInstance>>();
@@ -1405,11 +1428,16 @@ pub(super) fn snapshot(
                     .collect::<Result<_>>()?,
             );
         }
+        let data = ecs
+            .get::<ChunkData>(entity)
+            .map(ChunkData::to_map)
+            .unwrap_or_default();
         chunks.push(ChunkRow {
             pos,
             palette,
             cells,
             compositions,
+            data,
         });
     }
 
