@@ -19,6 +19,7 @@ Optional features:
 | ------------ | ---------------------------------------------------------------------------------------- |
 | `render` (default) | Terrain and actor rendering, animation, picking, and material support. |
 | `sqlite` | Editable SQLite world files and asynchronous chunk and actor save/load. |
+| `sqlite-raw` | Implies `sqlite`. Adds `bones_cubed::sqlite::raw` to run your own SQL on a world file. |
 | `gizmos`     | Adds `B3GizmosPlugin` (debug wireframes) and edit shape outlines (`ShapePreview`). Every debug gizmo is off until enabled in `B3GizmosSettings`. |
 | `gizmos-all` | Same as `gizmos`, with every gizmo on by default.                                        |
 

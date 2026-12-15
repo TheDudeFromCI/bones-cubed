@@ -1,5 +1,8 @@
 #![cfg(feature = "sqlite")]
 
+#[path = "support/legacy_sqlite.rs"]
+mod legacy_sqlite;
+
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::thread;
@@ -30,6 +33,7 @@ use bones_cubed::actor::{
 use bones_cubed::block::asset::Block;
 use bones_cubed::sqlite::{
     AutoSave,
+    ChunkData,
     PackLoadMode,
     PackLoadOptions,
     RequestId,
@@ -38,6 +42,7 @@ use bones_cubed::sqlite::{
     Unsaved,
     WorldFileError,
     WorldFileEvent,
+    chunk_from_key,
     copy_world,
 };
 use bones_cubed::world::builtin::BuiltinContent;
@@ -476,10 +481,11 @@ fn world_round_trip_with_cross_chunk_fixed_actor() {
     assert_eq!(count, 2);
     let saved_position = |db: &rusqlite::Connection| -> (i64, i64) {
         db.query_row(
-            "SELECT chunk_y, logical_y FROM actors WHERE uuid = ?1",
+            "SELECT chunk, logical_y FROM actors WHERE uuid = ?1",
             [*moving_uuid.0.as_bytes()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
+        .map(|(chunk, logical_y)| (i64::from(chunk_from_key(chunk).unwrap().y), logical_y))
         .unwrap()
     };
     assert_eq!(saved_position(&db), (0, 2));
@@ -1704,6 +1710,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let legacy_path = dir.join("legacy.sqlite");
     copy_world(&path, &legacy_path).unwrap();
     let legacy = rusqlite::Connection::open(&legacy_path).unwrap();
+    legacy_sqlite::downgrade_to_v7(&legacy);
     legacy
         .execute_batch(
             "DROP TABLE content_manifest;
@@ -1733,7 +1740,7 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
     let migrated_version: i64 = legacy
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(migrated_version, 7);
+    assert_eq!(migrated_version, 8);
     let previous_version: Option<String> = legacy
         .query_row(
             "SELECT version FROM pack_manifest WHERE name = 'terrain'",
@@ -1884,6 +1891,230 @@ fn sqlite_manifest_uses_pack_versions_and_safe_or_forced_content() {
         assert!(logs.contains(message), "missing log {message:?} in {logs}");
     }
     drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn chunk_data_round_trips_and_is_deleted_with_the_chunk() {
+    let (dir, path) = temp_world("chunk-data");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let air: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/air.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air.clone());
+    let pos = ChunkPos::new(-3, 1, 7);
+    let chunk = app
+        .world_mut()
+        .spawn((ChildOf(world), BChunk::new(pos, air.clone())))
+        .id();
+    app.update();
+    saved(&mut app);
+    assert!(app.world().get::<Unsaved>(chunk).is_none());
+
+    // Adding data marks the chunk unsaved.
+    app.world_mut()
+        .entity_mut(chunk)
+        .insert(ChunkData::from_iter([
+            ("game.fog", vec![1, 2, 3]),
+            ("game.flag", vec![]),
+        ]));
+    app.update();
+    assert!(app.world().get::<Unsaved>(chunk).is_some());
+    saved(&mut app);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM chunk_data"), 2);
+
+    {
+        let mut data = app.world_mut().get_mut::<ChunkData>(chunk).unwrap();
+        data.remove("game.flag");
+        data.insert("game.fog", [9]);
+    }
+    app.update();
+    saved(&mut app);
+    let rows: Vec<(String, Vec<u8>)> = db
+        .prepare("SELECT key, value FROM chunk_data")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(rows, [("game.fog".to_owned(), vec![9])]);
+
+    // Saving the chunk again without changes writes nothing.
+    db.execute_batch(
+        "CREATE TRIGGER no_data_writes BEFORE UPDATE ON chunk_data
+         BEGIN SELECT RAISE(ABORT, 'unchanged chunk data'); END;
+         CREATE TRIGGER no_chunk_writes BEFORE UPDATE ON chunks
+         BEGIN SELECT RAISE(ABORT, 'unchanged chunk'); END;",
+    )
+    .unwrap();
+    let request = file_mut(&mut app).save_chunks([pos]);
+    save_result(&mut app, request).unwrap();
+    db.execute_batch("DROP TRIGGER no_data_writes; DROP TRIGGER no_chunk_writes;")
+        .unwrap();
+
+    unload(&mut app, pos);
+    let chunk = load(&mut app, pos).unwrap();
+    let data = app.world().get::<ChunkData>(chunk).unwrap();
+    assert_eq!(data.iter().collect::<Vec<_>>(), [("game.fog", &[9][..])]);
+
+    delete(&mut app, chunk);
+    wait_for(&mut app, "chunk deletion", || {
+        count_rows(&db, "SELECT count(*) FROM chunks") == 0
+    });
+    assert_eq!(count_rows(&db, "SELECT count(*) FROM chunk_data"), 0);
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn version_7_worlds_migrate_to_rowid_tables() {
+    let (dir, path) = temp_world("migrate-v7");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let proto = server.load("placement/actors/proto.actor");
+    let world = ecs.spawn(BWorld::default()).id();
+    let positions = [
+        ChunkPos::new(-1, 0, 0),
+        ChunkPos::new(0, 0, 0),
+        ChunkPos::new(5, -2, -9),
+    ];
+    for pos in positions {
+        let mut chunk = BChunk::new(pos, air.clone());
+        chunk.set_block_unchecked(LocalPos::new(1, 2, 3), &dirt);
+        ecs.spawn((ChildOf(world), chunk));
+    }
+    ecs.spawn((ChildOf(world), ActorInstance(proto.clone())));
+    ecs.spawn((
+        ChildOf(world),
+        ActorInstance(proto),
+        Transform::from_xyz(-4.5, 1.0, 0.5),
+    ));
+    open(&mut app, &path, world, air);
+    app.update();
+    saved(&mut app);
+    drop(app);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let actors_before: Vec<(Vec<u8>, String)> = db
+        .prepare("SELECT uuid, state FROM actors ORDER BY uuid")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(actors_before.len(), 2);
+    legacy_sqlite::downgrade_to_v7(&db);
+    drop(db);
+
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let server = ecs.resource::<AssetServer>();
+    let air: Handle<Block> = server.load("terrain/blocks/air.block");
+    let dirt: Handle<Block> = server.load("terrain/blocks/dirt.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air);
+    let mut sorted = positions;
+    sorted.sort_by_key(|pos| pos.to_array());
+    assert_eq!(chunk_positions(&app), sorted);
+    for pos in positions {
+        let chunk = load(&mut app, pos).unwrap();
+        let chunk = app.world().get::<BChunk>(chunk).unwrap();
+        assert_eq!(chunk.get_block(LocalPos::new(1, 2, 3)), &dirt);
+    }
+    settle(&mut app);
+    let mut actors = app
+        .world_mut()
+        .query_filtered::<&ActorUuid, With<ActorInstance>>();
+    assert_eq!(actors.iter(app.world()).count(), 2);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: (i64, i64) = db
+        .query_row(
+            "SELECT format_version, (SELECT user_version FROM pragma_user_version) FROM meta",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(version, (8, 8));
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT count(*) FROM sqlite_schema WHERE sql LIKE '%WITHOUT ROWID%'
+             AND name IN ('chunks', 'actors', 'chunk_data')"
+        ),
+        0
+    );
+    let actors_after: Vec<(Vec<u8>, String)> = db
+        .prepare("SELECT uuid, state FROM actors ORDER BY uuid")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(actors_after, actors_before);
+    drop(db);
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(feature = "sqlite-raw")]
+#[test]
+fn raw_sql_runs_on_the_writer_in_order() {
+    let (dir, path) = temp_world("raw");
+    let mut app = application(true);
+    let ecs = app.world_mut();
+    let air: Handle<Block> = ecs
+        .resource::<AssetServer>()
+        .load("terrain/blocks/air.block");
+    let world = ecs.spawn(BWorld::default()).id();
+    open(&mut app, &path, world, air.clone());
+    let pos = ChunkPos::new(2, 0, -2);
+    app.world_mut()
+        .spawn((ChildOf(world), BChunk::new(pos, air)));
+    app.update();
+
+    // Queued after the save, so the chunk row exists for the foreign key.
+    let save = file_mut(&mut app).save_world();
+    let key = bones_cubed::sqlite::chunk_key(pos).unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let raw = file_mut(&mut app).execute_raw(move |tx| {
+        tx.execute_batch(
+            "CREATE TABLE game_markers (
+                 chunk INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+                 label TEXT NOT NULL
+             );",
+        )?;
+        tx.execute("INSERT INTO game_markers VALUES (?1, 'camp')", [key])?;
+        let count: i64 = tx.query_row("SELECT count(*) FROM game_markers", [], |row| row.get(0))?;
+        sender.send(count).unwrap();
+        Ok(())
+    });
+    save_result(&mut app, save).unwrap();
+    match event(&mut app) {
+        WorldFileEvent::Raw(id, result) if id == raw => result.unwrap(),
+        other => panic!("unexpected raw event: {other:?}"),
+    }
+    assert_eq!(receiver.recv().unwrap(), 1);
+
+    // A failing closure rolls back and reports the error.
+    let failing = file_mut(&mut app).execute_raw(|tx| {
+        tx.execute("INSERT INTO game_markers VALUES (12345, 'nowhere')", [])?;
+        Ok(())
+    });
+    match event(&mut app) {
+        WorldFileEvent::Raw(id, Err(WorldFileError::Sql(_))) if id == failing => {}
+        other => panic!("unexpected raw event: {other:?}"),
+    }
+    assert!(bones_cubed::sqlite::raw::schema().contains("CREATE TABLE chunks"));
+    assert_eq!(bones_cubed::sqlite::raw::FORMAT_VERSION, 8);
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

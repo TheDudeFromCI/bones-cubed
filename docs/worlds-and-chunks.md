@@ -627,6 +627,83 @@ generator that cannot be rebuilt fails the open with
 `WorldFileError::Setting`. Unknown `bones3.` keys from newer versions are
 kept and logged.
 
+### Chunk data
+
+Store per-chunk game state, such as fog of war, in the `ChunkData`
+component from `bones_cubed::sqlite` rather than in world settings. It maps
+string keys to byte values and is saved with its chunk in the file's
+`chunk_data` table. Chunks that a `SqliteWorld` loads or creates have it,
+empty when the file has no data for them. Insert it on chunks you spawn
+yourself.
+
+```rust
+use bevy::prelude::*;
+use bones_cubed::sqlite::ChunkData;
+
+fn reveal(mut chunks: Query<&mut ChunkData>, chunk: Entity, explored: Vec<u8>) {
+    if let Ok(mut data) = chunks.get_mut(chunk) {
+        data.insert("game.fog", explored);
+    }
+}
+```
+
+Changing `ChunkData` marks the chunk as unsaved, like a block edit. A save
+writes only the keys whose values changed and deletes removed keys. A chunk
+without the component saves as having no data, but removing the component
+does not mark the chunk as unsaved, so remove keys instead. Deleting a chunk
+deletes its data. Keys under `bones3.` are reserved.
+
+### File format
+
+World files use SQLite in WAL mode. Every connection enables
+`foreign_keys` and `synchronous = NORMAL`, and `auto_vacuum` stays `NONE`.
+Chunks are stored by a 63-bit Z-order key of their position, so chunks that
+are close in all three axes are close in the file. The key covers chunk
+coordinates from `MIN_CHUNK_COORD` (-1,048,576) to `MAX_CHUNK_COORD`
+(1,048,575) on each axis. Chunks outside that range cannot be created and
+fail to save with `WorldFileError::OutOfBounds`. `chunk_key(pos)` and
+`chunk_from_key(key)` convert between the two.
+
+Opening a file from an older version of Bones³ migrates it to the current
+format in one transaction. Older versions of Bones³ cannot open migrated
+files.
+
+### Raw SQL
+
+The `sqlite-raw` feature adds `bones_cubed::sqlite::raw` for content the API
+cannot express. `SqliteWorld::execute_raw(closure)` runs the closure on the
+world's writer connection, in its own transaction, after the requests
+queued before it. It reports `WorldFileEvent::Raw(id, result)`. The module
+also re-exports `rusqlite`, and has `schema()` and `FORMAT_VERSION` for the
+tables Bones³ owns.
+
+```rust
+use bones_cubed::sqlite::{SqliteWorld, chunk_key};
+use bones_cubed::world::pos::ChunkPos;
+
+fn add_marker(file: &mut SqliteWorld, pos: ChunkPos) {
+    let key = chunk_key(pos).unwrap();
+    file.execute_raw(move |tx| {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS game_markers (
+                 chunk INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+                 label TEXT NOT NULL
+             )",
+        )?;
+        tx.execute("INSERT INTO game_markers VALUES (?1, 'camp')", [key])?;
+        Ok(())
+    });
+}
+```
+
+Give your tables a prefix of your own, and treat Bones³ tables as
+read-only: their layout can change between format versions, and loaded
+chunks do not see rows changed under them. A foreign key to `chunks(id)`
+with `ON DELETE CASCADE`, as above, deletes your rows with the chunk, but the
+chunk row must exist first, so save the chunk before the closure runs. The
+closure blocks saves while it runs. Send results out through a channel it
+captures.
+
 ### Unloading
 
 Prefer `SqliteWorld::unload(pos)` to unload chunks of a world with an open

@@ -78,6 +78,8 @@ render = [
     "bones-cubed-world/render",
 ]
 sqlite = ["dep:rusqlite", "dep:serde_json", "dep:thiserror", "dep:crossbeam-channel", "dep:uuid", "dep:semver"]
+# Raw SQL access to SQLite world files. See `bones_cubed::sqlite::raw`.
+sqlite-raw = ["sqlite"]
 
 # Enable the gizmos plugin, which provides visual debugging tools for the framework.
 # Specific tools must be enabled individually by setting the appropriate settings in the `B3GizmosSettings` resource.

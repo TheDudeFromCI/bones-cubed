@@ -1,6 +1,9 @@
 //! Asynchronous persistence for editable SQLite worlds.
 
+mod chunk_data;
 mod chunk_edit;
+#[cfg(feature = "sqlite-raw")]
+pub mod raw;
 mod runtime;
 mod storage;
 mod streaming;
@@ -16,8 +19,10 @@ use bevy::prelude::*;
 use bevy::tasks::Task;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 
+pub use self::chunk_data::ChunkData;
 pub use self::chunk_edit::ChunkEdit;
 use self::storage::{ActorRow, LoadBatch, Manifest, SaveBatch, Settings, Storage};
+pub use self::storage::{MAX_CHUNK_COORD, MIN_CHUNK_COORD, chunk_from_key, chunk_key};
 pub use self::streaming::{
     AnchorPosition,
     ChunkLoadAnchor,
@@ -84,7 +89,9 @@ pub enum WorldFileError {
     Generator(#[from] GeneratorError),
     #[error("cannot create chunk {0}: bones3.lock-chunks is true")]
     ChunksLocked(ChunkPos),
-    #[error("cannot create chunk {0}: it is outside bones3.max-world-size")]
+    #[error(
+        "cannot create chunk {0}: it is outside bones3.max-world-size or the coordinates a world file can store"
+    )]
     OutOfBounds(ChunkPos),
 }
 
@@ -150,6 +157,9 @@ pub enum WorldFileEvent {
     Closed(RequestId, Result<()>),
     /// The actor's footprint could not be restored when its chunks loaded.
     FixedActorFailed(RequestId, WorldFileError),
+    /// Reported by `SqliteWorld::execute_raw` (`sqlite-raw` feature). It is
+    /// always declared, so enabling the feature cannot break a `match`.
+    Raw(RequestId, Result<()>),
 }
 
 /// How to handle missing or incompatible content in a saved pack.
@@ -279,6 +289,8 @@ enum Request {
     /// Load the chunk if the file has it, otherwise create it.
     Chunk(ChunkPos),
     Close,
+    #[cfg(feature = "sqlite-raw")]
+    Raw(raw::RawJob),
 }
 
 enum SaveSelection {
@@ -294,6 +306,8 @@ enum SaveSelection {
 enum Job {
     Save(RequestId, SaveBatch),
     DeleteMissing(ReadJob),
+    #[cfg(feature = "sqlite-raw")]
+    Raw(RequestId, raw::RawJob),
 }
 
 struct ReadJob(RequestId, ChunkPos, Arc<HashSet<ContentId>>);
@@ -311,6 +325,8 @@ enum Reply {
     Closed,
     Saved(RequestId, Result<()>),
     Loaded(RequestId, Result<LoadBatch>),
+    #[cfg(feature = "sqlite-raw")]
+    Raw(RequestId, Result<()>),
 }
 
 impl SqliteWorld {
@@ -415,6 +431,8 @@ impl SqliteWorld {
                             Job::DeleteMissing(ReadJob(id, pos, force_missing)) => {
                                 Reply::Loaded(id, storage.load(pos, &force_missing, true))
                             }
+                            #[cfg(feature = "sqlite-raw")]
+                            Job::Raw(id, job) => Reply::Raw(id, storage.execute_raw(job)),
                         };
                         // Keep writing after the file is dropped, so every
                         // write already sent still commits.
