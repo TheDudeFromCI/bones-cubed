@@ -22,6 +22,7 @@ pub struct Actor {
     properties: HashMap<Box<str>, Box<str>>,
     fixed: bool,
     size: UVec3,
+    face_shading: f32,
 }
 
 impl Actor {
@@ -32,6 +33,13 @@ impl Actor {
     pub const FIXED_PROPERTY: &'static str = "fixed";
     pub const VARIETY_PROPERTY: &'static str = "variety";
     pub const SIZE_PROPERTY: &'static str = "size";
+    pub const FACE_SHADING_PROPERTY: &'static str = "face_shading";
+
+    /// The face shading strength used when the actor is rendered with the
+    /// default tileset material. Defaults to 1.0, the same as a `.tiles` file.
+    pub fn face_shading(&self) -> f32 {
+        self.face_shading
+    }
 
     /// Whether asset-driven placement anchors this actor to the voxel grid.
     pub fn is_fixed(&self) -> bool {
@@ -110,6 +118,10 @@ impl AssetLoader for ActorAssetLoader {
             Some(&[x, y, z]) if x > 0 && y > 0 && z > 0 => UVec3::new(x, y, z),
             Some(_) => return Err(ActorAssetLoaderError::InvalidSize),
         };
+        let face_shading = layout.face_shading.unwrap_or(1.0);
+        if !face_shading.is_finite() || face_shading < 0.0 {
+            return Err(ActorAssetLoaderError::InvalidFaceShading(face_shading));
+        }
 
         let mut properties: HashMap<_, _> = layout.properties.into_iter().collect();
         for (key, value) in [
@@ -128,6 +140,12 @@ impl AssetLoader for ActorAssetLoader {
                 Actor::SIZE_PROPERTY,
                 layout.size.map(|size| format!("{size:?}").into_boxed_str()),
             ),
+            (
+                Actor::FACE_SHADING_PROPERTY,
+                layout
+                    .face_shading
+                    .map(|strength| strength.to_string().into_boxed_str()),
+            ),
         ] {
             if properties.contains_key(key) {
                 return Err(ActorAssetLoaderError::ReservedProperty(key));
@@ -142,6 +160,7 @@ impl AssetLoader for ActorAssetLoader {
             properties,
             fixed: layout.fixed.unwrap_or(false),
             size,
+            face_shading,
         })
     }
 
@@ -162,4 +181,6 @@ pub enum ActorAssetLoaderError {
     ReservedProperty(&'static str),
     #[error("actor size must contain three positive voxel dimensions")]
     InvalidSize,
+    #[error("actor face shading must be finite and not negative, but is {0}")]
+    InvalidFaceShading(f32),
 }

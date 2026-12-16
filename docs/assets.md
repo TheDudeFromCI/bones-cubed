@@ -424,7 +424,8 @@ Actor(
 | `size`              | Three positive integers `[x, y, z]` in world voxels. Defaults to `[1, 1, 1]`. A fixed actor reserves this volume. |
 | `default_animation` | Clip that loops when the actor spawns. Optional. |
 | `variety` | Optional name of a [game-defined actor variety](actors.md#actor-varieties), for example `"npc"`. |
-| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, `variety`, and `default_animation`. |
+| `face_shading`      | Strength of the face shading the actor gets from the default tileset material, as in a [tileset](#tilesets-tiles). Defaults to `1.0`, the same as a `.tiles` file. Must be finite and not negative. |
+| `properties`        | Optional map of custom string keys to string values. Use top-level fields for `name`, `model`, `fixed`, `size`, `variety`, `default_animation`, and `face_shading`. |
 
 Read custom keys with `Actor::get_property(key)` or `Actor::properties()`.
 For example, Door uses `properties: { "interaction": "door" }` in the

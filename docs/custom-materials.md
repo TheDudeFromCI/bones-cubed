@@ -4,7 +4,9 @@ By default every tileset renders with `DefaultTilesetMaterial`, which samples
 the tile's layer of the texture array and multiplies it by the vertex colour
 before applying Bevy's forward PBR lighting. After lighting, it dims each
 face by the direction of its untransformed normal, so neighbouring cube faces
-stay distinct. At the default strength of 1.0, top faces keep their colour,
+stay distinct. Actors render with the same material, so they are lit and
+shaded like terrain. Their meshes are skinned, so face shading uses the posed
+world normal instead. At the default strength of 1.0, top faces keep their colour,
 ±X faces are multiplied by 0.9, ±Z faces by 0.8 and bottom faces by 0.7.
 Sloped faces blend these values. Set the strength with the tileset's
 `face_shading` field (see [Tilesets](assets.md#tilesets-tiles)) or

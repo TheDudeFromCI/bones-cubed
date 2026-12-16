@@ -56,8 +56,9 @@ stronger copy (`editor/src/ssao.wesl`) and uses a wider SSAO radius. The copy
 also brightens convex edges and corners by pushing the occlusion value above
 1. The SSAO result is one screen-space texture, so the stronger occlusion
 applies to every material that reads it, pack materials included. Materials
-that cap SSAO at 1, such as Bevy's `StandardMaterial` used by actors, get the
-occlusion but not the edge brightening. The world camera uses
+that cap SSAO at 1, such as Bevy's `StandardMaterial`, get the occlusion but
+not the edge brightening. Actors use the default tileset material, so they get
+both, like blocks. The world camera uses
 temporal anti-aliasing (TAA) with MSAA off, as SSAO requires. Palette icons
 have their own lighting.
 

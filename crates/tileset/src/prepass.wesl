@@ -12,6 +12,12 @@ import bevy_pbr::render::{
     pbr_prepass_functions::calculate_motion_vector,
 };
 
+@if(SKINNED)
+import bevy_pbr::render::skinning::{skin_model, skin_normals};
+
+@if(SKINNED && MOTION_VECTOR_PREPASS && HAS_PREVIOUS_SKIN)
+import bevy_pbr::render::skinning::skin_prev_model;
+
 @if(DEFAULT_TILESET_MATERIAL && MAY_DISCARD)
 import bevy_pbr::render::{mesh_view_bindings::view, pbr_prepass_functions::prepass_alpha_discard};
 
@@ -20,8 +26,14 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @if(TILESET_VERTEX_LAYER)
     @location(3) layer: u32,
+    @if(TILESET_VERTEX_COLOR)
     @location(4) color: vec4<f32>,
+    @if(SKINNED)
+    @location(5) joint_indices: vec4<u32>,
+    @if(SKINNED)
+    @location(6) joint_weights: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -59,21 +71,34 @@ struct TilesetSurface {
 fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
     let local_position = vec4(input.position, 1.0);
+@if(SKINNED)
+    let world_from_local = skin_model(input.joint_indices, input.joint_weights, input.instance_index);
+@else
     let world_from_local = get_world_from_local(input.instance_index);
     let world_position = mesh_position_local_to_world(world_from_local, local_position);
     output.position = position_world_to_clip(world_position.xyz);
-@if(NORMAL_PREPASS)
+@if(NORMAL_PREPASS && SKINNED)
+    output.world_normal = skin_normals(world_from_local, input.normal);
+@elif(NORMAL_PREPASS)
     output.world_normal = mesh_normal_local_to_world(input.normal, input.instance_index);
 @if(DEFAULT_TILESET_MATERIAL && MAY_DISCARD) {
     output.uv = input.uv;
+@if(TILESET_VERTEX_LAYER)
     output.layer = input.layer;
+@else
+    output.layer = 0u;
+@if(TILESET_VERTEX_COLOR)
     output.color = input.color;
+@else
+    output.color = vec4(1.0);
 }
 @if(MOTION_VECTOR_PREPASS) {
+@if(SKINNED && HAS_PREVIOUS_SKIN)
+    let previous_world_from_local = skin_prev_model(input.joint_indices, input.joint_weights, input.instance_index);
+@else
+    let previous_world_from_local = get_previous_world_from_local(input.instance_index);
     output.world_position = world_position;
-    output.previous_world_position = mesh_position_local_to_world(
-        get_previous_world_from_local(input.instance_index), local_position,
-    );
+    output.previous_world_position = mesh_position_local_to_world(previous_world_from_local, local_position);
 }
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     output.unclipped_depth = output.position.z;

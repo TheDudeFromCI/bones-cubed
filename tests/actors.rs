@@ -35,6 +35,8 @@ use bones_cubed::actor::scene::{
 use bones_cubed::actor::{ActorVariety, RegisterActorVarietyExt};
 use bones_cubed::block::asset::Block;
 use bones_cubed::common::ContentId;
+#[cfg(feature = "render")]
+use bones_cubed::tileset::material::DefaultTilesetMaterial;
 use bones_cubed::tileset::material::Tileset;
 use bones_cubed::world::chunk::BChunk;
 use bones_cubed::world::fixed_actor::{FixedActor, FixedActorTypes};
@@ -255,7 +257,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         ),
         (
             "test/actors/dynamic.actor",
-            r#"Actor(model: "<model:test:proto>", variety: "npc", fixed: false, size: [2, 1, 3])"#,
+            r#"Actor(model: "<model:test:proto>", variety: "npc", fixed: false, size: [2, 1, 3], face_shading: 0.5)"#,
         ),
         (
             "test/actors/default.actor",
@@ -276,6 +278,10 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         (
             "test/actors/short-size.actor",
             r#"Actor(model: "<model:test:proto>", size: [1, 2])"#,
+        ),
+        (
+            "test/actors/negative-shading.actor",
+            r#"Actor(model: "<model:test:proto>", face_shading: -1.0)"#,
         ),
     ] {
         root.insert_asset_text(Path::new(path), definition);
@@ -335,6 +341,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let invalid: Handle<Actor> = server.load("test/actors/invalid.actor");
     let zero_size: Handle<Actor> = server.load("test/actors/zero-size.actor");
     let short_size: Handle<Actor> = server.load("test/actors/short-size.actor");
+    let negative_shading: Handle<Actor> = server.load("test/actors/negative-shading.actor");
     let invalid_packs: Vec<_> = invalid_manifests
         .into_iter()
         .map(|(path, _, expected)| (server.load::<Pack>(path), path, expected))
@@ -372,7 +379,7 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
         }
         if pack_loaded
             && server.is_loaded_with_dependencies(missing_variety.id())
-            && [&invalid, &zero_size, &short_size]
+            && [&invalid, &zero_size, &short_size, &negative_shading]
                 .into_iter()
                 .all(|handle| matches!(server.load_state(handle.id()), LoadState::Failed(_)))
             && invalid_packs
@@ -479,9 +486,11 @@ fn pack_loads_its_assets_and_uses_actor_placement_flags() {
     let dynamic_definition = actors.get(dynamic_actor).unwrap();
     assert!(!dynamic_definition.is_fixed());
     assert_eq!(dynamic_definition.size(), UVec3::new(2, 1, 3));
+    assert_eq!(dynamic_definition.face_shading(), 0.5);
     let default_definition = actors.get(default_actor).unwrap();
     assert!(!default_definition.is_fixed());
     assert_eq!(default_definition.size(), UVec3::ONE);
+    assert_eq!(default_definition.face_shading(), 1.0);
 
     let chunk = BChunk::new(default(), block.clone());
     let pos = LocalPos::new(7, 1, 7);
@@ -580,7 +589,7 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
         MeshPlugin,
         ActorPlugin,
     ))
-    .init_asset::<StandardMaterial>()
+    .init_asset::<DefaultTilesetMaterial>()
     .register_asset_loader(ImageLoader::new(CompressedImageFormats::empty()))
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         50,
@@ -693,16 +702,14 @@ fn proto_shares_assets_and_blends_through_instance_edits() {
     assert_ne!(mesh_at(*robot_root), mesh_at(*hat_root));
     let atlas_at = |root| {
         let material = &world
-            .get::<MeshMaterial3d<StandardMaterial>>(root)
+            .get::<MeshMaterial3d<DefaultTilesetMaterial>>(root)
             .unwrap()
             .0;
         world
-            .resource::<Assets<StandardMaterial>>()
+            .resource::<Assets<DefaultTilesetMaterial>>()
             .get(material)
             .unwrap()
-            .base_color_texture
-            .as_ref()
-            .unwrap()
+            .texture()
             .id()
     };
     let images = world.resource::<Assets<Image>>();
