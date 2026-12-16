@@ -6,6 +6,7 @@ sub-crate and provides `BonesCubedPlugin`, which installs all of them.
 ```text
 bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 ├── actor       ─┬─ blockbench
+│                ├─ tileset (render only)
 │                └─ common
 ├── world       ─┬─ block ─┬─ tileset ── common
 │                │         ├─ blockbench
@@ -31,7 +32,7 @@ bones-cubed  (src/lib.rs: BonesCubedPlugin, re-exports)
 | `bones-cubed-block`      | `bones_cubed::block`    | `.block` loader, cube and custom block meshing, face culling, `BlockList`, `RenderedBlock`. |
 | `bones-cubed-world`      | `bones_cubed::world`    | `.pack` loader, `BWorld`, `BChunk`, positions, chunk read/write system params, remeshing, picking, ray casts, fixed actors, gizmos. |
 | `bones-cubed-blockbench` | `bones_cubed::actor::blockbench` | `.bbmodel` parsing, Molang evaluation, animation sampling, skinned mesh and atlas assembly. |
-| `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. |
+| `bones-cubed-actor`      | `bones_cubed::actor`    | `.actor` loader, `ActorInstance`, `ActorAppearance`, `ActorAnimation`. Actors render with the tileset crate's `DefaultTilesetMaterial`. |
 | `bones-cubed-edit`       | `bones_cubed::edit`     | Queued, undoable edits: shapes, filters, fixed actor edits, chunk sources, shape outline gizmos. |
 | `bones-cubed-schematic`  | `bones_cubed::schematic` | `Schematic` asset and `.b3schem` loader, the binary file format, schematic markers, the `PasteSchematic` edit, `SchematicCapture`. |
 

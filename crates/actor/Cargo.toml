@@ -8,6 +8,7 @@ license.workspace = true
 bevy = { workspace = true, features = ["bevy_asset", "bevy_log"] }
 bones-cubed-blockbench.workspace = true
 bones-cubed-common.workspace = true
+bones-cubed-tileset = { workspace = true, optional = true }
 ron.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -23,4 +24,6 @@ render = [
     "bevy/png",
     "bones-cubed-blockbench/render",
     "bones-cubed-common/render",
+    "bones-cubed-tileset/render",
+    "dep:bones-cubed-tileset",
 ]

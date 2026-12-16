@@ -12,6 +12,7 @@ pub(super) struct ActorFileLayout {
     pub variety: Option<Box<str>>,
     pub fixed: Option<bool>,
     pub size: Option<Vec<u32>>,
+    pub face_shading: Option<f32>,
     #[serde(default)]
     pub properties: HashMap<Box<str>, Box<str>>,
 }

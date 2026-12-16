@@ -10,6 +10,9 @@ import bevy_pbr::render::{
 @if(MATERIAL_OIT_ENABLED)
 import bevy_core_pipeline::oit::draw::oit_draw;
 
+@if(SKINNED)
+import bevy_pbr::render::skinning::{skin_model, skin_normals};
+
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::{
     render::{mesh_view_bindings::screen_space_ambient_occlusion_texture, pbr_lighting::perceptualRoughnessToRoughness},
@@ -21,8 +24,14 @@ struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @if(TILESET_VERTEX_LAYER)
     @location(3) layer: u32,
+    @if(TILESET_VERTEX_COLOR)
     @location(4) color: vec4<f32>,
+    @if(SKINNED)
+    @location(5) joint_indices: vec4<u32>,
+    @if(SKINNED)
+    @location(6) joint_weights: vec4<f32>,
 }
 
 struct VertexOutput {
@@ -53,7 +62,7 @@ const FACE_DARKNESS_X: f32 = 0.1;
 const FACE_DARKNESS_Z: f32 = 0.2;
 const FACE_DARKNESS_BOTTOM: f32 = 0.3;
 
-/// The darkness of a face from its untransformed normal. Axis-aligned faces
+/// The darkness of a face from its normal. Axis-aligned faces
 /// get their value exactly. Other faces blend the values by the squared normal
 /// components, which sum to 1.
 fn face_darkness(normal: vec3<f32>) -> f32 {
@@ -65,16 +74,30 @@ fn face_darkness(normal: vec3<f32>) -> f32 {
 @vertex
 fn vertex(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
-    output.world_position = mesh_position_local_to_world(
-        get_world_from_local(input.instance_index),
-        vec4<f32>(input.position, 1.0),
-    );
-    output.position = position_world_to_clip(output.world_position.xyz);
+    var world_from_local: mat4x4<f32>;
+@if(SKINNED) {
+    // Skinned meshes are actors. Their bind pose normal does not follow the
+    // animation, so face shading uses the posed world normal instead.
+    world_from_local = skin_model(input.joint_indices, input.joint_weights, input.instance_index);
+    output.world_normal = skin_normals(world_from_local, input.normal);
+    output.face_darkness = face_darkness(output.world_normal);
+}
+@else {
+    world_from_local = get_world_from_local(input.instance_index);
     output.world_normal = mesh_normal_local_to_world(input.normal, input.instance_index);
-    output.uv = input.uv;
-    output.layer = input.layer;
-    output.color = input.color;
     output.face_darkness = face_darkness(input.normal);
+}
+    output.world_position = mesh_position_local_to_world(world_from_local, vec4<f32>(input.position, 1.0));
+    output.position = position_world_to_clip(output.world_position.xyz);
+    output.uv = input.uv;
+@if(TILESET_VERTEX_LAYER)
+    output.layer = input.layer;
+@else
+    output.layer = 0u;
+@if(TILESET_VERTEX_COLOR)
+    output.color = input.color;
+@else
+    output.color = vec4<f32>(1.0);
     output.instance_index = input.instance_index;
     return output;
 }

@@ -5,8 +5,14 @@ use bevy::ecs::system::SystemParam;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
 pub use bones_cubed_blockbench::BoneEditMode;
 use bones_cubed_blockbench::{BlockbenchError, BlockbenchModel, BoneEdit, Joint, TextureOverlay};
+use bones_cubed_tileset::material::{
+    DefaultTilesetMaterial,
+    TilesetMaterial,
+    TilesetMaterialSettings,
+};
 
 use super::ActorInstance;
 use crate::asset::Actor;
@@ -62,8 +68,12 @@ pub(crate) struct ActorRender {
     pub joints: Arc<[Joint]>,
 }
 
+/// Materials for actors without appearance overrides, shared by every actor
+/// with the same model and face shading strength.
 #[derive(Default)]
-pub(crate) struct BaseMaterials(HashMap<AssetId<BlockbenchModel>, Handle<StandardMaterial>>);
+pub(crate) struct BaseMaterials(
+    HashMap<(AssetId<BlockbenchModel>, u32), Handle<DefaultTilesetMaterial>>,
+);
 
 #[derive(SystemParam)]
 pub(crate) struct ActorAssets<'w> {
@@ -72,7 +82,7 @@ pub(crate) struct ActorAssets<'w> {
     meshes: ResMut<'w, Assets<Mesh>>,
     images: ResMut<'w, Assets<Image>>,
     bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
+    materials: ResMut<'w, Assets<DefaultTilesetMaterial>>,
 }
 
 #[derive(SystemParam)]
@@ -107,10 +117,10 @@ pub(crate) fn build_actor_models(
     let mut changed_models = HashSet::new();
     for event in events.models.read() {
         if let Some(id) = changed(event) {
-            base_materials.0.remove(&id);
+            base_materials.0.retain(|(model, _), _| *model != id);
             changed_models.insert(id);
         } else if let AssetEvent::Unused { id } = event {
-            base_materials.0.remove(id);
+            base_materials.0.retain(|(model, _), _| model != id);
         }
     }
 
@@ -162,33 +172,49 @@ pub(crate) fn build_actor_models(
         let name = actor.name().to_owned();
         let model_handle = actor.model().clone();
         let default_animation = actor.get_default_animation().map(str::to_owned);
+        let face_shading = actor.face_shading();
+        let mut make_material = |atlas: Image| {
+            let texture = assets.images.add(array_atlas(atlas));
+            assets.materials.add(material(texture, face_shading))
+        };
         let render_parts = match parts {
-            PreparedRender::Base => RenderParts {
-                mesh: model.mesh().clone(),
-                bindposes: model.inverse_bindposes().clone(),
-                joints: model.joints().clone(),
-                has_geometry: model.has_geometry(),
-                material: base_materials
-                    .0
-                    .entry(model_handle.id())
-                    .or_insert_with(|| assets.materials.add(material(model.atlas().clone())))
-                    .clone(),
-            },
+            PreparedRender::Base => {
+                let key = (model_handle.id(), face_shading.to_bits());
+                let material = match base_materials.0.get(&key) {
+                    Some(material) => material.clone(),
+                    None => match model.compose_atlas(&[]) {
+                        Ok(atlas) => {
+                            let material = make_material(atlas);
+                            base_materials.0.insert(key, material.clone());
+                            material
+                        }
+                        Err(error) => {
+                            error!("Actor {entity} ({actor}) atlas: {error}");
+                            continue;
+                        }
+                    },
+                };
+                RenderParts {
+                    mesh: model.mesh().clone(),
+                    bindposes: model.inverse_bindposes().clone(),
+                    joints: model.joints().clone(),
+                    has_geometry: model.has_geometry(),
+                    material,
+                }
+            }
             PreparedRender::Overlay(atlas) => RenderParts {
                 mesh: model.mesh().clone(),
                 bindposes: model.inverse_bindposes().clone(),
                 joints: model.joints().clone(),
                 has_geometry: model.has_geometry(),
-                material: assets.materials.add(material(assets.images.add(atlas))),
+                material: make_material(atlas),
             },
             PreparedRender::Variant(built) => RenderParts {
                 mesh: assets.meshes.add(built.mesh),
                 bindposes: assets.bindposes.add(built.inverse_bindposes),
                 joints: built.joints,
                 has_geometry: built.has_geometry,
-                material: assets
-                    .materials
-                    .add(material(assets.images.add(built.atlas))),
+                material: make_material(built.atlas),
             },
         };
         if let Some(previous) = &state.current {
@@ -319,15 +345,26 @@ struct RenderParts {
     mesh: Handle<Mesh>,
     bindposes: Handle<SkinnedMeshInverseBindposes>,
     joints: Arc<[Joint]>,
-    material: Handle<StandardMaterial>,
+    material: Handle<DefaultTilesetMaterial>,
     has_geometry: bool,
 }
 
-fn material(atlas: Handle<Image>) -> StandardMaterial {
-    StandardMaterial {
-        base_color_texture: Some(atlas),
+/// Actors render with the default tileset material, so they are lit and face
+/// shaded exactly like the blocks around them.
+fn material(atlas: Handle<Image>, face_shading: f32) -> DefaultTilesetMaterial {
+    DefaultTilesetMaterial::init(TilesetMaterialSettings {
+        texture: atlas,
         alpha_mode: AlphaMode::Mask(0.05),
-        perceptual_roughness: 1.0,
+        face_shading,
+    })
+}
+
+/// The tileset material samples a texture array, so the atlas is bound as an
+/// array with one layer.
+fn array_atlas(mut atlas: Image) -> Image {
+    atlas.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
         ..default()
-    }
+    });
+    atlas
 }

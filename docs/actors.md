@@ -48,9 +48,16 @@ commands.spawn((
 `ActorInstance` adds `Transform`, `Visibility` and `ActorAnimation`
 automatically. When the actor and its model have loaded, a child entity is
 created with one skinned mesh, one joint entity per bone, and an alpha-cutout
-`StandardMaterial` using the model's texture atlas. It responds to Bevy lights,
-including point lights, and casts and receives shadows from lights with
-`shadow_maps_enabled`.
+`DefaultTilesetMaterial` (`bones_cubed::tileset::material`) that samples the
+model's texture atlas. Actors share the tileset shader with terrain, so they
+get the same lighting, SSAO and face shading as the blocks around them (see
+[Custom materials](custom-materials.md)). Face shading follows the posed
+world normal of each face, so a face that turns down during an animation
+darkens like a bottom face. Set its strength with the `.actor` file's
+`face_shading` field (see [Actors](assets.md#actors-actor)). Actors respond to
+Bevy lights, including point lights, and cast and receive shadows from lights
+with `shadow_maps_enabled`. Rendering actors needs the `TilesetPlugin`, which
+`BonesCubedPlugin` adds.
 
 To inspect a loaded model, use `Actor::model()` to get the
 `Handle<BlockbenchModel>`. The model provides:

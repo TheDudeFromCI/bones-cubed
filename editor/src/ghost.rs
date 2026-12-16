@@ -228,9 +228,14 @@ pub(crate) fn show_worlds(
             Ref<Mesh3d>,
             Option<&UseTileset>,
             Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&MeshMaterial3d<DefaultTilesetMaterial>>,
             Option<&GhostSurface>,
         ),
-        Or<(Changed<Mesh3d>, Changed<MeshMaterial3d<StandardMaterial>>)>,
+        Or<(
+            Changed<Mesh3d>,
+            Changed<MeshMaterial3d<StandardMaterial>>,
+            Changed<MeshMaterial3d<DefaultTilesetMaterial>>,
+        )>,
     >,
     (mut meshes, mut tilesets, mut tileset_materials, mut standard_materials): (
         ResMut<Assets<Mesh>>,
@@ -242,7 +247,7 @@ pub(crate) fn show_worlds(
     if worlds.is_empty() {
         return;
     }
-    for (entity, mesh, tileset, standard, surface) in &surfaces {
+    for (entity, mesh, tileset, standard, actor, surface) in &surfaces {
         if !parents.iter_ancestors(entity).any(|id| worlds.contains(id)) {
             continue;
         }
@@ -292,6 +297,27 @@ pub(crate) fn show_worlds(
             let mesh = meshes.add(faded);
             ghost_mesh = Some(mesh.id());
             commands.entity(entity).insert(Mesh3d(mesh));
+        } else if let Some(material) = actor {
+            // Actors use the default tileset material without a tileset.
+            // Their meshes have no vertex colours, so the faded copy gets
+            // its own.
+            if surface.is_some_and(|surface| surface.0 == Some(mesh.0.id())) {
+                continue;
+            }
+            let Some(material) = tileset_materials.get(&material.0).cloned() else {
+                continue;
+            };
+            let Some(mut faded) = meshes.get(&mesh.0).cloned() else {
+                continue;
+            };
+            let colors = vec![[1.0, 1.0, 1.0, OPACITY]; faded.count_vertices()];
+            faded.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+            let mesh = meshes.add(faded);
+            ghost_mesh = Some(mesh.id());
+            let material = tileset_materials.add(material.with_alpha_mode(AlphaMode::Blend));
+            commands
+                .entity(entity)
+                .insert((Mesh3d(mesh), MeshMaterial3d(material)));
         } else if let Some(material) = standard {
             let Some(mut material) = standard_materials.get(&material.0).cloned() else {
                 continue;

@@ -128,10 +128,18 @@ impl DefaultTilesetMaterial {
     /// 0.8 and bottom faces by 0.7. The dimming scales linearly with the
     /// strength: 0.5 gives 0.85 for bottom faces, 2.0 gives 0.4, and 0.0 turns
     /// face shading off. Results below 0 are clamped to 0.
+    ///
+    /// Skinned meshes, such as actors, use their posed world normal instead,
+    /// because the untransformed normal does not follow the animation.
     #[must_use]
     pub fn with_face_shading(mut self, strength: f32) -> Self {
         self.face_shading = strength;
         self
+    }
+
+    /// The texture array the material samples.
+    pub fn texture(&self) -> &Handle<Image> {
+        &self.texture
     }
 
     /// The face shading strength. See [`Self::with_face_shading`].
@@ -167,15 +175,40 @@ impl Material for DefaultTilesetMaterial {
         layout: &MeshVertexBufferLayoutRef,
         _: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        set_vertex_layout(descriptor, layout)?;
+        let mut shader_defs = vec!["DEFAULT_TILESET_MATERIAL".into()];
+        let mut attributes = vec![
+            Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
+            Mesh::ATTRIBUTE_NORMAL.at_shader_location(1),
+            Mesh::ATTRIBUTE_UV_0.at_shader_location(2),
+        ];
+        // Chunk meshes have every attribute. Actor meshes have no layer or
+        // colour, and carry joints instead.
+        if layout.0.contains(ATTRIBUTE_UV_LAYER) {
+            shader_defs.push("TILESET_VERTEX_LAYER".into());
+            attributes.push(ATTRIBUTE_UV_LAYER.at_shader_location(3));
+        }
+        if layout.0.contains(Mesh::ATTRIBUTE_COLOR) {
+            shader_defs.push("TILESET_VERTEX_COLOR".into());
+            attributes.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(4));
+        }
+        // Bevy adds the `SKINNED` shader def and the joint bind group when
+        // the mesh has both joint attributes.
+        if layout.0.contains(Mesh::ATTRIBUTE_JOINT_INDEX)
+            && layout.0.contains(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        {
+            attributes.push(Mesh::ATTRIBUTE_JOINT_INDEX.at_shader_location(5));
+            attributes.push(Mesh::ATTRIBUTE_JOINT_WEIGHT.at_shader_location(6));
+        }
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&attributes)?];
+
         // Custom materials can reuse the prepass without binding
         // TilesetSurface.
         descriptor
             .vertex
             .shader_defs
-            .push("DEFAULT_TILESET_MATERIAL".into());
+            .extend(shader_defs.iter().cloned());
         if let Some(fragment) = &mut descriptor.fragment {
-            fragment.shader_defs.push("DEFAULT_TILESET_MATERIAL".into());
+            fragment.shader_defs.extend(shader_defs);
         }
         Ok(())
     }
@@ -248,11 +281,58 @@ pub(super) fn update_tileset_material<M: Material>(
     }
 }
 
+/// Removes the material from entities that stopped using a tileset. Entities
+/// that never had a [`UseTileset`], such as actors, keep their material.
 pub(super) fn remove_tileset_material<M: Material>(
     mut commands: Commands,
-    query: Query<Entity, (With<MeshMaterial3d<M>>, Without<UseTileset>)>,
+    mut removed: RemovedComponents<UseTileset>,
+    query: Query<(), (With<MeshMaterial3d<M>>, Without<UseTileset>)>,
 ) {
-    for entity in query.iter() {
-        commands.entity(entity).remove::<MeshMaterial3d<M>>();
+    for entity in removed.read() {
+        if query.contains(entity) {
+            commands.entity(entity).remove::<MeshMaterial3d<M>>();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_entities_that_stop_using_a_tileset_lose_their_material() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Tileset>()
+            .init_asset::<DefaultTilesetMaterial>()
+            .add_systems(Update, remove_tileset_material::<DefaultTilesetMaterial>);
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<DefaultTilesetMaterial>>()
+            .add(DefaultTilesetMaterial::default());
+        // An actor sets the material directly, without a tileset.
+        let actor = app.world_mut().spawn(MeshMaterial3d(material.clone())).id();
+        let chunk = app
+            .world_mut()
+            .spawn((
+                UseTileset(Handle::default()),
+                MeshMaterial3d(material.clone()),
+            ))
+            .id();
+        app.update();
+        app.world_mut().entity_mut(chunk).remove::<UseTileset>();
+        app.update();
+
+        let world = app.world();
+        assert!(
+            world
+                .get::<MeshMaterial3d<DefaultTilesetMaterial>>(actor)
+                .is_some()
+        );
+        assert!(
+            world
+                .get::<MeshMaterial3d<DefaultTilesetMaterial>>(chunk)
+                .is_none()
+        );
     }
 }
